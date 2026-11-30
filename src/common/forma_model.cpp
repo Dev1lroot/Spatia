@@ -10,6 +10,9 @@
 #include <fstream>
 #include <functional>
 #include <set>
+#include <tuple>
+#include <climits>
+#include <unordered_map>
 
 namespace spatia {
 
@@ -23,6 +26,7 @@ struct D3 {
     D3 operator+(const D3& o) const { return {x + o.x, y + o.y, z + o.z}; }
     D3 operator-(const D3& o) const { return {x - o.x, y - o.y, z - o.z}; }
     D3 operator*(double s) const { return {x * s, y * s, z * s}; }
+    D3& operator+=(const D3& o) { return x += o.x, y += o.y, z += o.z, *this; }
     double dot(const D3& o) const { return x * o.x + y * o.y + z * o.z; }
     D3 cross(const D3& o) const { return {y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x}; }
     double len() const { return std::sqrt(dot(*this)); }
@@ -128,6 +132,7 @@ struct Side {
     int material = -1;
     bool uv = false;
     D3 origin, u, v;
+    D3 axis;   // (the default projection's direction, when not the side's normal: a terrain's faces share one)
 };
 Side side(const json& o, int materials) {
     Side s;
@@ -136,6 +141,7 @@ Side side(const json& o, int materials) {
     if (s.material < 0 || s.material >= materials) s.material = -1;
     auto it = o.find("uv");
     if (it != o.end() && it->is_object()) s.uv = true, s.origin = vec(at((*it), "origin")), s.u = vec(at((*it), "u")), s.v = vec(at((*it), "v"));
+    if (const D3 a = vec(at(o, "axis")); a.len() > 0.5) s.axis = a.norm();
     return s;
 }
 
@@ -149,7 +155,73 @@ struct Face {
 struct MeshData {
     std::vector<D3> verts;
     std::vector<Face> faces;
+    std::vector<std::pair<int, int>> smoothEdges;                  // (soft or smooth edges: shaded smoothly across)
+    std::vector<std::vector<std::pair<int, float>>> paint;         // by vertex: painted materials and their weights
+    std::unordered_map<uint64_t, D3> smoothN;                      // (vertex, face): its normal there, smoothed
+    void smooth();                                                 // smoothN from the edges, as Forma's renderer does
+    D3 normalAt(int v, int f, const D3& flat) const {
+        auto it = smoothN.find(uint64_t(uint32_t(v)) << 32 | uint32_t(f));
+        return it == smoothN.end() ? flat : it->second;
+    }
 };
+
+// around each vertex, its faces joined through soft or smooth edges share one normal (their normals, by area)
+void MeshData::smooth() {
+    smoothN.clear();
+    if (smoothEdges.empty()) return;
+    const int nv = int(verts.size());
+    std::vector<std::vector<int>> vertFaces(static_cast<size_t>(nv)), smoothAt(static_cast<size_t>(nv));
+    std::unordered_map<uint64_t, std::vector<int>> pairFaces;
+    auto pk = [](int a, int b) { return a < b ? uint64_t(uint32_t(a)) << 32 | uint32_t(b) : uint64_t(uint32_t(b)) << 32 | uint32_t(a); };
+    std::vector<double> area(faces.size());
+    for (size_t f = 0; f < faces.size(); ++f) {
+        const Face& F = faces[f];
+        if (F.hidden) continue;
+        auto loopOf = [&](const std::vector<int>& L) {
+            for (size_t i = 0; i < L.size(); ++i) {
+                const int a = L[i], b = L[(i + 1) % L.size()];
+                auto& v = vertFaces[size_t(a)];
+                if (v.empty() || v.back() != int(f)) v.push_back(int(f));
+                auto& pf = pairFaces[pk(a, b)];
+                if (pf.size() < 3) pf.push_back(int(f));
+            }
+        };
+        loopOf(F.outer);
+        for (const auto& h : F.holes) loopOf(h);
+        D3 n;   // (Newell: twice the area along the normal)
+        for (size_t i = 0; i < F.outer.size(); ++i) {
+            const D3 &a = verts[size_t(F.outer[i])], &b = verts[size_t(F.outer[(i + 1) % F.outer.size()])];
+            n.x += (a.y - b.y) * (a.z + b.z), n.y += (a.z - b.z) * (a.x + b.x), n.z += (a.x - b.x) * (a.y + b.y);
+        }
+        area[f] = n.len() / 2;
+    }
+    for (const auto& [a, b] : smoothEdges)
+        if (a >= 0 && b >= 0 && a < nv && b < nv && a != b) smoothAt[size_t(a)].push_back(b), smoothAt[size_t(b)].push_back(a);
+    for (int v = 0; v < nv; ++v) {
+        if (smoothAt[size_t(v)].empty()) continue;
+        std::vector<int>& fs = vertFaces[size_t(v)];
+        std::sort(fs.begin(), fs.end());
+        fs.erase(std::unique(fs.begin(), fs.end()), fs.end());
+        if (fs.size() < 2 || fs.size() > 256) continue;
+        std::vector<int> parent(fs.size());
+        for (size_t i = 0; i < fs.size(); ++i) parent[i] = int(i);
+        std::function<int(int)> find = [&](int x) { return parent[size_t(x)] == x ? x : parent[size_t(x)] = find(parent[size_t(x)]); };
+        auto idx = [&](int f) { return int(std::lower_bound(fs.begin(), fs.end(), f) - fs.begin()); };
+        for (int o : smoothAt[size_t(v)]) {
+            auto it = pairFaces.find(pk(v, o));
+            if (it == pairFaces.end() || it->second.size() != 2) continue;
+            const int f0 = it->second[0], f1 = it->second[1];
+            if (f0 == f1 || faces[size_t(f0)].normal.dot(faces[size_t(f1)].normal) < -0.2) continue;   // (not turned the same way)
+            parent[size_t(find(idx(f0)))] = find(idx(f1));
+        }
+        std::unordered_map<int, D3> sum;
+        for (size_t i = 0; i < fs.size(); ++i) sum[find(int(i))] += faces[size_t(fs[i])].normal * (area[size_t(fs[i])] + 1e-9);
+        for (size_t i = 0; i < fs.size(); ++i) {
+            const D3 s = sum[find(int(i))];
+            if (s.len() > 1e-12) smoothN[uint64_t(uint32_t(v)) << 32 | uint32_t(fs[i])] = s.norm();
+        }
+    }
+}
 
 bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim, size_t& vertsSoFar, std::string& error) {
     auto vs = o.find("vertices");
@@ -187,7 +259,42 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
         f.back = side(at(fj, "back"), materials);
         m.faces.push_back(std::move(f));
     }
+    if (auto es = o.find("edges"); es != o.end() && es->is_array())
+        for (const json& ej : *es) {
+            if (!ej.is_object() || !(flag(ej, "smooth") || flag(ej, "soft"))) continue;
+            const json& v = at(ej, "v");
+            if (v.is_array() && v.size() == 2 && v[0].is_number_integer() && v[1].is_number_integer())
+                m.smoothEdges.push_back({v[0].get<int>(), v[1].get<int>()});
+        }
+    if (auto ps = o.find("paint"); ps != o.end() && ps->is_array() && ps->size() <= lim.maxVertices * 4)
+        for (const json& pj : *ps) {   // [vertex, material, weight]
+            if (!pj.is_array() || pj.size() != 3 || !pj[0].is_number_integer() || !pj[1].is_number_integer()) continue;
+            const int v = pj[0].get<int>(), mat = pj[1].get<int>();
+            double w;
+            if (v < 0 || v >= nv || mat < 0 || mat >= materials || !num(pj[2], w) || w <= 0) continue;
+            if (m.paint.empty()) m.paint.resize(size_t(nv));
+            if (m.paint[size_t(v)].size() < 16) m.paint[size_t(v)].push_back({mat, float(std::min(w, 1.0))});
+        }
+    m.smooth();
     return true;
+}
+
+// a painted layer's cover at a vertex: layers lie over each other in material order, so its weight among those up
+// to it (and what isn't painted) is how much of it shows over them (Forma's renderer: the same)
+float layerAlpha(const std::vector<std::pair<int, float>>& P, int layer) {
+    double rest = 1;
+    for (const auto& [m, w] : P) rest -= w;
+    double cum = std::max(rest, 0.0);
+    for (int mat = -1;;) {
+        int next = INT_MAX;
+        float wn = 0;
+        for (const auto& [m, w] : P)
+            if (m > mat && m < next) next = m, wn = w;
+        if (next == INT_MAX) return 0;
+        cum += wn;
+        if (next == layer) return cum > 1e-9 ? float(wn / cum) : 0.0f;
+        mat = next;
+    }
 }
 
 // a face's triangles (indices into its mesh), by ear clipping in its own plane (holes and all)
@@ -228,10 +335,11 @@ void uvOf(const Side& s, const D3& p, const D3& n, const ModelMaterial* mat, flo
         out[0] = float(d.dot(s.u)), out[1] = float(d.dot(s.v));
         return;
     }
-    // the default world-aligned projection: along the side's normal, a tile its texture's real size
-    const D3 ref = std::fabs(n.z) < 0.9 ? D3{0, 0, 1} : D3{0, 1, 0};
-    D3 v = (ref - n * ref.dot(n)).norm();
-    D3 u = v.cross(n).norm();
+    // the default world-aligned projection (Forma's planeBasis): along the side's axis or its normal, a tile its
+    // texture's real size
+    const D3 a = s.axis.len() > 0.5 ? s.axis : n.norm();
+    D3 u = std::fabs(a.z) > 0.999 ? (D3{1, 0, 0} - a * a.x).norm() : D3{0, 0, 1}.cross(a).norm();
+    D3 v = a.cross(u).norm();
     const double tw = mat ? std::max(1e-6f, mat->texWorld[0]) : 1, th = mat ? std::max(1e-6f, mat->texWorld[1]) : 1;
     out[0] = float(p.dot(u) / tw), out[1] = float(p.dot(v) / th);
 }
@@ -254,6 +362,24 @@ ModelMaterial readMaterial(const json& o) {
     if (auto t = o.find("texture"); t != o.end() && t->is_object()) {
         mt.texture = base64(text(*t, "data"));
         mt.texWorld[0] = float(dbl(*t, "width", 1)), mt.texWorld[1] = float(dbl(*t, "height", 1));
+    }
+    // its PBR maps (Forma's "maps"): normal, roughness, metallic, occlusion (height, emission, opacity aside)
+    if (const json& maps = at(o, "maps"); maps.is_object()) {
+        mt.roughness = 0.6f, mt.metallic = 0;   // (Forma's own, where it doesn't say)
+        bool sized = !mt.texture.empty();
+        auto take = [&](const char* key, std::vector<uint8_t>& bytes, float& strength) {
+            const json& mj = at(maps, key);
+            if (!mj.is_object()) return;
+            strength = float(std::clamp(dbl(mj, "strength", strength), 0.0, 8.0));
+            const json& t = at(mj, "texture");
+            if (!t.is_object()) return;
+            bytes = base64(text(t, "data"));
+            if (!sized && !bytes.empty()) mt.texWorld[0] = float(dbl(t, "width", 1)), mt.texWorld[1] = float(dbl(t, "height", 1)), sized = true;
+        };
+        take("normal", mt.normalMap, mt.normalStrength);
+        take("roughness", mt.roughnessMap, mt.roughness);
+        take("metallic", mt.metallicMap, mt.metallic);
+        take("occlusion", mt.occlusionMap, mt.occlusionStrength);
     }
     mt.shader = text(o, "shader");
     mt.shaderOn = !mt.shader.empty() && flag(o, "shaderOn");
@@ -339,7 +465,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     struct Inst {
         int def = -1, parent = -1;
         M4 xf;
-        bool hidden = false;
+        bool hidden = false, collides = true;
     };
     std::vector<Inst> insts;
     if (auto is = root.find("instances"); is != root.end() && is->is_array()) {
@@ -351,6 +477,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 in.parent = integer(ij, "parent", -1);
                 in.xf = mat(at(ij, "transform"));
                 in.hidden = flag(ij, "hidden");
+                in.collides = !(ij.contains("collision") && ij.at("collision").is_boolean() && !ij.at("collision").get<bool>());
             }
             if (in.def < 0 || in.def >= int(defs.size())) in.def = -1;
             if (in.parent < 0 || in.parent >= int(defs.size())) in.parent = -1;
@@ -465,6 +592,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         int part;   // the top-level component it is (in): what a toggle shows and hides
         const std::vector<std::array<std::pair<int, float>, 4>>* weights = nullptr;   // its vertices skinned (by a rig)
         int boneOffset = 0;                                                            // ...whose bones start here
+        bool solid = true;                                                             // (it and all it is in collide)
     };
     std::vector<Placed> placed;
     placed.push_back({&loose, M4(), -1, -1, &looseWeights, 0});
@@ -473,10 +601,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         for (size_t i = 0; i < cs->size() && i < defs.size(); ++i) defNames[i] = text((*cs)[i], "name").substr(0, 64);
     size_t expanded = 0;
     std::vector<int> bindingOf = instBone;   // (an instance inside a rigged component: bound to that copy's bones)
-    std::function<bool(int, const M4&, int, int, int)> place = [&](int inst, const M4& outer, int bone, int part, int depth) {
+    std::function<bool(int, const M4&, int, int, int, bool)> place = [&](int inst, const M4& outer, int bone, int part, int depth, bool solid) {
         if (depth > 16 || ++expanded > lim.maxInstances) return error = "components nested too deep or too many", false;
         const Inst& in = insts[size_t(inst)];
         if (in.hidden || in.def < 0) return true;
+        solid = solid && in.collides;
         const M4 xf = outer * in.xf;
         const int b = bindingOf[size_t(inst)] >= 0 ? bindingOf[size_t(inst)] : bone;
         if (part < 0) {   // (a top-level part: by its component's name)
@@ -491,28 +620,36 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             if (out.bones.size() + rig.bones.size() > lim.maxBones) return error = "too many bones (at most " + std::to_string(lim.maxBones) + ")", false;
             offset = addRig(rig, xf, b);
         }
-        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0)});
+        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid});
         for (int k : kids[size_t(in.def)]) {
             bindingOf[size_t(k)] = offset >= 0 && rig.instBone[size_t(k)] >= 0 ? offset + rig.instBone[size_t(k)] : -1;
-            if (!place(k, xf, b, part, depth + 1)) return false;
+            if (!place(k, xf, b, part, depth + 1, solid)) return false;
         }
         return true;
     };
     for (size_t i = 0; i < insts.size(); ++i)
-        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0)) return false;
+        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true)) return false;
 
     // triangles, batched by material; the box
-    std::map<std::pair<int, int>, size_t> batchOf;   // (material, part)
+    std::map<std::tuple<int, int, bool, bool>, size_t> batchOf;   // (material, part, solid, a painted layer)
     bool any = false;
     D3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
     size_t tris = 0;
     for (const Placed& p : placed) {
-        for (const Face& f : p.mesh->faces) {
+        for (size_t fi = 0; fi < p.mesh->faces.size(); ++fi) {
+            const Face& f = p.mesh->faces[fi];
             if (f.hidden) continue;
             std::vector<int> t;
             triangulate(*p.mesh, f, t);
             const bool twoSided = f.back.material >= 0 && f.back.material != f.front.material;
-            tris += t.size() / 3 * (twoSided ? 2 : 1);
+            // its painted layers (Forma's Texture Brush): the materials painted on its corners, each a layer over it
+            std::vector<int> layers;
+            if (!p.mesh->paint.empty())
+                for (int i : t)
+                    for (const auto& [lm, w] : p.mesh->paint[size_t(i)])
+                        if (std::find(layers.begin(), layers.end(), lm) == layers.end()) layers.push_back(lm);
+            std::sort(layers.begin(), layers.end());
+            tris += t.size() / 3 * ((twoSided ? 2 : 1) + layers.size());
             if (tris > lim.maxTriangles) return error = "too many triangles", false;
             for (int i : t) {
                 const D3 w = toSpatia(p.xf.point(p.mesh->verts[size_t(i)]));
@@ -521,36 +658,63 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 any = true;
             }
             if (statsOnly) continue;
-            const D3 nf = toSpatia(p.xf.dir(f.normal).norm());
-            for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
-                const Side& sd = s == 0 ? f.front : f.back;
-                auto [it, fresh] = batchOf.try_emplace({sd.material, p.part}, out.batches.size());
+            // a corner's vertex, on a side (0 front, 1 back), with its material's mapping; a layer's cover (else 1)
+            auto vertex = [&](int vi, int s, const Side& sd, const ModelMaterial* mat, float cover) {
+                const D3 local = p.mesh->verts[size_t(vi)];
+                const D3 w = toSpatia(p.xf.point(local));
+                const D3 nLocal = p.mesh->normalAt(vi, int(fi), f.normal);   // (smoothed across soft and smooth edges)
+                const D3 nWorld = p.xf.dir(nLocal).norm();
+                const D3 n = toSpatia(s == 0 ? nWorld : nWorld * -1.0);
+                ModelVertex mv;
+                mv.pos[0] = float(w.x), mv.pos[1] = float(w.y), mv.pos[2] = float(w.z);
+                mv.normal[0] = float(n.x), mv.normal[1] = float(n.y), mv.normal[2] = float(n.z);
+                const D3 fn = p.xf.dir(f.normal).norm();
+                uvOf(sd, p.xf.point(local), s == 0 ? fn : fn * -1.0, mat, mv.uv);
+                mv.paint = cover;
+                bool skinned = false;
+                if (p.weights && size_t(vi) < p.weights->size())
+                    for (int q = 0; q < 4; ++q) {
+                        const auto& [b, x] = (*p.weights)[size_t(vi)][size_t(q)];
+                        if (b >= 0) mv.bone[q] = uint16_t(p.boneOffset + b), mv.weight[q] = x, skinned = true;
+                    }
+                if (!skinned && p.bone >= 0) mv.bone[0] = uint16_t(p.bone), mv.weight[0] = 1;
+                return mv;
+            };
+            auto batchFor = [&](int material, bool layer) -> ModelBatch& {
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
-                    out.batches.back().material = sd.material, out.batches.back().part = p.part;
+                    ModelBatch& nb = out.batches.back();
+                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer;
                 }
-                ModelBatch& batch = out.batches[it->second];
+                return out.batches[it->second];
+            };
+            for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
+                const Side& sd = s == 0 ? f.front : f.back;
+                ModelBatch& batch = batchFor(sd.material, false);
                 const ModelMaterial* mat = sd.material >= 0 ? &out.materials[size_t(sd.material)] : nullptr;
                 for (size_t k = 0; k + 2 < t.size(); k += 3)
                     for (int c = 0; c < 3; ++c) {
                         const int vi = t[k + size_t(s == 0 ? c : 2 - c)];   // (the back: wound the other way)
-                        const D3 local = p.mesh->verts[size_t(vi)];
-                        const D3 w = toSpatia(p.xf.point(local));
-                        const D3 n = s == 0 ? nf : nf * -1.0;
-                        ModelVertex mv;
-                        mv.pos[0] = float(w.x), mv.pos[1] = float(w.y), mv.pos[2] = float(w.z);
-                        mv.normal[0] = float(n.x), mv.normal[1] = float(n.y), mv.normal[2] = float(n.z);
-                        uvOf(sd, p.xf.point(local), s == 0 ? p.xf.dir(f.normal).norm() : p.xf.dir(f.normal).norm() * -1.0, mat, mv.uv);
-                        bool skinned = false;
-                        if (p.weights && size_t(vi) < p.weights->size())
-                            for (int q = 0; q < 4; ++q) {
-                                const auto& [b, x] = (*p.weights)[size_t(vi)][size_t(q)];
-                                if (b >= 0) mv.bone[q] = uint16_t(p.boneOffset + b), mv.weight[q] = x, skinned = true;
-                            }
-                        if (!skinned && p.bone >= 0) mv.bone[0] = uint16_t(p.bone), mv.weight[0] = 1;
                         batch.indices.push_back(uint32_t(batch.verts.size()));
-                        batch.verts.push_back(mv);
+                        batch.verts.push_back(vertex(vi, s, sd, mat, 1));
                     }
+            }
+            for (int L : layers) {   // (on its front, by the default projection: as Forma lays a painted texture)
+                Side ls = f.front;
+                ls.uv = false, ls.material = L;
+                const ModelMaterial* mat = &out.materials[size_t(L)];
+                ModelBatch* batch = nullptr;
+                for (size_t k = 0; k + 2 < t.size(); k += 3) {
+                    float a[3];
+                    for (int c = 0; c < 3; ++c) a[c] = layerAlpha(p.mesh->paint[size_t(t[k + size_t(c)])], L);
+                    if (a[0] <= 0 && a[1] <= 0 && a[2] <= 0) continue;
+                    if (!batch) batch = &batchFor(L, true);
+                    for (int c = 0; c < 3; ++c) {
+                        batch->indices.push_back(uint32_t(batch->verts.size()));
+                        batch->verts.push_back(vertex(t[k + size_t(c)], 0, ls, mat, a[c]));
+                    }
+                }
             }
         }
     }
@@ -567,6 +731,17 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         for (const json& oj : *os) {
             if (!oj.is_object() || out.lights.size() >= 256) continue;
             const std::string kind = text(oj, "kind");
+            if (kind == "spawn") {   // (where players come in: facing its target, level)
+                if (out.spawns.size() >= 256) continue;
+                ModelSpawn sp;
+                const D3 p = toSpatia(vec(at(oj, "pos"))), t = oj.contains("target") ? toSpatia(vec(at(oj, "target"))) : p;
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+                sp.pos = v3(p);
+                const double dx = t.x - p.x, dz = t.z - p.z;
+                sp.yaw = dx * dx + dz * dz > 1e-12 ? float(std::atan2(-dx, -dz)) : 0.0f;
+                out.spawns.push_back(sp);
+                continue;
+            }
             if (kind == "camera" || flag(oj, "hidden") || (oj.contains("enabled") && !flag(oj, "enabled"))) continue;
             ModelLight l;
             l.kind = kind == "spot" ? ModelLight::Spot : kind == "directional" ? ModelLight::Directional : ModelLight::Point;

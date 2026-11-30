@@ -52,7 +52,7 @@ public:
     void rect(float x, float y, float w, float h, Rgba c);
     void frame(float x, float y, float w, float h, Rgba c, float t = 1);
     void text(float x, float y, const std::string& s, Rgba c = theme::text);
-    void image(float x, float y, float w, float h, GLuint tex, bool flipY = false);
+    void image(float x, float y, float w, float h, GLuint tex, bool flipY = false, float radius = 0);   // (radius: its corners rounded)
     void clip(float x, float y, float w, float h);   // (within the clip already set: clips nest)
     void unclip();                                     // back to the clip before
     void end();

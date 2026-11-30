@@ -119,6 +119,14 @@ struct Settings {
     bool avatarLights = true;     // avatars' own lights (a cat's night vision)
     bool fog = true;
     int mirrorQuality = 2;        // 0 quarter, 1 half, 2 full resolution
+    // post-processing (client/postfx, after Strata's), for strong graphics cards: anti-aliasing (0 off, 1 FXAA, 2 the
+    // world drawn 1.5 times as big and filtered down, 3 twice, 4 twice and FXAA, 5 TAA, 6 DLAA, 7 .. 9 DLSS quality,
+    // balanced, performance: NVIDIA's, RTX cards, the desktop; else TAA), sharpening after TAA and DLSS (0 .. 1),
+    // ambient occlusion (corners and creases darkened, so much), bloom (what is brightest glows, so much)
+    int antialias = 0;
+    float sharpen = 0.2f;
+    bool ambientOcclusion = false, bloom = false;
+    float aoStrength = 0.8f, bloomStrength = 0.6f;
     int textureQuality = 2;       // 0 a quarter, 1 half, 2 full size (models loaded after it changes)
     int anisotropy = 8;           // texture filtering at an angle: 1 (off) .. 16
     int profile() const;          // the profile these match (-1: custom)
@@ -129,6 +137,10 @@ struct Settings {
     bool invertY = false;
     bool vrSmoothTurn = false;    // VR: the right stick turns smoothly, else by steps
     bool lasers = true;           // VR: in a world, each hand's laser always shown (else only while windows are open)
+    // Settings > UI: the floating screens' title bars above or below them; windows' and screens' corners (pixels of a
+    // window; a screen counts 320 to its metre)
+    bool titleBarBelow = false;
+    float cornerRadius = 10;
     bool keyboardDesktop = false; // the floating keyboard on the desktop too (VR always has it, when typing)
     int vrTurnDegrees = 30;       // (a step, or degrees a second x 3 when smooth)
     // VR: the view levelled (lying down, reclining): the tracked space turned and lifted so that the head, as it was

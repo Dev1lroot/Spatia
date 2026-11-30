@@ -565,7 +565,7 @@ bool loadForeign(const std::vector<uint8_t>& bytes, const std::string& name, con
 
 static void dropGeometry(Model& m) {
     for (ModelBatch& b : m.batches) std::vector<ModelVertex>().swap(b.verts), std::vector<uint32_t>().swap(b.indices), b.morphs.clear();
-    for (ModelMaterial& mt : m.materials) std::vector<uint8_t>().swap(mt.texture), std::vector<uint8_t>().swap(mt.emissionMap);
+    for (ModelMaterial& mt : m.materials) dropPictures(mt);
 }
 
 bool placeWorldObjects(const std::map<std::string, std::vector<uint8_t>>& files, Model& out, std::string& error, const ModelLimits& lim) {
@@ -1070,6 +1070,11 @@ void applyAvatarJson(const std::string& text, const std::map<std::string, std::v
             sl.value = std::clamp(num(s, "default", 0.0f), 0.0f, 1.0f);
             if (sl.morph >= 0 || !sl.hue.empty()) a.sliders.push_back(sl);
         }
+    if (c.contains("poses") && c["poses"].is_array())   // (its own poses: the pose menu's, after the built-in ones)
+        for (const json& t : c["poses"]) {
+            AvatarPose po;
+            if (a.poses.size() < 32 && poseFromJson(t.dump(), po)) a.poses.push_back(std::move(po));
+        }
     if (c.contains("params") && c["params"].is_array())
         for (const json& t : c["params"]) {
             if (!t.is_object() || a.params.size() >= 32) continue;
@@ -1187,6 +1192,13 @@ void transformModel(Model& m, const float M[16]) {
         float p[3] = {l.pos.x, l.pos.y, l.pos.z}, q[3] = {l.target.x, l.target.y, l.target.z};
         pt(p), pt(q);
         l.pos = {p[0], p[1], p[2]}, l.target = {q[0], q[1], q[2]};
+    }
+    for (ModelSpawn& sp : m.spawns) {   // (its place, and the way it faces turned too)
+        float p[3] = {sp.pos.x, sp.pos.y, sp.pos.z}, q[3] = {sp.pos.x - std::sin(sp.yaw), sp.pos.y, sp.pos.z - std::cos(sp.yaw)};
+        pt(p), pt(q);
+        sp.pos = {p[0], p[1], p[2]};
+        const float dx = q[0] - p[0], dz = q[2] - p[2];
+        if (dx * dx + dz * dz > 1e-12f) sp.yaw = std::atan2(-dx, -dz);
     }
     bounds(m);
 }

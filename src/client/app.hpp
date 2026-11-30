@@ -20,6 +20,7 @@
 #include "client/file_dialog.hpp"
 #include "client/lipsync.hpp"
 #include "client/recorder.hpp"
+#include "client/postfx.hpp"
 #include "client/render.hpp"
 #include "client/session.hpp"
 #include "client/ui.hpp"
@@ -186,7 +187,20 @@ private:
     // a screen's frame, as a window's: its title bar (moves it; its X takes it down), its edges and corners (size it),
     // its glass (moves a mirror; a browser's page takes the clicks). Pointers: 0, 1 VR's hands, 2 the desktop's aim
     static constexpr float SCREEN_BAR = 0.12f, SCREEN_EDGE = 0.05f;
-    enum ScreenPart { SpNone, SpGlass, SpBar, SpClose, SpEdge, SpAddress };
+    enum ScreenPart { SpNone, SpGlass, SpBar, SpClose, SpEdge, SpAddress, SpPin, SpLock, SpEye };
+    // its frame as this player lays it out (Settings > UI): the bar above or below the glass. In its own frame (y up):
+    // the bar's middle, the frame's top and bottom. The bar's buttons from the right: X, the eye (everyone sees it, or
+    // only its owner), the lock (only its owner uses it), the pin (it doesn't move)
+    struct ScreenFrame { float barY = 0, top = 0, bottom = 0; bool below = false; };
+    ScreenFrame screenFrame(const Screen& sc) const;
+    float screenRadius() const { return settings.cornerRadius / 320.0f; }   // (metres: a screen's bar counts 320 px to one)
+    bool isOwner(const Screen& sc) const { return !sc.shared || sc.owner == session.myId; }
+    bool canUse(const Screen& sc) const { return !sc.locked || canChange(sc); }   // (its page, its address)
+    void setScreenPublic(const Screen& sc, bool pub);   // its eye: everyone's (the host keeps it), or only its owner's
+    // what is held (a screen by its bar or by a hand, a VR window) pushed away or drawn near along the pointer: the
+    // desktop's wheel, the holding controller's stick (forward: away), 30 cm .. 30 m
+    void pushHeld(double dt);
+    bool holdingWith(int hand) const;   // (VR: that hand holds something: its stick moves it, not you)
     // a browser's address bar being typed into (the desktop: in place; VR: the "address" window)
     uint32_t editUrl_ = 0;
     std::string urlText_;
@@ -251,6 +265,16 @@ private:
     void pointer(double dt);              // the mouse or the controllers over the windows
     std::shared_ptr<GpuModel> modelFor(const std::string& hash);   // ("" the default avatar); null while it comes
     Pose localPose() const;
+    float bodyHeight() const;            // (how tall we stand now, for walls: crouching, lying ...)
+public:
+    // how we hold ourselves (Pose::posture): 0 standing; the pose menu's; crouching toggled by C or a thumbstick's click
+    uint8_t posture = 0;
+    void setPosture(uint8_t p);
+    void toggleCrouch() { setPosture(posture == 1 ? 0 : 1); }
+    float postureMoves();   // (how fast we may walk as we are held: sitting and lying get up)
+private:
+    V3 posedEye_{0, 0, 0};               // (where our eyes were last frame, posed: the desktop's view of a tipped pose)
+    bool posedEyeSet_ = false;
     mat4 playXf() const;                  // VR: the room in the world
     mat4 trackXf() const;                 // VR: the tracked space in the world (the room, and the view levelled)
 public:
@@ -279,6 +303,8 @@ private:
     Painter painter_;
     Gui gui_{painter_};
     Renderer renderer_;
+    PostFx post_[2];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
+                       // the desktop's, or each VR eye's, TAA's history its own)
     World world_;
     std::string worldHash_ = "-";
     std::vector<std::unique_ptr<Window>> windows_;

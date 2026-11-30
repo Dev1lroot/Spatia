@@ -35,11 +35,12 @@ void World::flat() {
     ents_ = WorldEntities();
     name.clear();
     spawn_ = {0, 0, 2};
+    spawns_.clear();
 }
 
 void World::addTris(const Model& m, std::vector<Tri>& out, bool all) const {
     for (const ModelBatch& b : m.batches)
-        for (size_t i = 0; i + 2 < b.indices.size(); i += 3) {
+        for (size_t i = 0; i + 2 < b.indices.size() && b.solid; i += 3) {   // (what doesn't collide: only seen)
             Tri t;
             std::copy(b.verts[b.indices[i]].pos, b.verts[b.indices[i]].pos + 3, t.a);
             std::copy(b.verts[b.indices[i + 1]].pos, b.verts[b.indices[i + 1]].pos + 3, t.b);
@@ -54,10 +55,10 @@ void World::addTris(const Model& m, std::vector<Tri>& out, bool all) const {
 std::shared_ptr<GpuModel> World::partModel(Renderer& r, const forma::Mesh& mesh, Part& p) {
     Model m;
     m.materials = materials_;   // (their colours: the pictures are the level's, shared)
-    for (ModelMaterial& mt : m.materials) mt.texture.clear(), mt.emissionMap.clear();
+    for (ModelMaterial& mt : m.materials) dropPictures(mt);
     appendFormaMesh(mesh, forma::Mat4(), -1, m);
     p.local.clear();
-    addTris(m, p.local);
+    if (p.solid) addTris(m, p.local);
     p.all.clear();
     addTris(m, p.all, true);
     bool any = false;
@@ -68,7 +69,7 @@ std::shared_ptr<GpuModel> World::partModel(Renderer& r, const forma::Mesh& mesh,
             p.max = {std::max(p.max.x, v.pos[0]), std::max(p.max.y, v.pos[1]), std::max(p.max.z, v.pos[2])};
         }
     auto g = r.upload(std::move(m));
-    if (gpu_) g->textures = gpu_->textures, g->emissionMaps = gpu_->emissionMaps, g->ownsTextures = false;
+    if (gpu_) g->textures = gpu_->textures, g->emissionMaps = gpu_->emissionMaps, g->pbrMaps = gpu_->pbrMaps, g->ownsTextures = false;
     return g;
 }
 
@@ -86,6 +87,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     flat();
     Model full;
     if (!loadModel(bytes, full, error)) return false;
+    const std::vector<ModelSpawn> spawnPoints = full.spawns;   // (full is taken apart below)
     // the level itself: the archive's, or the .forma as it is
     Files files;
     std::string levelName;
@@ -110,16 +112,17 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
             for (const forma::AnimPart& ap : e.parts) partInstances.insert(ap.instance);
         const forma::ModelState& st = ents_.state;
         appendFormaMesh(st.mesh, forma::Mat4(), -1, shown);
-        std::function<void(forma::Id, const forma::Mat4&, int)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth) {
+        std::function<void(forma::Id, const forma::Mat4&, int, bool)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth, bool solid) {
             const forma::Instance& in = st.instances[size_t(inst)];
             if (depth > 16 || !in.alive || in.hidden || partInstances.count(inst) || in.def < 0) return;
             const forma::Mat4 xf = outer * in.xf;
-            appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown);
+            solid = solid && in.collides;
+            appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown, solid);
             for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-                if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1);
+                if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1, solid);
         };
         for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-            if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0);
+            if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0, true);
         if (files.count("world.json") && !placeWorldObjects(files, shown, error)) return false;
     } else {
         shown = std::move(full);
@@ -156,12 +159,21 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
             for (const forma::AnimPart& ap : ents_.entities[size_t(e)].parts) {
                 Part p;
                 p.entity = e, p.instance = ap.instance, p.def = ap.def;
+                p.solid = ents_.state.instances[size_t(ap.instance)].collides;
                 p.gpu = partModel(r, ents_.state.defs[size_t(ap.def)].mesh, p);
                 placePart(p);
                 parts_.push_back(std::move(p));
             }
-    // where to start: world.json's "spawn" (Forma's: Z up), else over the middle, on what is there
-    if (wj.is_object() && wj.contains("spawn") && wj["spawn"].is_array() && wj["spawn"].size() == 3) {
+    // where to start: world.json's "spawn" (Forma's: Z up), else the level's spawn points (Forma's), else over the
+    // middle, on what is there
+    if (!(wj.is_object() && wj.contains("spawn")) && !spawnPoints.empty()) {
+        for (ModelSpawn sp : spawnPoints) {
+            const float g = groundAt(sp.pos.x, sp.pos.z, sp.pos.y + 0.5f);
+            if (std::isfinite(g) && g > sp.pos.y - 2) sp.pos.y = g;   // (on what is there: never through a floor far below)
+            spawns_.push_back(sp);
+        }
+        spawn_ = spawns_.front().pos;
+    } else if (wj.is_object() && wj.contains("spawn") && wj["spawn"].is_array() && wj["spawn"].size() == 3) {
         const auto& s = wj["spawn"];
         spawn_ = {s[0].is_number() ? s[0].get<float>() : 0, s[2].is_number() ? s[2].get<float>() : 0, s[1].is_number() ? -s[1].get<float>() : 0};
         const float g = groundAt(spawn_.x, spawn_.z, spawn_.y + 0.5f);
@@ -263,6 +275,16 @@ float World::rayHit(vec3 o, vec3 d, float reach) const {
     return best < reach ? best : -1;
 }
 
+V3 World::spawn(float* yaw) const {
+    if (spawns_.empty()) {
+        if (yaw) *yaw = 0;
+        return spawn_;
+    }
+    const ModelSpawn& s = spawns_[size_t(std::rand()) % spawns_.size()];
+    if (yaw) *yaw = s.yaw;
+    return s.pos;
+}
+
 float World::groundAt(float x, float z, float fromY) const {
     if (!gpu_) return 0;   // (the flat world's floor)
     float best = -std::numeric_limits<float>::infinity();
@@ -304,6 +326,41 @@ int World::entityAt(vec3 o, vec3 d, float reach, bool usable, float* at) const {
         if (m.t < bestT) bestT = m.t, best = m.entity;
     if (at) *at = best >= 0 ? bestT : -1;
     return best;
+}
+
+void World::keepOutOfWalls(V3& feet, float radius, float height) const {
+    if (!gpu_) return;   // (the flat world: nothing to walk into)
+    std::vector<const Tri*> near;
+    const Grid& g = solid_;
+    if (g.nx > 0 && g.nz > 0) {
+        const float r = radius + 0.05f;
+        const int j0 = std::clamp(int((feet.x - r - g.min[0]) / g.cell), 0, g.nx - 1), j1 = std::clamp(int((feet.x + r - g.min[0]) / g.cell), 0, g.nx - 1);
+        const int k0 = std::clamp(int((feet.z - r - g.min[1]) / g.cell), 0, g.nz - 1), k1 = std::clamp(int((feet.z + r - g.min[1]) / g.cell), 0, g.nz - 1);
+        for (int k = k0; k <= k1; ++k)
+            for (int j = j0; j <= j1; ++j)
+                for (uint32_t i : g.cells[size_t(k) * size_t(g.nx) + size_t(j)]) {
+                    const Tri& t = g.tris[i];
+                    if (std::max({t.a[1], t.b[1], t.c[1]}) < feet.y || std::min({t.a[1], t.b[1], t.c[1]}) > feet.y + height) continue;
+                    near.push_back(&t);
+                }
+    }
+    std::vector<Tri> moving;   // (the moving parts' triangles, where they are now)
+    for (const Part& p : parts_) {
+        if (!p.solid) continue;
+        const vec3 lo = p.xf.transformPoint({p.min.x, p.min.y, p.min.z}), hi = p.xf.transformPoint({p.max.x, p.max.y, p.max.z});
+        const float x0 = std::min(lo.x, hi.x), x1 = std::max(lo.x, hi.x), z0 = std::min(lo.z, hi.z), z1 = std::max(lo.z, hi.z);
+        if (feet.x + radius < x0 - 0.5f || feet.x - radius > x1 + 0.5f || feet.z + radius < z0 - 0.5f || feet.z - radius > z1 + 0.5f) continue;
+        for (const Tri& t : p.all) {
+            Tri w;
+            const vec3 a = p.xf.transformPoint({t.a[0], t.a[1], t.a[2]}), b = p.xf.transformPoint({t.b[0], t.b[1], t.b[2]}), c = p.xf.transformPoint({t.c[0], t.c[1], t.c[2]});
+            w.a[0] = a.x, w.a[1] = a.y, w.a[2] = a.z, w.b[0] = b.x, w.b[1] = b.y, w.b[2] = b.z, w.c[0] = c.x, w.c[1] = c.y, w.c[2] = c.z;
+            moving.push_back(w);
+        }
+    }
+    for (const Tri& t : moving) near.push_back(&t);
+    if (near.empty()) return;
+    const vec3 d = pick::wallPush({feet.x, feet.y, feet.z}, radius, height, near);
+    feet.x += d.x, feet.z += d.z;
 }
 
 std::set<int> World::touching(V3 feet, float height, float radius) const {

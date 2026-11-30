@@ -287,6 +287,20 @@ void Avatar::bind(std::shared_ptr<GpuModel> g) {
 mat4 Avatar::root(const Pose& p) const { return mat4::translate({p.root.x, p.root.y, p.root.z}) * mat4::rotateY(p.yaw); }
 
 // ---------------------------------------------------------------- posing
+const AvatarPose* Avatar::posture(uint8_t id) const {
+    if (id == 0) return nullptr;
+    if (id == PREVIEW_POSE) return &previewPose;
+    if (id < 64) return id <= builtinPoses().size() ? &builtinPoses()[id - 1] : nullptr;
+    const size_t k = size_t(id - 64);
+    return gpu && k < gpu->model.avatar.poses.size() ? &gpu->model.avatar.poses[k] : nullptr;
+}
+
+V3 Avatar::posedEye(const std::vector<mat4>& bs) const {
+    if (head < 0 || size_t(head) >= bs.size()) return restEye;
+    const vec3 e = bs[size_t(head)].transformPoint(v(restEye));   // (a skin matrix: rest, in the model, to posed, in the world)
+    return {e.x, e.y, e.z};
+}
+
 std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     std::vector<mat4> out;
     if (!gpu) return out;
@@ -296,8 +310,23 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     std::vector<mat4> world(n);
     const mat4 rootXf = root(p);
     const bool full = humanoidBody();
-    const bool tracked[2] = {(p.flags & POSE_LEFT_TRACKED) != 0, (p.flags & POSE_RIGHT_TRACKED) != 0};
-    const mat4 headTurn = quatMat(p.headRot);
+    bool tracked[2] = {(p.flags & POSE_LEFT_TRACKED) != 0, (p.flags & POSE_RIGHT_TRACKED) != 0};
+    mat4 headTurn = quatMat(p.headRot);
+    // a posture: the hips where it holds them, the body tipped about them, its limbs aimed (in the body's frame)
+    const AvatarPose* post = full && hb[H_HIPS] >= 0 ? posture(p.posture) : nullptr;
+    std::map<int, vec3> aimOf;   // (by humanoid: the way it points, in the world)
+    mat4 tip;                    // (the body tipped: about its side, forward)
+    if (post) {
+        const mat4 yawM = mat4::rotateY(p.yaw);
+        for (const auto& [name, d] : post->aims)
+            if (const int h = humanoidOf(name); h >= 0 && hb[h] >= 0) aimOf[h] = normalize(yawM.transformPoint({d.x, d.y, -d.z}));
+        tip = yawM * mat4::rotateX(-post->pitch * 3.14159265f / 180) * mat4::rotateY(-p.yaw);
+        if (!(p.flags & POSE_VR)) {   // (the desktop: its arms aimed, they reach for nothing; its head turned with the body)
+            if (aimOf.count(H_UPPER_ARM_L) || aimOf.count(H_LOWER_ARM_L)) tracked[0] = false;
+            if (aimOf.count(H_UPPER_ARM_R) || aimOf.count(H_LOWER_ARM_R)) tracked[1] = false;
+            headTurn = tip * headTurn;
+        }
+    }
     // the hips: down (and along) as far as the head is from where it stands at rest (crouching, leaning)
     vec3 hipsShift;
     if (full && head >= 0 && hb[H_HIPS] >= 0) {
@@ -320,7 +349,8 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
         const float stride = std::max(0.1f, hipsHeight * (0.7f + 0.12f * std::min(sp, 6.0f)));
         walkPhase_ = std::fmod(walkPhase_ + dt * sp / stride * 3.14159265f, 6.2831853f);
     }
-    const float walk = full ? walkAmt_ : 0;
+    if (post) hipsShift = vec3(0, -(1 - post->hips) * hipsHeight, 0);   // (as the pose holds them, not as the head leads)
+    const float walk = full && (!post || post->feet) ? walkAmt_ : 0;
     const float spNow = length(walkVel_), strideNow = hipsHeight * (0.7f + 0.12f * std::min(spNow, 6.0f));
     const vec3 walkDir = spNow > 0.05f ? walkVel_ * (1 / spNow) : vec3();
     if (walk > 0.01f) {   // (the hips: a little lower while walking, bobbing twice a stride)
@@ -356,7 +386,7 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     const vec3 fwd = mat4::rotateY(p.yaw).transformPoint({0, 0, -1}), side = mat4::rotateY(p.yaw).transformPoint({1, 0, 0});
     vec3 elbow[2], knee[2], footAt[2];
     bool legIk = full && hb[H_UPPER_LEG_L] >= 0 && hb[H_LOWER_LEG_L] >= 0 && hb[H_FOOT_L] >= 0 && hb[H_UPPER_LEG_R] >= 0 &&
-                 hb[H_LOWER_LEG_R] >= 0 && hb[H_FOOT_R] >= 0 && (length(hipsShift) > 1e-4f || walk > 0.01f);
+                 hb[H_LOWER_LEG_R] >= 0 && hb[H_FOOT_R] >= 0 && (length(hipsShift) > 1e-4f || walk > 0.01f) && (!post || post->feet);
     for (int s = 0; s < 2; ++s) {
         const int f = hb[s ? H_FOOT_R : H_FOOT_L];
         if (f < 0) continue;
@@ -405,7 +435,27 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
         const int par = m.bones[b].parent;
         world[b] = par >= 0 && size_t(par) < b ? world[size_t(par)] * restLocal_[b] : rootXf * rest_[b];
         const int h = hOf[b];
-        if (h == H_HIPS && full) world[b] = mat4::translate(hipsShift) * world[b];
+        if (h == H_HIPS && full) {
+            world[b] = mat4::translate(hipsShift) * world[b];
+            if (post && post->pitch != 0) {   // (tipped about the hips)
+                const vec3 hp = pos(world[b]);
+                world[b] = mat4::translate(hp) * tip * mat4::translate(-hp) * world[b];
+            }
+        }
+        if (post && h >= 0)
+            if (auto it = aimOf.find(h); it != aimOf.end()) {   // aimed: the way to its next bone (else its tail) turned to its aim
+                static const int next[H_FINGERS] = {H_SPINE, H_CHEST, H_UPPER_CHEST, H_NECK, H_HEAD, -1, -1, -1, -1,
+                                                    H_UPPER_ARM_L, H_LOWER_ARM_L, H_HAND_L, -1, H_UPPER_ARM_R, H_LOWER_ARM_R, H_HAND_R, -1,
+                                                    H_LOWER_LEG_L, H_FOOT_L, H_TOES_L, -1, H_LOWER_LEG_R, H_FOOT_R, H_TOES_R, -1};
+                int c = h < H_FINGERS ? next[h] : -1;
+                if (c == H_UPPER_CHEST && hb[c] < 0) c = H_NECK;
+                const vec3 a = pos(world[b]);
+                vec3 cur;
+                if (c >= 0 && hb[c] >= 0 && size_t(hb[c]) < n && m.bones[size_t(hb[c])].parent == int(b))
+                    cur = (world[b] * restLocal_[size_t(hb[c])]).transformPoint({0, 0, 0}) - a;
+                else cur = (world[b] * inverseMat(rest_[b])).transformPoint(v(m.bones[b].tail)) - a;
+                if (dot(cur, cur) > 1e-10f) world[b] = placed(a, fromTo(normalize(cur), it->second) * linear(world[b]));
+            }
         if (int(b) == head) {   // turned as the headset is; a head alone (no body) also where it is
             mat4 lin = headTurn * linear(rest_[b]);
             vec3 at = pos(world[b]);
@@ -674,18 +724,21 @@ void Avatar::setToggle(size_t i, bool on) {
 }
 
 // ---------------------------------------------------------------- the desktop
-Pose desktopPose(const Avatar& a, V3 feet, float yaw, float pitch, bool rightOut) {
+Pose desktopPose(const Avatar& a, V3 feet, float yaw, float pitch, bool rightOut, uint8_t posture) {
     Pose p;
     p.root = feet;
     p.yaw = yaw;
+    p.posture = posture;
+    const AvatarPose* pose = a.posture(posture);
+    const float eyeK = pose ? pose->eye : 1, hipsK = pose ? pose->hips : 1;
     const mat4 body = mat4::translate({feet.x, feet.y, feet.z}) * mat4::rotateY(yaw);
-    const vec3 eye = body.transformPoint({a.restEye.x, a.restEye.y, a.restEye.z});
+    const vec3 eye = body.transformPoint({a.restEye.x, a.restEye.y * eyeK, a.restEye.z});
     p.headPos = {eye.x, eye.y, eye.z};
     p.headRot = quatFromMat(mat4::rotateY(yaw) * mat4::rotateX(pitch * (a.humanoidBody() ? 0.7f : 1.0f)));
     for (int h = 0; h < 2; ++h) {
         vec3 at;
         if (a.humanoidBody()) {   // relaxed: before the hips, a little out, fingers ahead and down
-            at = body.transformPoint({(h == 0 ? -1.0f : 1.0f) * a.shoulderWidth * 0.55f, a.hipsHeight * 1.05f, -0.18f});
+            at = body.transformPoint({(h == 0 ? -1.0f : 1.0f) * a.shoulderWidth * 0.55f, a.hipsHeight * (hipsK + 0.05f), -0.18f});
             p.handRot[h] = quatFromMat(mat4::rotateY(yaw) * mat4::rotateX(-1.1f) * mat4::rotateZ(h == 0 ? -0.3f : 0.3f));
         } else {
             at = body.transformPoint({a.restHand[h].x, a.restHand[h].y, a.restHand[h].z});

@@ -127,7 +127,7 @@ add_library(spatia_common STATIC
   src/common/archive.cpp
   src/common/forma_state.cpp
   src/common/world_scripts.cpp
-  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp
+  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp src/common/poses.cpp
   src/engine/image.cpp
 )
 target_include_directories(spatia_common PUBLIC src)
@@ -209,6 +209,7 @@ add_executable(spatia
   src/client/world.cpp
   src/client/avatar.cpp
   src/client/render.cpp
+  src/client/postfx.cpp
   src/client/ui.cpp
   src/client/intro.cpp
   src/engine/gl.cpp
@@ -301,6 +302,38 @@ if(SPATIA_VULKAN)
   message(STATUS "Vulkan: on (the default; --opengl for OpenGL)")
 endif()
 
+# ---- DLSS (NVIDIA's, through NGX: src/engine/vk/vkgl.cpp, Strata's), on Vulkan. The SDK (github.com/NVIDIA/DLSS: its
+# headers and Linux libraries only) fetched into the build tree, never kept in the repository; its DLSS library
+# (libnvidia-ngx-dlss.so) goes beside the game, where NGX looks for it. The SDK's licence: <the build
+# tree>/_deps/dlss-sdk/LICENSE.txt. As Strata's CMakeLists does it ----
+option(SPATIA_DLSS "DLSS through NVIDIA's NGX (Linux, Vulkan)" ON)
+if(SPATIA_VULKAN AND SPATIA_DLSS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  set(SPATIA_DLSS_VERSION 310.9.16)
+  set(SPATIA_DLSS_SDK ${CMAKE_BINARY_DIR}/_deps/dlss-sdk)
+  if(NOT EXISTS ${SPATIA_DLSS_SDK}/include/nvsdk_ngx_vk.h)
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+      message(STATUS "DLSS: fetching the SDK (v${SPATIA_DLSS_VERSION})")
+      execute_process(COMMAND ${GIT_EXECUTABLE} clone -q --depth 1 --branch v${SPATIA_DLSS_VERSION} --filter=blob:none --sparse
+                              https://github.com/NVIDIA/DLSS.git ${SPATIA_DLSS_SDK} RESULT_VARIABLE clone_rc)
+      if(clone_rc EQUAL 0)
+        execute_process(COMMAND ${GIT_EXECUTABLE} -C ${SPATIA_DLSS_SDK} sparse-checkout set include lib/Linux_x86_64/rel
+                                lib/Linux_x86_64/libnvsdk_ngx.a)
+      endif()
+    endif()
+  endif()
+  set(SPATIA_DLSS_LIB ${SPATIA_DLSS_SDK}/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.${SPATIA_DLSS_VERSION})
+  if(EXISTS ${SPATIA_DLSS_SDK}/include/nvsdk_ngx_vk.h AND EXISTS ${SPATIA_DLSS_LIB})
+    target_compile_definitions(spatia PRIVATE SPATIA_DLSS)
+    target_include_directories(spatia SYSTEM PRIVATE ${SPATIA_DLSS_SDK}/include)
+    target_link_libraries(spatia PRIVATE ${SPATIA_DLSS_SDK}/lib/Linux_x86_64/libnvsdk_ngx.a ${CMAKE_DL_LIBS})
+    add_custom_command(TARGET spatia POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SPATIA_DLSS_LIB} ${SPATIA_RUN_DIR}/)
+    message(STATUS "DLSS: on (SDK ${SPATIA_DLSS_VERSION}; needs an RTX GPU at run time)")
+  else()
+    message(STATUS "DLSS: off (no SDK: git, and github.com/NVIDIA/DLSS reachable, fetch it)")
+  endif()
+endif()
+
 # ---- Spatia Creator Companion: packages made, opened, signed and tried out (src/creator) ----
 # (OpenGL alone: no VR, no Vulkan; the game's own drawing, avatars, UI and lipsync)
 add_executable(spatia-creator
@@ -334,7 +367,6 @@ add_custom_command(TARGET spatia POST_BUILD
 
 # the avatars, the world and the prop shipped with the game: made (and checked) by spatia-pack from their folders in
 # assets/. Every folder in assets/avatars with an avatar.json is packed (yours too, kept there unpublished: see .gitignore)
-file(GLOB_RECURSE SPATIA_TESTWORLD_FILES ${CMAKE_SOURCE_DIR}/assets/worlds/test/*)
 file(GLOB_RECURSE SPATIA_BUTTONBOX_FILES ${CMAKE_SOURCE_DIR}/assets/props/buttonbox/*)
 add_custom_command(OUTPUT ${SPATIA_RUN_DIR}/assets/props/buttonbox.prop
                    COMMAND ${CMAKE_COMMAND} -E make_directory ${SPATIA_RUN_DIR}/assets/props
@@ -353,11 +385,20 @@ foreach(dir ${SPATIA_AVATAR_DIRS})
     list(APPEND SPATIA_AVATAR_PACKAGES ${SPATIA_RUN_DIR}/assets/avatars/${name}.avatar)
   endif()
 endforeach()
-add_custom_command(OUTPUT ${SPATIA_RUN_DIR}/assets/worlds/test.world
-                   COMMAND ${CMAKE_COMMAND} -E make_directory ${SPATIA_RUN_DIR}/assets/worlds
-                   COMMAND spatia-pack world ${CMAKE_SOURCE_DIR}/assets/worlds/test -o ${SPATIA_RUN_DIR}/assets/worlds/test.world
-                   DEPENDS spatia-pack ${SPATIA_TESTWORLD_FILES} COMMENT "Packing test.world")
-add_custom_target(packages ALL DEPENDS ${SPATIA_AVATAR_PACKAGES} ${SPATIA_RUN_DIR}/assets/worlds/test.world
+set(SPATIA_WORLD_PACKAGES)   # (every folder in assets/worlds with a world.json)
+file(GLOB SPATIA_WORLD_DIRS LIST_DIRECTORIES true ${CMAKE_SOURCE_DIR}/assets/worlds/*)
+foreach(dir ${SPATIA_WORLD_DIRS})
+  if(IS_DIRECTORY ${dir} AND EXISTS ${dir}/world.json)
+    get_filename_component(name ${dir} NAME)
+    file(GLOB_RECURSE files ${dir}/*)
+    add_custom_command(OUTPUT ${SPATIA_RUN_DIR}/assets/worlds/${name}.world
+                       COMMAND ${CMAKE_COMMAND} -E make_directory ${SPATIA_RUN_DIR}/assets/worlds
+                       COMMAND spatia-pack world ${dir} -o ${SPATIA_RUN_DIR}/assets/worlds/${name}.world
+                       DEPENDS spatia-pack ${files} COMMENT "Packing ${name}.world")
+    list(APPEND SPATIA_WORLD_PACKAGES ${SPATIA_RUN_DIR}/assets/worlds/${name}.world)
+  endif()
+endforeach()
+add_custom_target(packages ALL DEPENDS ${SPATIA_AVATAR_PACKAGES} ${SPATIA_WORLD_PACKAGES}
                   ${SPATIA_RUN_DIR}/assets/props/buttonbox.prop)
 if(TARGET spatia)
   add_dependencies(packages spatia)   # (after the assets are copied beside it)

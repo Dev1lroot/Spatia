@@ -47,12 +47,18 @@ Models are named by the SHA-256 of their bytes, and kept by each player in `~/.c
 - Screens for everyone:
   - a player asks with `ScreenPlace`;
   - the host keeps the screen and tells everyone (`ScreenSpawn`, `ScreenMoved`, `ScreenGone`);
-  - only its owner, or the admin, may move or remove it.
+  - only its owner, or the admin, may move, size, pin, lock or remove it;
+  - anyone may take a browser screen to another address, unless it is locked. An update that the host refuses
+    gets a `ScreenMoved` back to its sender, carrying the screen as it is.
 
-  A browser screen's URL must be `http(s)`.
+  A screen is its kind, its transform, its size, its URL (a browser's must be `http(s)`), then a flags byte:
+  1 pinned (not moved by accident), 2 locked (only its owner uses it). Protocol 8 added the flags. A screen that only
+  its owner sees never reaches the host.
 - Poses also carry 15 viseme weights (lipsync) and each hand's finger curl (trigger, grip). Where a hand's fingers are
   tracked (OpenXR's XR_EXT_hand_tracking), its flag (POSE_FINGERS_L 16, POSE_FINGERS_R 32) is set and 20 bytes follow
   for it: thumb .. little, each three joints' bends (0 .. 255) and its spread (128 none). Protocol 7 added them.
+- A pose ends with its **posture** (u8): 0 standing, 1 .. 6 the built-in poses (crouch, sit in the air, sit on the
+  floor, lie face up, lie face down, crawl), 64 + k the avatar's own k-th (avatar.json "poses"). Protocol 9 added it.
 
 ## Avatars' heights
 

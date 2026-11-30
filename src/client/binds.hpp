@@ -10,7 +10,7 @@ namespace spatia {
 
 constexpr int MOUSE_BIND = 1000;   // a mouse button: MOUSE_BIND + its number (a key: GLFW's number; 0 none)
 
-enum class Act { Forward, Back, Left, Right, Jump, Run, Grab, Remove, Chat, Talk, Emotions, Screenshot, Record, Count };
+enum class Act { Forward, Back, Left, Right, Jump, Run, Grab, Remove, Chat, Talk, Emotions, Screenshot, Record, Crouch, Poses, Count };
 
 const char* actName(Act a);        // (its key in settings.json)
 const char* actLabel(Act a);       // what it is called in the menu

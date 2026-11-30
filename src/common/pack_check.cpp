@@ -112,7 +112,7 @@ void checkAvatar(const Files& f, PackReport& r) {
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("avatar.json isn't valid JSON (an object)");
     keys(j, "avatar.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "visemes", "blink", "bones", "physics",
-                            "toggles", "sliders", "scripts", "choices", "puppets", "attachments", "lights", "shapes", "params"},
+                            "toggles", "sliders", "scripts", "choices", "puppets", "attachments", "lights", "shapes", "params", "poses"},
          r);
     if (!want(j, "model", &json::is_string, "the model's file name", "avatar.json", r)) return r.errors.push_back("avatar.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
@@ -248,6 +248,21 @@ void checkAvatar(const Files& f, PackReport& r) {
             keys(pa, w, {"name", "default"}, r);
             if (!pa.is_object() || !pa.contains("name") || !pa["name"].is_string() || pa["name"].get<std::string>().empty()) r.errors.push_back(w + ": needs a \"name\"");
             want(pa, "default", &json::is_number, "a number (0 .. 1)", w, r);
+        }
+    if (want(j, "poses", &json::is_array, "an array", "avatar.json", r))   // (its own poses: model.hpp's AvatarPose)
+        for (size_t i = 0; i < j["poses"].size(); ++i) {
+            const json& po = j["poses"][i];
+            const std::string w = "avatar.json poses[" + std::to_string(i) + "]";
+            keys(po, w, {"name", "hips", "eye", "pitch", "feet", "aims"}, r);
+            AvatarPose parsed;
+            if (!po.is_object() || !poseFromJson(po.dump(), parsed)) {
+                r.errors.push_back(w + ": needs a \"name\"");
+                continue;
+            }
+            for (const char* k : {"hips", "eye", "pitch"}) want(po, k, &json::is_number, "a number", w, r);
+            if (want(po, "aims", &json::is_object, "an object of humanoid bones and directions", w, r))
+                for (auto& [k, v] : po["aims"].items())
+                    if (!vec3(v)) r.errors.push_back(w + ": aims \"" + k + "\" must be [x, y, z] (a direction: x right, y up, z ahead)");
         }
     if (want(j, "lights", &json::is_array, "an array", "avatar.json", r))
         for (size_t i = 0; i < j["lights"].size(); ++i) {

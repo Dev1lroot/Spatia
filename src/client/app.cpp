@@ -26,7 +26,7 @@ namespace fs = std::filesystem;
 namespace spatia {
 
 namespace {
-constexpr float WALK = 3.0f, RUN = 6.0f, GRAVITY = 18.0f, JUMP = 5.5f, REACH = 3.0f, HAND_REACH = 0.25f;
+constexpr float WALK = 3.0f, RUN = 6.0f, GRAVITY = 18.0f, JUMP = 5.5f, REACH = 3.0f, HAND_REACH = 0.25f, BODY_RADIUS = 0.25f;
 constexpr double POSE_RATE = 1.0 / 30, PROP_RATE = 1.0 / 20;
 
 vec3 v(const V3& a) { return {a.x, a.y, a.z}; }
@@ -421,7 +421,7 @@ bool App::join(const std::string& addr, uint16_t port, const std::string& passwo
     closeAll();
     worldHash_ = "-";
     world_.flat();
-    feet_ = world_.spawn();
+    feet_ = world_.spawn(&yaw_);
     yaw_ = 0, pitch_ = 0, vy_ = 0;
     held_[0] = held_[1] = 0;
     chatLog.clear();
@@ -501,7 +501,28 @@ std::shared_ptr<GpuModel> App::modelFor(const std::string& hash) {
     return models_[hash] = renderer_.upload(std::move(m));
 }
 
-mat4 App::playXf() const { return mat4::translate(v(feet_)) * mat4::rotateY(yaw_); }
+mat4 App::playXf() const {
+    // (VR, a posture held: the view lowered to where its eyes are, whatever the player's own height)
+    float drop = 0;
+    if (const AvatarPose* ap = myAvatar_.posture(posture); ap && inVr()) drop = (1 - ap->eye) * std::max(0.5f, myAvatar_.restEye.y);
+    return mat4::translate(v(feet_) - vec3(0, drop, 0)) * mat4::rotateY(yaw_);
+}
+
+float App::postureMoves() {
+    if (posture == 0) return 1;
+    if (posture == 1) return 0.5f;   // (crouching)
+    const AvatarPose* ap = myAvatar_.posture(posture);
+    if (ap && ap->name == "Crawl") return 0.35f;
+    setPosture(0);   // (sitting, lying: moving gets you up)
+    return 1;
+}
+
+void App::setPosture(uint8_t p) {
+    if (p != 0 && !myAvatar_.posture(p)) p = 0;
+    posture = p;
+    const AvatarPose* ap = myAvatar_.posture(p);
+    status = ap ? std::string(ap->name) + (p == 1 ? " (C or a thumbstick's click: up again)" : " (move, or Stand up, to get up)") : "";
+}
 mat4 App::trackXf() const { return playXf() * horizon_; }
 
 void App::levelView() {
@@ -531,7 +552,12 @@ void App::resetView() {
 }
 
 Pose App::localPose() const {
-    if (!inVr()) return desktopPose(myAvatar_, feet_, yaw_, pitch_, held_[1] != 0);
+    if (!inVr()) {
+        Pose p = desktopPose(myAvatar_, feet_, yaw_, pitch_, held_[1] != 0, posture);
+        // a pose that tips the body (lying, crawling): the view where its eyes are now (posed last frame)
+        if (const AvatarPose* ap = myAvatar_.posture(posture); ap && ap->pitch != 0 && posedEyeSet_ && myAvatar_.humanoidBody()) p.headPos = posedEye_;
+        return p;
+    }
     Pose p;
     const mat4 play = trackXf();
     auto mulq = [](const Quat& a, const Quat& b) {
@@ -551,6 +577,7 @@ Pose App::localPose() const {
     p.root = {head.x, feet_.y, head.z};
     p.yaw = std::atan2(-fwd.x, -fwd.z);
     p.flags = POSE_VR | (vr_->hands[0].active ? POSE_LEFT_TRACKED : 0) | (vr_->hands[1].active ? POSE_RIGHT_TRACKED : 0);
+    p.posture = posture;
     for (int h = 0; h < 2; ++h) p.fingers[h][0] = vr_->hands[h].trigger ? 255 : 0, p.fingers[h][1] = vr_->hands[h].grip ? 255 : 0;
     for (int h = 0; h < 2; ++h) {   // (tracked fingers: each joint as it is)
         const VR::Hand& hd = vr_->hands[h];
@@ -593,9 +620,11 @@ void App::grab(int hand) {
         float bestS = 1e9f;
         for (const Screen& sc : allScreens()) {
             if (sc.shared && sc.owner != session.myId && !host) continue;   // (only your own, or the host any)
+            if (sc.pinned) continue;                                         // (pinned: it stays)
             const mat4 xf = transformMat(sc.xf);
             const float m = inVr() ? HAND_REACH : 0.0f;
-            const vec3 lo{-sc.w / 2 - m, -sc.h / 2 - m, -0.05f - m}, hi{sc.w / 2 + m, sc.h / 2 + m, 0.05f + m};
+            const ScreenFrame fr = screenFrame(sc);
+            const vec3 lo{-sc.w / 2 - m, fr.bottom - m, -0.05f - m}, hi{sc.w / 2 + m, fr.top + m, 0.05f + m};
             const float d = inVr() ? rayBox(at, {0, 0.001f, 0}, xf, lo, hi) : rayBox(eye, dir, xf, lo, hi);
             if (d >= 0 && d < (inVr() ? 1.0f : REACH) && d < bestS) bestS = d, heldScreen_[hand] = sc.id;
         }
@@ -612,7 +641,7 @@ void App::grab(int hand) {
     Transform hx;
     hx.pos = p.handPos[hand], hx.rot = p.handRot[hand];
     if (!inVr()) {   // (the desktop's hand comes up before the eyes: the prop comes with it)
-        const Pose q = desktopPose(myAvatar_, feet_, yaw_, pitch_, true);
+        const Pose q = desktopPose(myAvatar_, feet_, yaw_, pitch_, true, posture);
         hx.pos = q.handPos[1], hx.rot = q.handRot[1];
         Transform px = pr.xf;
         auto g = modelFor(pr.hash);
@@ -643,12 +672,12 @@ void App::updateWorld(double dt) {
             world_.flat();
             renderer_.setLights({});
             worldHash_ = want;
-            feet_ = world_.spawn();
+            feet_ = world_.spawn(&yaw_);
         } else if (session.want(want)) {
             std::vector<uint8_t> bytes;
             std::string err;
             if (assets::get(want, bytes) && world_.level(renderer_, bytes, err)) {
-                feet_ = world_.spawn();
+                feet_ = world_.spawn(&yaw_);
                 touchingEntities_.clear();
                 if (!world_.name.empty()) chatLog.push_back("* " + world_.name);
             }
@@ -666,7 +695,7 @@ void App::updateWorld(double dt) {
             onGround_ = false;
             if (std::isfinite(g) && feet_.y < g) feet_.y = g, vy_ = 0, onGround_ = true;
         }
-        if (feet_.y < -200) feet_ = world_.spawn(), vy_ = 0;   // (fell out of the level)
+        if (feet_.y < -200) feet_ = world_.spawn(&yaw_), vy_ = 0;   // (fell out of the level)
     }
     // the world's entities, where the host's scripts put them; and those we walk into
     for (const auto& [i, p] : session.worldPoses) world_.pose(renderer_, int(i), p);
@@ -746,6 +775,8 @@ void App::updateWorld(double dt) {
     for (auto it = peerBones_.begin(); it != peerBones_.end();) it = avatars_.count(it->first) ? std::next(it) : peerBones_.erase(it);
     myAvatar_.scriptsAllowed = session.policy.avatarScripts && settings.avatarScripts;
     myBones_ = myAvatar_.gpu ? myAvatar_.bones(localPose(), float(dt)) : std::vector<mat4>();
+    posedEyeSet_ = !myBones_.empty() && myAvatar_.head >= 0;
+    if (posedEyeSet_) posedEye_ = myAvatar_.posedEye(myBones_);
     // our avatar's menu, told to the others when it changes; kept with the character (not its faces: they pass)
     if (myAvatar_.gpu && session.state() == Session::State::Joined) {
         const std::vector<uint8_t> pr = myAvatar_.params();
@@ -785,6 +816,10 @@ void App::updateWorld(double dt) {
         shotOpen_.clear();
     }
     if (openMenuOnJoin_ && session.state() == Session::State::Joined) openWindow("menu"), openWindow("players"), openMenuOnJoin_ = false;
+    if (const char* ps = std::getenv("SPATIA_SHOT_POSE"); ps && !cfg.screenshot.empty() && session.state() == Session::State::Joined && posture == 0) {
+        static bool once = false;   // (dev aid: held as that pose, to see it)
+        if (!once) setPosture(uint8_t(std::atoi(ps))), once = true;
+    }
     if (std::getenv("SPATIA_SHOT_KEYBOARD") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !gui_.anyFocus()) {
         static bool once = false;   // (dev aid: the chat's line clicked, the floating keyboard up for it; typed into once)
         if (!once) openWindow("chat"), gui_.focus("chat/line"), settings.keyboardDesktop = true, chatLine = "hello from the keys", once = true;
@@ -885,11 +920,15 @@ void App::input(double dt) {
         vec3 fwd = qrot(p.headRot, {0, 0, -1});
         fwd = normalize(vec3(fwd.x, 0, fwd.z));
         const vec3 right = normalize(cross(fwd, {0, 1, 0}));
-        const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt));
+        float walk = holdingWith(0) ? 0.0f : 1.0f;   // (the left hand holding: its stick moves what it holds)
+        if (walk > 0 && std::hypot(L.stick[0], L.stick[1]) > 0.3f) walk *= postureMoves();   // (crouched, crawling: slower; sitting, lying: up)
+        const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt) * walk);
         feet_.x += mv.x, feet_.z += mv.z;
+        if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
-        const bool smooth = settings.vrSmoothTurn && std::fabs(R.stick[0]) > 0.2f;
-        if (smooth || (!settings.vrSmoothTurn && std::fabs(R.stick[0]) > 0.7f && std::fabs(turnWas_) <= 0.7f)) {
+        // (the right hand holding: its stick rolls what it holds, it doesn't turn you)
+        const bool smooth = settings.vrSmoothTurn && std::fabs(R.stick[0]) > 0.2f && !holdingWith(1);
+        if (smooth || (!settings.vrSmoothTurn && !holdingWith(1) && std::fabs(R.stick[0]) > 0.7f && std::fabs(turnWas_) <= 0.7f)) {
             // turned about the head, so the view turns in place (by steps, or smoothly: degrees x 3 a second)
             const vec3 headW = v(p.headPos);
             yaw_ -= smooth ? R.stick[0] * stepTurn * 3 * float(dt) : (R.stick[0] > 0 ? stepTurn : -stepTurn);
@@ -1013,14 +1052,21 @@ void App::input(double dt) {
         if (held(win_, settings, Act::Back)) mv += -fwd;
         if (held(win_, settings, Act::Right)) mv += right;
         if (held(win_, settings, Act::Left)) mv += -right;
-        if (length(mv) > 0) mv = normalize(mv) * ((run ? RUN : WALK) * float(dt));
+        if (length(mv) > 0) mv = normalize(mv) * ((run && posture == 0 ? RUN : WALK) * float(dt) * postureMoves());
         // a step up a stair, never through a wall too high to climb
         const V3 next{feet_.x + mv.x, feet_.y, feet_.z + mv.z};
         const float g = world_.groundAt(next.x, next.z, feet_.y);
         if (!world_.isFlat() && std::isfinite(g) && g > feet_.y + 0.36f) mv = {};
         feet_.x += mv.x, feet_.z += mv.z;
+        world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         if (held(win_, settings, Act::Jump) && onGround_) vy_ = JUMP;
-        static bool eWas = false, delWas = false, tWas = false;
+        static bool eWas = false, delWas = false, tWas = false, cWas = false, pWas = false;
+        {   // C: crouch (again: up); P: the poses
+            const bool c = held(win_, settings, Act::Crouch), pk = held(win_, settings, Act::Poses);
+            if (c && !cWas) toggleCrouch();
+            if (pk && !pWas) openWindow("poses");
+            cWas = c, pWas = pk;
+        }
         const bool e = held(win_, settings, Act::Grab), del = held(win_, settings, Act::Remove), t = held(win_, settings, Act::Chat);
         if (e && !eWas) {
             if (held_[1] || heldScreen_[1]) release(1);
@@ -1035,7 +1081,13 @@ void App::input(double dt) {
             const Pose hp = localPose();
             tookClick = screenPointer(2, v(hp.headPos), qrot(hp.headRot, {0, 0, -1}), transformMat({hp.headPos, hp.headRot, 1}), click && !clickWas, click);
         }
-        if (!tookClick && click && !clickWas && pointedScreen_ && !pointedProp && browsers_.count(pointedScreen_) &&
+        bool pageUsable = true;
+        for (const Screen& sc : allScreens())
+            if (sc.id == pointedScreen_) pageUsable = canUse(sc);
+        if (!tookClick && click && !clickWas && pointedScreen_ && !pointedProp && browsers_.count(pointedScreen_) && !pageUsable &&
+            screenAim_[2].part == SpGlass)
+            status = "that screen is locked: only its owner can use it";
+        if (!tookClick && click && !clickWas && pointedScreen_ && !pointedProp && browsers_.count(pointedScreen_) && pageUsable &&
             screenAim_[2].part == SpGlass) {   // (into the page)
             browsing_ = pointedScreen_;
             glfwSetInputMode(win_, GLFW_CURSOR, GLFW_CURSOR_NORMAL), captured_ = false;
@@ -1082,7 +1134,8 @@ void App::input(double dt) {
         }
     }
     for (const Screen& sc : allScreens()) {
-        const float d = rayBox(eye, dir, transformMat(sc.xf), {-sc.w / 2, -sc.h / 2, -0.05f}, {sc.w / 2, sc.h / 2 + SCREEN_BAR, 0.05f});
+        const ScreenFrame fr = screenFrame(sc);
+        const float d = rayBox(eye, dir, transformMat(sc.xf), {-sc.w / 2, fr.bottom, -0.05f}, {sc.w / 2, fr.top, 0.05f});
         if (d >= 0 && d < best) best = d, pointedScreen_ = sc.id, pointedProp = 0, pointedEntity_ = -1, pointedPropEntity_ = -1;
     }
 }
@@ -1161,6 +1214,10 @@ void App::pointer(double) {
                 auto bit = browsers_.find(sc.id);
                 float u, vv;
                 if (bit == browsers_.end() || !pageAt(sc, o, d, u, vv)) continue;
+                if (!canUse(sc)) {   // (locked by its owner: its page isn't ours to use)
+                    if (trig && !triggerWas_[h]) status = "that screen is locked: only its owner can use it";
+                    break;
+                }
                 if (trig && !triggerWas_[h]) bit->second->click(u, vv), kbPage_ = sc.id, ++pageClicks_;
                 if (std::fabs(vr_->hands[h].stick[1]) > 0.3f) bit->second->scroll(u, vv, -vr_->hands[h].stick[1] * 40);
                 break;
@@ -1184,7 +1241,7 @@ void App::pointer(double) {
             const bool otherActing = in.over && (in.down || in.released);
             if (!in.over || acting || !otherActing) {
                 in.x = hx, in.y = hy;
-                if (std::fabs(vr_->hands[h].stick[1]) > std::fabs(in.wheel / 0.3f)) in.wheel = vr_->hands[h].stick[1] * 0.3f;
+                if (!holdingWith(h) && std::fabs(vr_->hands[h].stick[1]) > std::fabs(in.wheel / 0.3f)) in.wheel = vr_->hands[h].stick[1] * 0.3f;
             }
             in.over = true;
             in.down = in.down || trig;
@@ -1241,19 +1298,24 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         const mat4 base = transformMat(sc.xf);
         const vec3 c = base.transformPoint({0, 0, 0}), n = base.transformPoint({0, 0, 1}) - c;
         const bool front = dot(view.eye - c, n) > 0;
-        // its back and frame: a thin slab round the glass and the bar (all that shows from behind: a plain board)
+        const ScreenFrame fr = screenFrame(sc);
+        const float R = screenRadius(), H = fr.top - fr.bottom, midY = (fr.top + fr.bottom) / 2;
+        // its back and frame: a board round the glass and the bar (all that shows from behind), its corners rounded
         const float back[4] = {0.11f, 0.12f, 0.15f, 1};
-        renderer_.box(base * mat4::translate({0, SCREEN_BAR / 2, -0.012f}) * mat4::scale(vec3(sc.w + 0.03f, sc.h + SCREEN_BAR + 0.03f, 0.02f)), back, 0);
+        renderer_.board(base * mat4::translate({0, midY, -0.006f}) * mat4::scale(vec3(sc.w + 0.03f, H + 0.03f, 1)), back,
+                        {sc.w + 0.03f, H + 0.03f, R > 0 ? R + 0.015f : 0, 15});
         if (!front) continue;
         const mat4 m = base * mat4::scale(vec3(sc.w, sc.h, 1));
+        const Renderer::Round glass{sc.w, sc.h, R, fr.below ? 4 | 8 : 1 | 2};   // (the corners away from the bar)
         if (sc.kind == ScreenKind::Mirror) {
             auto it = mirrorRT_.find(uint64_t(sc.id) * 2 + uint64_t(eye_));
-            renderer_.mirror(it != mirrorRT_.end() ? it->second.tex : 0, m);
+            renderer_.mirror(it != mirrorRT_.end() ? it->second.tex : 0, m, glass);
         } else {
-            renderer_.panel(browserTexture(sc), m);
+            renderer_.panel(browserTexture(sc), m, 1, glass);
         }
         if (auto b = screenBars_.find(sc.id); b != screenBars_.end())
-            renderer_.panel(b->second->texture(), base * mat4::translate({0, sc.h / 2 + SCREEN_BAR / 2, 0.001f}) * mat4::scale(vec3(sc.w, SCREEN_BAR, 1)));
+            renderer_.panel(b->second->texture(), base * mat4::translate({0, fr.barY, 0.001f}) * mat4::scale(vec3(sc.w, SCREEN_BAR, 1)), 1,
+                            {sc.w, SCREEN_BAR, R, fr.below ? 1 | 2 : 4 | 8});
         if (mirrorPass) continue;
         // the edge a pointer is on (or holds): lit
         for (int s = 0; s < 3; ++s) {
@@ -1262,9 +1324,8 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
             const bool held = hd.id == sc.id && hd.part == SpEdge;
             const int ex = held ? hd.ex : a.id == sc.id && a.part == SpEdge ? a.ex : 0, ey = held ? hd.ey : a.id == sc.id && a.part == SpEdge ? a.ey : 0;
             const float lit[4] = {0.3f, 0.6f, 1, 1};
-            const float top = sc.h / 2 + SCREEN_BAR, mid = (top - sc.h / 2) / 2, H = top + sc.h / 2;
-            if (ex) renderer_.box(base * mat4::translate({float(ex) * (sc.w / 2 + 0.012f), mid, 0}) * mat4::scale(vec3(0.02f, H + 0.03f, 0.03f)), lit, 1.5f);
-            if (ey) renderer_.box(base * mat4::translate({0, ey > 0 ? top + 0.012f : -sc.h / 2 - 0.012f, 0}) * mat4::scale(vec3(sc.w + 0.03f, 0.02f, 0.03f)), lit, 1.5f);
+            if (ex) renderer_.box(base * mat4::translate({float(ex) * (sc.w / 2 + 0.012f), midY, 0}) * mat4::scale(vec3(0.02f, H + 0.03f, 0.03f)), lit, 1.5f);
+            if (ey) renderer_.box(base * mat4::translate({0, ey > 0 ? fr.top + 0.012f : fr.bottom - 0.012f, 0}) * mat4::scale(vec3(sc.w + 0.03f, 0.02f, 0.03f)), lit, 1.5f);
         }
     }
     const bool shadersHere = session.policy.customShaders && settings.showCustomShaders;
@@ -1556,7 +1617,8 @@ void App::placeScreen(ScreenKind kind, bool forAll) {
     sc.kind = kind;
     if (kind == ScreenKind::Browser) sc.w = 1.6f, sc.h = 0.9f, sc.url = "https://www.youtube.com";
     const vec3 at = v(p.headPos) + fwd * (kind == ScreenKind::Mirror ? 1.6f : 2.0f);
-    sc.xf.pos = {at.x, kind == ScreenKind::Mirror ? feet_.y + sc.h / 2 + 0.05f : v(p.headPos).y, at.z};
+    const float lift = settings.titleBarBelow ? SCREEN_BAR : 0;   // (a bar below: the mirror stands on it, not in the floor)
+    sc.xf.pos = {at.x, kind == ScreenKind::Mirror ? feet_.y + sc.h / 2 + 0.05f + lift : v(p.headPos).y, at.z};
     sc.xf.rot = yawQuat(std::atan2(-fwd.x, -fwd.z));
     if (forAll) {
         if (session.state() != Session::State::Joined) return;
@@ -1573,6 +1635,10 @@ void App::goToUrl(uint32_t id, const std::string& typed) {
     if (url.empty()) return;
     for (Screen sc : allScreens())
         if (sc.id == id && sc.kind == ScreenKind::Browser) {
+            if (!canUse(sc)) {
+                status = "that screen is locked: only its owner can change its page";
+                return;
+            }
             sc.url = url;
             if (sc.shared) session.updateScreen(sc);   // (anyone's: the host takes its address from anyone)
             else updateScreen(sc);
@@ -1632,7 +1698,7 @@ void App::drawWindows3D() {
         w->vrWidth = w->w / 900.0f * w->vrScale;   // (its size in pixels sets its size in the room: sizing it makes it bigger)
         const float height = w->vrWidth * w->h / w->w;
         const mat4 m = windowXf(*w) * mat4::scale(vec3(w->vrWidth, height, 1));
-        renderer_.panel(w->texture(), m);
+        renderer_.panel(w->texture(), m, 1, {w->vrWidth, height, w->frameless ? 0 : settings.cornerRadius * w->vrWidth / w->w, 15});
         ++n;
     }
 }
@@ -1641,7 +1707,7 @@ void App::drawWindows2D(int sw, int sh) {
     painter_.begin(sw, sh);
     for (auto& w : windows_) {   // (in VR they hang in the room instead: the window only mirrors the eye)
         if (!w->open || inVr()) continue;
-        painter_.image(w->x, w->y, w->w, w->h, w->texture(), true);
+        painter_.image(w->x, w->y, w->w, w->h, w->texture(), true, w->frameless ? 0 : settings.cornerRadius);
     }
     // the status line, the chat's last lines, the aim
     if (screen == Page::World) {
@@ -1701,7 +1767,10 @@ void App::frame(double dt) {
     input(dt);
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
-            if (!vr_->hands[s2].stickClick) stickHeld_[s2] = -1;
+            if (!vr_->hands[s2].stickClick) {   // (let go: a short click crouches, or stands up again)
+                if (stickHeld_[s2] >= 0 && stickHeld_[s2] < 1e17 && now - stickHeld_[s2] < 0.4 && screen == Page::World) toggleCrouch();
+                stickHeld_[s2] = -1;
+            }
             else if (stickHeld_[s2] < 0) stickHeld_[s2] = now;
             else if (now - stickHeld_[s2] > 1.0) {
                 if (s2 == 1) levelView();
@@ -1734,6 +1803,7 @@ void App::frame(double dt) {
         for (int k = 0; k < VISEME_COUNT; ++k)
             if (std::string(VISEME_NAMES[k]) == f) lipsync_.force(k, 1);
     pointer(dt);
+    if (screen == Page::World || inVr()) pushHeld(dt);   // (what is held: nearer or farther)
     {   // the system's file dialog, closed: what it chose
         std::string chosen;
         if (dialog_.finished(chosen) && !chosen.empty() && dialogDone_) {
@@ -1794,10 +1864,15 @@ void App::frame(double dt) {
                     view.flipped = VR::flipY;
                     eye_ = e;
                     renderMirrors(view);
-                    glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo);
-                    glViewport(0, 0, eye.width, eye.height);
-                    drawScene(view, true);
-                    if (screen == Page::Characters) drawCharacters(view);   // (the circle, before the player)
+                    int pw = 0, ph = 0;
+                    // (the effects: into a picture first; DLSS keeps one history, so the eyes take TAA in its place)
+                    const bool fx = post_[e].begin(eye.width, eye.height, settings, pw, ph, false);
+                    if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo), glViewport(0, 0, eye.width, eye.height);
+                    View drawn = view;
+                    if (fx) drawn.width = pw, drawn.height = ph, post_[e].jitter(drawn);
+                    drawScene(drawn, true);
+                    if (screen == Page::Characters) drawCharacters(drawn);   // (the circle, before the player)
+                    if (fx) post_[e].end(eye.fbo, eye.width, eye.height, drawn, settings);
                 }
             // the window shows the left eye
             glBindFramebuffer(GL_READ_FRAMEBUFFER, vr_->eyes[0].fbo);
@@ -1834,12 +1909,13 @@ void App::frame(double dt) {
         castShadows(view);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fw, fh);
+        if (screen == Page::World) eye_ = 0, lastView_ = view, renderMirrors(view);
+        // the effects (AO, bloom, anti-aliasing): the world drawn into a picture first, then through them
+        int pw = 0, ph = 0;
+        const bool fx = post_[0].begin(fw, fh, settings, pw, ph);
+        if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
+        if (fx) view.width = pw, view.height = ph, post_[0].jitter(view);
         if (screen == Page::World) {
-            eye_ = 0;
-            lastView_ = view;
-            renderMirrors(view);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, fw, fh);
             drawScene(view, true);
         }
         else if (screen == Page::Characters) {
@@ -1855,6 +1931,7 @@ void App::frame(double dt) {
                 renderer_.draw(*a.gpu, a.root(p), avatarState(a, &bones, &a.morphs(p, now)));
             }
         }
+        if (fx) post_[0].end(0, fw, fh, view, settings);
     }
     glViewport(0, 0, fw, fh);
     capture(fw, fh);
@@ -2075,6 +2152,101 @@ int App::run() {
 
 namespace spatia {
 
+App::ScreenFrame App::screenFrame(const Screen& sc) const {
+    ScreenFrame f;
+    f.below = settings.titleBarBelow;
+    if (f.below) f.barY = -sc.h / 2 - SCREEN_BAR / 2, f.top = sc.h / 2, f.bottom = -sc.h / 2 - SCREEN_BAR;
+    else f.barY = sc.h / 2 + SCREEN_BAR / 2, f.top = sc.h / 2 + SCREEN_BAR, f.bottom = -sc.h / 2;
+    return f;
+}
+
+void App::setScreenPublic(const Screen& sc, bool pub) {
+    for (ScreenHold& hd : screenHold_)
+        if (hd.id == sc.id) hd = {};   // (it comes back with another id: let go of it)
+    for (uint32_t& h : heldScreen_)
+        if (h == sc.id) h = 0;
+    if (pub && !sc.shared) {   // the eye opened: the host keeps it, everyone sees it
+        if (session.state() != Session::State::Joined) return void(status = "not in an instance: nobody else to show it to");
+        if (!session.policy.screens) return void(status = "this host doesn't allow screens for everyone");
+        Screen copy = sc;
+        removeScreen(sc);
+        session.placeScreen(copy);
+        status = "everyone sees it now";
+    } else if (!pub && sc.shared && isOwner(sc)) {   // shut: only its owner's again, on this machine alone
+        Screen copy = sc;
+        copy.shared = false, copy.id = nextLocalScreen_++, copy.owner = session.myId;
+        session.removeScreen(sc.id);
+        session.screens.erase(sc.id);
+        localScreens.push_back(copy);
+        status = "only you see it now";
+    }
+}
+
+bool App::holdingWith(int hand) const {
+    return screenHold_[hand].id || heldScreen_[hand] || (!dragging_.empty() && vrUiHand_ == hand && gui_.holding());
+}
+
+void App::pushHeld(double dt) {
+    // along the pointer (its frame's -z): the held thing's offset moved, kept 30 cm .. 30 m (or where it already is)
+    auto push = [](mat4& off, float delta) {
+        if (delta == 0) return;
+        const float d = -off(2, 3);
+        const float nd = delta > 0 ? std::min(d + delta, std::max(d, 30.0f)) : std::max(d + delta, std::min(d, 0.3f));
+        off = mat4::translate({0, 0, -(nd - d)}) * off;
+    };
+    // a barrel roll as the eyes see it: about the line from the eyes to its middle (radians; + clockwise as seen)
+    const Pose me = localPose();
+    const vec3 eye = v(me.headPos);
+    auto roll = [&](mat4& off, const mat4& frame, float ang) {
+        if (ang == 0) return;
+        const mat4 world = frame * off;
+        const vec3 c{world(0, 3), world(1, 3), world(2, 3)};
+        vec3 k = c - eye;
+        if (length(k) < 1e-4f) return;
+        k = normalize(k);
+        const float co = std::cos(ang), si = std::sin(ang), t = 1 - co;   // (Rodrigues: a turn about k)
+        mat4 r;
+        r(0, 0) = co + k.x * k.x * t, r(0, 1) = k.x * k.y * t - k.z * si, r(0, 2) = k.x * k.z * t + k.y * si;
+        r(1, 0) = k.y * k.x * t + k.z * si, r(1, 1) = co + k.y * k.y * t, r(1, 2) = k.y * k.z * t - k.x * si;
+        r(2, 0) = k.z * k.x * t - k.y * si, r(2, 1) = k.z * k.y * t + k.x * si, r(2, 2) = co + k.z * k.z * t;
+        off = rigidInverse(frame) * (mat4::translate(c) * r * mat4::translate(-c) * world);
+    };
+    auto amount = [&](int hand, float d) -> float {   // (how far this frame: the wheel's notches, or the stick held)
+        const float far = std::max(1.0f, d);
+        if (!inVr()) return wheel_ * 0.15f * far;
+        const float y = vr_->hands[hand].stick[1];
+        return std::fabs(y) < 0.2f ? 0.0f : y * (1.0f + far * 0.8f) * float(dt);
+    };
+    auto turn = [&](int hand) -> float {   // (the stick left / right: slowly, 60 degrees a second at most)
+        const float x = vr_->hands[hand].stick[0];
+        return std::fabs(x) < 0.3f ? 0.0f : x * 1.05f * float(dt);
+    };
+    if (!inVr()) {   // the wheel: farther or nearer; with Ctrl, a roll (10 degrees a notch)
+        if (wheel_ == 0) return;
+        const bool ctrl = glfwGetKey(win_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(win_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        const float ang = ctrl ? wheel_ * 0.1745f : 0, dist = ctrl ? 0 : 1;
+        ScreenHold& hd = screenHold_[2];
+        if (hd.id && hd.part == SpBar) {
+            push(hd.offset, amount(1, -hd.offset(2, 3)) * dist), roll(hd.offset, transformMat({me.headPos, me.headRot, 1}), ang), wheel_ = 0;
+        } else if (heldScreen_[1]) {
+            push(heldScreenOffset_[1], amount(1, -heldScreenOffset_[1](2, 3)) * dist);
+            roll(heldScreenOffset_[1], transformMat({me.handPos[1], me.handRot[1], 1}), ang), wheel_ = 0;
+        }
+        return;
+    }
+    for (int h = 0; h < 2; ++h) {   // the holding controller's stick: forward away, back nearer; left / right a roll
+        const mat4 hand = transformMat({me.handPos[h], me.handRot[h], 1});
+        ScreenHold& hd = screenHold_[h];
+        mat4* off = hd.id && hd.part == SpBar ? &hd.offset
+                    : heldScreen_[h]          ? &heldScreenOffset_[h]
+                    : !dragging_.empty() && vrUiHand_ == h && gui_.dragging(dragging_) ? &winHold_.offset
+                                                                                       : nullptr;
+        if (!off) continue;
+        push(*off, amount(h, -(*off)(2, 3)));
+        roll(*off, hand, turn(h));
+    }
+}
+
 App::ScreenAim App::screenAt(vec3 o, vec3 d, float reach) const {
     ScreenAim best;
     best.t = reach;
@@ -2086,18 +2258,25 @@ App::ScreenAim App::screenAt(vec3 o, vec3 d, float reach) const {
         const float t = -lo.z / ld.z;
         if (t < 0 || t >= best.t) continue;
         const vec3 at = lo + ld * t;
-        const float hw = sc.w / 2, bot = -sc.h / 2, top = sc.h / 2 + SCREEN_BAR, E = SCREEN_EDGE;
+        const ScreenFrame fr = screenFrame(sc);
+        const float hw = sc.w / 2, bot = fr.bottom, top = fr.top, E = SCREEN_EDGE, B = SCREEN_BAR;
         if (at.x < -hw - E || at.x > hw + E || at.y < bot - E || at.y > top + E) continue;
         ScreenAim a;
         a.id = sc.id, a.t = t, a.lx = at.x, a.ly = at.y;
-        const bool inBar = at.y > sc.h / 2 && at.y <= top;
-        if (inBar && at.x > hw - SCREEN_BAR && at.x < hw - E / 3 && at.y < top - E / 3) a.part = SpClose;
+        const bool inBar = std::fabs(at.y - fr.barY) <= B / 2;
+        // the bar's buttons, from the right (its very edge sizes it): X, eye, lock, pin, for those who may change it
+        const float outer = fr.below ? bot : top;
+        const int k = inBar && at.x > -hw && at.x < hw - E / 3 && std::fabs(at.y - outer) > E / 3 ? int((hw - at.x) / B) : -1;
+        const int buttons = canChange(sc) ? 4 : 0;
+        if (k >= 0 && k < buttons) a.part = k == 0 ? SpClose : k == 1 ? SpEye : k == 2 ? SpLock : SpPin;
         else {
-            a.ex = at.x < -hw + E / 2 ? -1 : at.x > hw - E / 2 ? 1 : 0;
-            a.ey = at.y < bot + E / 2 ? -1 : at.y > top - E / 2 ? 1 : 0;
+            if (!sc.pinned) {   // (pinned: no edge sizes it)
+                a.ex = at.x < -hw + E / 2 ? -1 : at.x > hw - E / 2 ? 1 : 0;
+                a.ey = at.y < bot + E / 2 ? -1 : at.y > top - E / 2 ? 1 : 0;
+            }
             a.part = a.ex || a.ey ? SpEdge : inBar ? SpBar : SpGlass;
-            // a browser's bar: its grip at the left moves it, the rest is its address
-            if (a.part == SpBar && sc.kind == ScreenKind::Browser && at.x > -hw + SCREEN_BAR) a.part = SpAddress;
+            // a browser's bar: its grip at the left moves it, the rest (before the buttons) is its address
+            if (a.part == SpBar && sc.kind == ScreenKind::Browser && at.x > -hw + B) a.part = SpAddress;
         }
         best = a;
     }
@@ -2150,7 +2329,11 @@ bool App::screenPointer(int slot, vec3 o, vec3 d, const mat4& frame, bool presse
         return false;
     }
     const Screen* sc = find(a.id);
-    if (sc && a.part == SpAddress) {   // anyone may type another address (a shared one's too)
+    if (sc && a.part == SpAddress) {   // anyone may type another address (a shared one's too), unless it is locked
+        if (!canUse(*sc)) {
+            status = "that screen is locked: only its owner can change its page";
+            return true;
+        }
         if (inVr()) addressFor = sc->id, addressText = sc->url, openWindow("address");
         else editUrl_ = sc->id, urlText_ = sc->url, mouseWas_ = true;   // (the press that began it isn't a click away)
         return true;
@@ -2161,7 +2344,25 @@ bool App::screenPointer(int slot, vec3 o, vec3 d, const mat4& frame, bool presse
         removeScreen(*sc);
         return true;
     }
+    if (a.part == SpPin || a.part == SpLock) {   // switched, and told (a shared one's: everyone sees it so)
+        Screen c = *sc;
+        if (a.part == SpPin) c.pinned = !c.pinned;
+        else c.locked = !c.locked;
+        updateScreen(c);
+        status = a.part == SpPin ? (c.pinned ? "pinned: it stays where it is till unpinned" : "unpinned: it moves again")
+                                 : (c.locked ? "locked: only you use it now" : "unlocked: anyone may use it");
+        return true;
+    }
+    if (a.part == SpEye) {
+        if (!isOwner(*sc)) status = "only its owner can hide it or show it";
+        else setScreenPublic(*sc, !sc->shared);
+        return true;
+    }
     if (a.part == SpGlass && sc->kind == ScreenKind::Browser) return false;   // (the page's: clicked)
+    if (sc->pinned) {   // (held by its bar, or a mirror's glass: it stays)
+        status = "pinned: its pin on the title bar lets it move again";
+        return true;
+    }
     hd.id = sc->id, hd.part = a.part == SpEdge ? SpEdge : SpBar, hd.ex = a.ex, hd.ey = a.ey;
     hd.start = *sc, hd.lx = a.lx, hd.ly = a.ly;
     hd.offset = rigidInverse(frame) * transformMat(sc->xf);
@@ -2176,11 +2377,13 @@ void App::drawScreenBars() {
         auto& bw = screenBars_[sc.id];
         if (!bw) bw = std::make_unique<Window>("bar#" + std::to_string(sc.id), "", 400, 45);
         bw->w = std::clamp(std::round(sc.w * 320), 120.0f, 1400.0f), bw->h = std::round(SCREEN_BAR * 320);
-        bool overBar = false, overClose = false;
+        bool overBar = false;
+        ScreenPart over = SpNone;   // (the button a pointer is on)
         for (int s = 0; s < 3; ++s) {
             const bool held = screenHold_[s].id == sc.id && screenHold_[s].part == SpBar;
             overBar = overBar || held || (screenAim_[s].id == sc.id && (screenAim_[s].part == SpBar || (screenAim_[s].part == SpGlass && sc.kind == ScreenKind::Mirror)));
-            overClose = overClose || (screenAim_[s].id == sc.id && screenAim_[s].part == SpClose);
+            if (screenAim_[s].id == sc.id && (screenAim_[s].part == SpClose || screenAim_[s].part == SpPin || screenAim_[s].part == SpLock || screenAim_[s].part == SpEye))
+                over = screenAim_[s].part;
         }
         std::string title = sc.kind == ScreenKind::Mirror ? "Mirror" : sc.url.empty() ? "Browser" : sc.url;
         if (sc.shared) title += sc.owner == session.myId ? "  (everyone sees it)" : session.peers.count(sc.owner) ? "  (" + session.peers.at(sc.owner).name + "'s)" : "  (shared)";
@@ -2189,18 +2392,56 @@ void App::drawScreenBars() {
         bw->bind();
         painter_.begin(int(bw->w), int(bw->h));
         painter_.rect(0, 0, bw->w, bw->h, overBar ? theme::hover : theme::title);
-        const float s = bw->h - 8, bx = bw->w - s - 4;
+        // the buttons, from the right: X, the eye, the lock, the pin (for those who may change it); for anyone else
+        // only the lock, shown when it is locked
+        const float B = SCREEN_BAR * bw->w / sc.w;   // (a button: as wide as the bar is high, in the bar's own pixels)
+        const int buttons = canChange(sc) ? 4 : sc.locked ? 1 : 0;
+        const float bx0 = bw->w - float(buttons) * B;   // (where the buttons begin)
+        auto dot = [&](float x, float y, float r, Rgba c) { painter_.rect(x - r, y - r, 2 * r, 2 * r, c); };
+        auto icon = [&](int k, ScreenPart part, bool on) {
+            const float s = std::min(B, bw->h) - 6, x = bw->w - float(k + 1) * B + (B - s) / 2, y = (bw->h - s) / 2, cx = x + s / 2, cy = y + s / 2;
+            const bool hot = over == part && part != SpNone;
+            painter_.rect(x, y, s, s, part == SpClose ? (hot ? theme::bad : theme::button) : on ? theme::accent : hot ? theme::hover : theme::button);
+            const Rgba ink = theme::text;
+            if (part == SpClose) {
+                for (int i = 0; i <= 10; ++i) {
+                    const float t = s * (0.3f + 0.4f * float(i) / 10);
+                    dot(x + t, y + t, 1.5f, ink), dot(x + s - t, y + t, 1.5f, ink);
+                }
+            } else if (part == SpEye) {   // an eye: open (everyone sees it), or shut (only its owner)
+                for (int i = 0; i <= 16; ++i) {
+                    const float u = float(i) / 16 * 2 - 1, dx = u * s * 0.36f, dy = (1 - u * u) * s * 0.22f;
+                    if (on) dot(cx + dx, cy - dy, 1.2f, ink);
+                    dot(cx + dx, cy + (on ? dy : dy * 0.6f), 1.2f, ink);
+                }
+                if (on) dot(cx, cy, s * 0.11f, ink);
+                else
+                    for (int l = -1; l <= 1; ++l) painter_.rect(cx + float(l) * s * 0.18f - 1, cy + s * 0.15f, 2, s * 0.13f, ink);
+            } else if (part == SpLock || part == SpNone) {   // a padlock: shut, or its shackle up and open
+                painter_.rect(cx - s * 0.26f, cy - s * 0.02f, s * 0.52f, s * 0.36f, ink);
+                const float up = on ? 0 : s * 0.1f, top = cy - s * 0.3f - up;
+                painter_.rect(cx - s * 0.18f, top, 2.5f, s * 0.3f, ink);
+                if (on) painter_.rect(cx + s * 0.18f - 2.5f, top, 2.5f, s * 0.3f, ink);
+                painter_.rect(cx - s * 0.18f, top, s * 0.36f, 2.5f, ink);
+            } else if (part == SpPin) {   // a push pin: its head, its plate, its needle
+                painter_.rect(cx - s * 0.12f, cy - s * 0.34f, s * 0.24f, s * 0.26f, ink);
+                painter_.rect(cx - s * 0.25f, cy - s * 0.08f, s * 0.5f, 3, ink);
+                painter_.rect(cx - 1, cy - s * 0.08f, 2, s * 0.42f, ink);
+            }
+        };
+        if (canChange(sc)) icon(0, SpClose, false), icon(1, SpEye, sc.shared), icon(2, SpLock, sc.locked), icon(3, SpPin, sc.pinned);
+        else if (sc.locked) icon(0, SpNone, true);
         if (sc.kind == ScreenKind::Browser) {   // a grip to hold it by, then its address (typed into where clicked)
-            const float g = bw->h, fx = g + 2, fw = (canChange(sc) ? bx - 6 : bw->w - 4) - fx;
-            for (int k = 0; k < 3; ++k) painter_.rect(g * 0.25f, g * (0.3f + 0.2f * float(k)), g * 0.5f, 3, theme::dim);
+            const float g = bw->h, fx = g + 2, fw = bx0 - 6 - fx;
+            for (int k = 0; k < 3; ++k) painter_.rect(g * 0.25f, g * (0.3f + 0.2f * float(k)), g * 0.5f, 3, sc.pinned ? theme::accent : theme::dim);
             bool overAddr = false;
             for (int q = 0; q < 3; ++q) overAddr = overAddr || (screenAim_[q].id == sc.id && screenAim_[q].part == SpAddress);
             const bool typing = editUrl_ == sc.id;
-            painter_.rect(fx, 5, fw, bw->h - 10, typing ? theme::field : overAddr ? theme::hover : Rgba{0.07f, 0.08f, 0.10f, 1});
+            painter_.rect(fx, 5, fw, bw->h - 10, typing ? theme::field : overAddr && canUse(sc) ? theme::hover : Rgba{0.07f, 0.08f, 0.10f, 1});
             painter_.frame(fx, 5, fw, bw->h - 10, typing ? theme::accent : theme::line);
             std::string shown = typing ? urlText_ : sc.url.empty() ? "type an address" : sc.url;
             const float tw = painter_.font().width(shown), off = typing ? std::max(0.0f, tw - (fw - 24)) : 0;
-            painter_.clip(fx + 4, 5, fw - 8, bw->h - 10);
+            painter_.clip(fx + 4, 5, std::max(0.0f, fw - 8), bw->h - 10);
             painter_.text(fx + 8 - off, (bw->h - painter_.font().height()) / 2, shown, typing || !sc.url.empty() ? theme::text : theme::dim);
             if (typing && std::fmod(now, 1.0) < 0.6) painter_.rect(fx + 9 - off + tw, 10, 2, bw->h - 20, theme::text);
             painter_.unclip();
@@ -2209,17 +2450,9 @@ void App::drawScreenBars() {
                 painter_.text(fx + fw - 8 - painter_.font().width(whose), (bw->h - painter_.font().height()) / 2, whose, theme::dim);
             }
         } else {
-            painter_.clip(0, 0, canChange(sc) ? bx - 4 : bw->w, bw->h);
+            painter_.clip(0, 0, std::max(0.0f, bx0 - 4), bw->h);
             painter_.text(12, (bw->h - painter_.font().height()) / 2, title, theme::text);
             painter_.unclip();
-        }
-        if (canChange(sc)) {
-            painter_.rect(bx, 4, s, s, overClose ? theme::bad : theme::button);
-            for (int i = 0; i <= 10; ++i) {
-                const float t = s * (0.3f + 0.4f * float(i) / 10);
-                painter_.rect(bx + t - 1.5f, 4 + t - 1.5f, 3, 3, theme::text);
-                painter_.rect(bx + s - t - 1.5f, 4 + t - 1.5f, 3, 3, theme::text);
-            }
         }
         painter_.end();
         bw->unbind(sw, sh);
@@ -2324,6 +2557,11 @@ float App::usableAt(vec3 o, vec3 d, float reach, uint32_t& prop, int& entity) {
 
 namespace spatia {
 
+float App::bodyHeight() const {
+    const AvatarPose* ap = myAvatar_.posture(posture);
+    return std::clamp((myAvatar_.restEye.y + 0.12f) * (ap ? std::max(ap->eye, 0.25f) : 1.0f), 0.45f, 2.6f);
+}
+
 float App::madeCm(const std::string& key) const {
     auto it = madeModels_.find(key);
     return it != madeModels_.end() && it->second.stats.size.y > 0.05f ? it->second.stats.size.y * 100 : 170.0f;
@@ -2347,7 +2585,7 @@ std::shared_ptr<GpuModel> App::avatarAt(const std::string& key, float cm) {
     }
     if (std::fabs(k - 1) < 1e-4f) return base;
     Model m = it->second;
-    for (ModelMaterial& mt : m.materials) std::vector<uint8_t>().swap(mt.texture), std::vector<uint8_t>().swap(mt.emissionMap);
+    for (ModelMaterial& mt : m.materials) dropPictures(mt);
     m.extraTextures.clear();   // (the copy's textures are the one as made's)
     {   // scaled about its feet (the origin: where it stands)
         const float M[16] = {k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1};

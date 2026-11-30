@@ -49,6 +49,11 @@ public:
     void bind(std::shared_ptr<GpuModel> g);
     // each bone's matrix (world: rest -> posed) for this pose; dt moves its passive bones on (0: they stay)
     std::vector<mat4> bones(const Pose& p, float dt = 0) const;
+    // a posture by its number (Pose::posture): a built-in pose, or its own (avatar.json "poses"); null: standing
+    const AvatarPose* posture(uint8_t id) const;
+    static constexpr uint8_t PREVIEW_POSE = 255;   // (posture 255: previewPose, being made in the Creator Companion)
+    AvatarPose previewPose;
+    V3 posedEye(const std::vector<mat4>& bones) const;   // where its eyes are, posed (bones() of this frame)
     mat4 root(const Pose& p) const;
     // its morphs' weights (visemes from the pose, blinking, the menu's) and its parts shown, now
     const std::vector<float>& morphs(const Pose& p, double now) const;
@@ -95,6 +100,6 @@ private:
 
 // the desktop's stand-ins for a headset and controllers: the eyes at the avatar's height looking along yaw / pitch,
 // the hands before the hips (the right one out before the eyes when it holds something)
-Pose desktopPose(const Avatar& a, V3 feet, float yaw, float pitch, bool rightOut);
+Pose desktopPose(const Avatar& a, V3 feet, float yaw, float pitch, bool rightOut, uint8_t posture = 0);   // (posture: its eyes and hands lowered as it holds)
 
 } // namespace spatia

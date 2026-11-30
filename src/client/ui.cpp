@@ -34,8 +34,10 @@ uniform vec2 uRes;
 out vec2 vUv;
 out vec4 vColor;
 out float vTex;
+out vec2 vPx;
 void main() {
     vUv = aUv;
+    vPx = aPos;
     vColor = aColor;
     vTex = aTex;
     gl_Position = vec4(aPos.x / uRes.x * 2.0 - 1.0, 1.0 - aPos.y / uRes.y * 2.0, 0.0, 1.0);
@@ -45,9 +47,16 @@ const char* UI_FS = R"(#version 330 core
 in vec2 vUv;
 in vec4 vColor;
 in float vTex;
+in vec2 vPx;
 uniform sampler2D uTex;
+uniform vec4 uRect;     // (a picture with rounded corners: its rectangle, pixels)
+uniform float uRadius;
 out vec4 fragColor;
 void main() {
+    if (uRadius > 0.0) {
+        vec2 c = clamp(vPx, uRect.xy + uRadius, uRect.xy + uRect.zw - uRadius);
+        if (length(vPx - c) > uRadius) discard;
+    }
     vec4 t = texture(uTex, vUv);
     // 0: a flat colour; 1: a glyph (its coverage in red); 2: a picture
     vec4 c = vTex < 0.5 ? vColor : vTex < 1.5 ? vec4(vColor.rgb, vColor.a * t.r) : t * vColor;
@@ -207,13 +216,19 @@ void Painter::text(float x, float y, const std::string& s, Rgba c) {
     }
 }
 
-void Painter::image(float x, float y, float w, float h, GLuint tex, bool flipY) {
+void Painter::image(float x, float y, float w, float h, GLuint tex, bool flipY, float radius) {
     flush();
     boundTex_ = tex;
     const float v0 = flipY ? 1.0f : 0.0f, v1 = flipY ? 0.0f : 1.0f;
     const V a{x, y, 0, v0, 1, 1, 1, 1, 2}, b{x + w, y, 1, v0, 1, 1, 1, 1, 2}, d{x, y + h, 0, v1, 1, 1, 1, 1, 2}, e{x + w, y + h, 1, v1, 1, 1, 1, 1, 2};
     verts_.insert(verts_.end(), {a, b, d, b, e, d});
+    if (radius > 0) {
+        glUseProgram(prog_);
+        glUniform4f(glGetUniformLocation(prog_, "uRect"), x, y, w, h);
+        glUniform1f(glGetUniformLocation(prog_, "uRadius"), std::min(radius, std::min(w, h) / 2));
+    }
     flush();
+    if (radius > 0) glUniform1f(glGetUniformLocation(prog_, "uRadius"), 0);
     boundTex_ = 0;
 }
 

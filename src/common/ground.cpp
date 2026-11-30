@@ -7,7 +7,7 @@ namespace spatia {
 
 void Ground::standable(const Model& m, std::vector<Tri>& out) {
     for (const ModelBatch& b : m.batches)
-        for (size_t i = 0; i + 2 < b.indices.size(); i += 3) {
+        for (size_t i = 0; i + 2 < b.indices.size() && b.solid; i += 3) {
             if (b.indices[i] >= b.verts.size() || b.indices[i + 1] >= b.verts.size() || b.indices[i + 2] >= b.verts.size()) continue;
             Tri t;
             std::copy(b.verts[b.indices[i]].pos, b.verts[b.indices[i]].pos + 3, t.a);

@@ -17,6 +17,7 @@ const Info INFO[int(Act::Count)] = {
     {"chat", "Chat", {GLFW_KEY_T, GLFW_KEY_ENTER}},               {"talk", "Push to talk", {GLFW_KEY_V, 0}},
     {"emotions", "Emotions", {GLFW_KEY_Q, 0}},                    {"screenshot", "Screenshot", {GLFW_KEY_F12, GLFW_KEY_PRINT_SCREEN}},
     {"record", "Record a video (again: stop)", {GLFW_KEY_F9, 0}},
+    {"crouch", "Crouch (again: stand up)", {GLFW_KEY_C, 0}},      {"poses", "Poses (sit, lie down, crawl ...)", {GLFW_KEY_P, 0}},
 };
 } // namespace
 

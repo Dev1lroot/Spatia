@@ -83,15 +83,26 @@ World settings, Change the world, and kick and ban in People), **Settings**, **Q
   rescaled at once. Its height is its model's height as made (with `avatar.json`'s scale).
 - **Your avatar** follows your head and hands. Its `head`, `hand.L` and `hand.R` bones are driven by the headset
   and controllers, or on the desktop by their stand-ins.
-- **Mirrors and browser screens** (Menu > Place: Mirror or Browser; Place > Placed screens to change them). Put them up just for you, or tick "For everyone":
-  the host then keeps them and everyone sees them. Each has a frame like a window's:
-  - its title bar (or a mirror's glass) moves it, its X takes it down, and its edges and corners size it. On the
-    desktop, aim and drag; in VR, point and hold the trigger (or take it by the grip). Held, it turns on every axis
-    as your hand (or, on the desktop, your view) turns, as a held prop does: tilt it, lay it flat, hang it overhead;
+- **Mirrors and browser screens** (Menu > Place: Mirror or Browser; Place > Placed screens to change them). Each
+  goes up just for you, and has a frame like a window's:
+  - its title bar (or a mirror's glass) moves it, and its edges and corners size it. On the desktop, aim and drag;
+    in VR, point and hold the trigger (or take it by the grip). Held, it turns on every axis as your hand (or, on
+    the desktop, your view) turns, as a held prop does: tilt it, lay it flat, hang it overhead. While you hold it,
+    the mouse wheel (VR: the holding controller's thumbstick, forward away, back nearer) pushes it away or draws it
+    near, from 30 cm to 30 m, and Ctrl + the wheel (VR: the thumbstick left or right) slowly rolls it about the line
+    from your eyes to it (a barrel roll as you see it). The stick of the hand that holds moves what it holds, not you;
+  - the buttons on its title bar, from the right, for its owner (and the host's admin):
+    - **X** takes it down;
+    - **the eye**: open, everyone sees it (the host keeps it); shut, only you do. This replaces the old "For
+      everyone" box;
+    - **the lock**: locked, only its owner (and the admin) can use it: click and type into its page, or change its
+      address. Everyone else sees the lock on its bar, and the host refuses their changes;
+    - **the pin**: pinned, it can't be moved or sized (by its bar, its glass, its edges or a grip) until unpinned;
+  - Settings > UI puts the title bar above or below the screen, and rounds the corners of screens and windows;
   - from behind it is a plain board (nothing of the page or the reflection shows).
   - A **browser** screen is a real Firefox (Gecko), running headless and driven over Marionette. Click it to browse
     (Esc leaves); in VR, point and pull the trigger.
-  - "For everyone" shares the screen's URL: each player watches the page in their own Firefox. What one player
+  - A screen with its eye open shares its URL: each player watches the page in their own Firefox. What one player
     clicks inside a page isn't shared, so video playback isn't kept in step.
 - **Light**: the sun casts shadows; avatars are lit in linear light with a soft wrap, the sky and the ground's
   bounce, a fill and a rim, then a filmic curve. Avatars may carry lights of their own.
@@ -128,7 +139,8 @@ World settings, Change the world, and kick and ban in People), **Settings**, **Q
 - **UI.** In VR every menu is a floating window in the room, pointed at with a controller's ray and clicked with
   its trigger. On the desktop the same windows sit over the screen. Each has a title bar and a close box:
   - hold it by the title bar, or by its content where nothing else is, to move it (in VR it stays where it was in
-    your hand and turns on every axis as the hand turns, as a held prop does);
+    your hand and turns on every axis as the hand turns, as a held prop does; the holding controller's thumbstick
+    pushes it away or draws it near, and left or right rolls it);
   - drag any edge or corner to size it.
 - **The floating keyboard.** In VR, whenever something takes typing (a menu's field, the browser's address, or a
   text box on a browser screen's page) a keyboard floats before you, low and turned up to your eyes. Point at a key
@@ -141,7 +153,9 @@ World settings, Change the world, and kick and ban in People), **Settings**, **Q
 ## Controls
 
 Settings > Controls rebinds every desktop action (two keys or mouse buttons each), inverts the mouse, and sets VR
-turning (steps or smooth). Settings > Video has a profile (Low, Medium, High, Ultra) and each setting on its own:
+turning (steps or smooth). Settings > Video has a profile (Low, Medium, High, Ultra) and each setting on its own (Effects: anti-aliasing off,
+FXAA, supersampling 1.5x / 2x, TAA (with Sharpen), DLAA or DLSS Quality / Balanced / Performance on NVIDIA RTX cards
+(TAA in VR, and where DLSS can't run), ambient occlusion and bloom with their strengths, for strong graphics cards):
 field of view, fullscreen (F11), vsync, max FPS, brightness, gamma, fog, shadows (off to high) and their distance and
 softness, lighting (simple or full), avatars' lights, texture quality and filtering, mirror quality.
 

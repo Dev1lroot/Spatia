@@ -14,7 +14,7 @@ bool readFormaState(const std::vector<uint8_t>& bytes, forma::ModelState& out, s
 
 // a Forma mesh (Z up) as batches of `out` (Y up), placed by xf (Forma's), its faces' materials as they are (they index
 // the same materials as out's, read from the same file); part: the batches' part. Returns its triangles.
-size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part, Model& out);
+size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part, Model& out, bool solid = true);   // (solid: walked on and into)
 // Forma's coordinates (Z up) to Spatia's (Y up), for a matrix: C * m (C: (x, y, z) -> (x, z, -y))
 void formaToSpatia(const forma::Mat4& m, float out[16]);
 

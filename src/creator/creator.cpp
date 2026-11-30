@@ -84,6 +84,36 @@ bool openInSystem(const std::string& path, std::string& error) {
     return startProgram("xdg-open", {path}, error);
 #endif
 }
+// Forma, where it is: FORMA_PROGRAM, beside this program, on the PATH, where Forma installs itself (~/.local/bin), or a
+// build of it beside Spatia's sources ("" none)
+std::string formaProgram(const std::string& programDir) {
+#ifdef _WIN32
+    const char* exe = "forma.exe";
+    const char sep = ';';
+#else
+    const char* exe = "forma";
+    const char sep = ':';
+#endif
+    std::error_code ec;
+    auto runnable = [&](const fs::path& p) { return fs::is_regular_file(p, ec); };
+    if (const char* f = std::getenv("FORMA_PROGRAM"); f && runnable(f)) return f;
+    if (runnable(fs::path(programDir) / exe)) return (fs::path(programDir) / exe).string();
+    if (const char* path = std::getenv("PATH"))
+        for (std::string rest = path; !rest.empty();) {
+            const size_t k = rest.find(sep);
+            const std::string dir = rest.substr(0, k);
+            rest = k == std::string::npos ? "" : rest.substr(k + 1);
+            if (!dir.empty() && runnable(fs::path(dir) / exe)) return (fs::path(dir) / exe).string();
+        }
+#ifdef _WIN32
+    for (const char* v : {"ProgramFiles", "LOCALAPPDATA"})
+        if (const char* d = std::getenv(v); d && runnable(fs::path(d) / "Forma" / exe)) return (fs::path(d) / "Forma" / exe).string();
+#else
+    if (const char* home = std::getenv("HOME"); home && runnable(fs::path(home) / ".local/bin" / exe)) return (fs::path(home) / ".local/bin" / exe).string();
+#endif
+    if (runnable(fs::path(SPATIA_SOURCE_ASSETS) / "../../Forma/build" / exe)) return fs::weakly_canonical(fs::path(SPATIA_SOURCE_ASSETS) / "../../Forma/build" / exe, ec).string();
+    return "";
+}
 } // namespace
 
 Creator::~Creator() = default;
@@ -146,7 +176,11 @@ int Creator::run(const std::string& openFirst) {
     for (int n = 1; !glfwWindowShouldClose(win_); ++n) {
         glfwPollEvents();
         frame();
-        if (shot && n == shotAt) {
+        // (SPATIA_SHOT_WHEN=file: the picture whenever that file appears, which is then taken away; the program goes on)
+        static const char* when = std::getenv("SPATIA_SHOT_WHEN");
+        std::error_code wec;
+        const bool asked = when && fs::exists(when, wec);
+        if (shot && (asked || (!when && n == shotAt))) {
             int fw = 0, fh = 0;
             glfwGetFramebufferSize(win_, &fw, &fh);
             Image img;
@@ -157,7 +191,8 @@ int Creator::run(const std::string& openFirst) {
             Image flip = img;
             for (int y = 0; y < fh; ++y) std::copy(img.px(0, fh - 1 - y), img.px(0, fh - 1 - y) + size_t(fw) * 4, flip.px(0, y));
             savePng(shot, flip);
-            break;
+            if (!when) break;
+            fs::remove(when, wec);
         }
         gl::swapBuffers(win_);
     }
@@ -198,6 +233,7 @@ void Creator::frame() {
         }
     }
     watchModel();
+    watchFormaEdits();
     if (!manifestTemp_.empty() && stampOf(manifestTemp_) != manifestStamp_) {   // (saved in the text editor)
         manifestStamp_ = stampOf(manifestTemp_);
         std::vector<uint8_t> b;
@@ -295,6 +331,21 @@ void Creator::orbit(int x, int y, int w, int h) {
     const bool inside = mx >= x && mx < x + w && my >= y && my < y + h;
     const bool l = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS, r = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS,
                m = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+    // the poser: a bone clicked, a gizmo dragged (else the view turns as ever)
+    if (inside && wheel_ != 0) camDist_ = std::clamp(camDist_ * std::pow(0.88f, wheel_), 0.2f, 2000.0f), wheel_ = 0;
+    if (const char* dr = std::getenv("SPATIA_POSER_DRAG"); dr && posing_ && !poseBones_.empty()) {
+        // (dev aid: "x y dx dy", window pixels: pressed at x, y, moved by dx, dy ten frames, let go; as the mouse would)
+        static int step = -30;
+        float px = 0, py = 0, dx = 0, dy = 0;
+        if (std::sscanf(dr, "%f %f %f %f", &px, &py, &dx, &dy) == 4 && step <= 12) {
+            const int k = std::clamp(step, 0, 10);
+            const float sx = float(fw) / float(std::max(1, ww)), sy = float(fh) / float(std::max(1, wh));
+            if (step >= 0) poserMouse((px + dx * float(k)) * sx, (py + dy * float(k)) * sy, step <= 10, step == 0);
+            ++step;
+            return;
+        }
+    }
+    if (posing_ && !orbiting_ && (inside || poseDrag_) && poserMouse(mx, my, l, l && !mouseWas_ && inside)) return;
     if (!orbiting_ && inside && (l || r || m) && !mouseWas_) orbiting_ = true, orbitX_ = mx, orbitY_ = my;
     if (orbiting_ && !(l || r || m)) orbiting_ = false;
     if (orbiting_) {
@@ -319,6 +370,7 @@ void Creator::viewport(int x, int y, int w, int h) {
     v.view = mat4::lookDir(v.eye, normalize(camAt_ - v.eye), {0, 1, 0});
     v.proj = mat4::perspective(0.9f, float(w) / float(std::max(1, h)), std::max(0.02f, camDist_ * 0.01f), std::max(500.0f, camDist_ * 40));
     renderer_.beginScene(v, float(now_));
+    poseView_ = v, vpX_ = x, vpW_ = w, vpH_ = h;
     renderer_.sky();
     if (!worldShown_) renderer_.floor(60);
     if (haveProject_ && proj_.kind == PackKind::World && worldShown_) {
@@ -335,7 +387,11 @@ void Creator::viewport(int x, int y, int w, int h) {
             walkAngle_ = std::fmod(float(now_) * 0.9f, 6.2832f);
             feet = {R * std::cos(walkAngle_), 0, -R * std::sin(walkAngle_)}, yaw = walkAngle_;
         } else if (motion_ == 2) yaw = float(now_) * 0.8f;
-        Pose p = desktopPose(avatar_, feet, yaw, 0, false);
+        uint8_t posture = 0;
+        if (posing_) avatar_.previewPose = editPose_, posture = Avatar::PREVIEW_POSE;
+        else if (poseShown_ > 0 && poseShown_ <= int(builtinPoses().size())) posture = uint8_t(poseShown_);
+        else if (poseShown_ > int(builtinPoses().size())) posture = uint8_t(64 + poseShown_ - int(builtinPoses().size()) - 1);
+        Pose p = desktopPose(avatar_, feet, yaw, 0, false, posture);
         // the mouth
         std::array<float, VISEME_COUNT> vis{};
         if (mouth_ == 1) vis = lipsync_.weights();
@@ -358,6 +414,9 @@ void Creator::viewport(int x, int y, int w, int h) {
         st.bones = &bones, st.morphs = &avatar_.morphs(p, now_), st.parts = &avatar_.parts(), st.textures = &avatar_.textures(), st.hues = &avatar_.hues();
         st.shaders = true;
         renderer_.draw(*gpu_, avatar_.root(p), st);
+        poseYaw_ = yaw;
+        if (posing_) drawPoser(bones);
+        else poseBones_.clear(), poseSel_ = -1;
     } else if (haveProject_ && proj_.kind == PackKind::Prop && gpu_) {
         renderer_.setLights({});
         if (propEntities_) world_.draw(renderer_, transformMat(propXf_));
@@ -458,9 +517,15 @@ void Creator::showModel() {
     if (proj_.kind == PackKind::Avatar) {
         avatar_ = Avatar();
         avatar_.bind(gpu_);
-        camAt_ = {0, std::max(0.3f, (hi.y - lo.y) * 0.55f), 0};
+        camAt_ = {0, std::max(0.3f, lo.y + (hi.y - lo.y) * 0.55f), 0};   // (its middle: a head and hands float at head height)
         camDist_ = std::max(1.2f, (hi.y - lo.y) * 1.8f), camYaw_ = 3.14159f + 0.5f, camPitch_ = 0.1f;
         motion_ = 0;
+        if (const char* fe = std::getenv("SPATIA_SHOT_FORMA_EDIT"); fe && formaEdits_.empty()) editInForma(fe);   // (dev aid: as double-clicked)
+        if (const char* ps = std::getenv("SPATIA_SHOT_POSE")) poseShown_ = std::atoi(ps), camYaw_ = 3.14159f + 1.2f;
+        if (const char* pz = std::getenv("SPATIA_SHOT_POSER")) {   // (dev aid: making a pose, a bone chosen: its gizmo)
+            posing_ = true, editPose_ = builtinPoses()[2], editPose_.name = "Test", poseSel_ = std::atoi(pz);
+            camYaw_ = 3.14159f + 0.7f;
+        }   // (dev aid: a pose, seen from the side)
         if (std::getenv("SPATIA_SHOT_DEMO")) {   // (dev aid: walking and talking, the camera back to see it)
             motion_ = 1, mouth_ = 2;
             const float tall = std::max(0.3f, hi.y - lo.y);
@@ -496,6 +561,39 @@ void Creator::watchModel() {
     std::string err;
     if (proj_.reloadModel(err)) loaded(fs::path(proj_.modelSource).filename().string() + " was saved again: read again");
     else status_ = err, statusBad_ = true;
+}
+
+void Creator::editInForma(const std::string& name) {
+    auto it = proj_.files.find(name);
+    if (it == proj_.files.end()) return;
+    const std::string forma = formaProgram(programDir_);
+    if (forma.empty()) return void((status_ = "Forma isn't installed (or set FORMA_PROGRAM to where it is)", statusBad_ = true));
+    // a copy of it to work on (its name kept: Forma shows it), read back whenever Forma saves it
+    const std::string dir = cacheDir() + "/creator/forma";
+    ensureDir(dir);
+    const std::string temp = dir + "/" + fs::path(name).filename().string();
+    if (!writeFileBytes(temp, it->second)) return void((status_ = "can't write " + temp, statusBad_ = true));
+    formaEdits_[name] = {temp, stampOf(temp)};
+    std::string err;
+    if (startProgram(forma, {temp}, err)) status_ = "editing " + name + " in Forma: each save there is put back in the package", statusBad_ = false;
+    else status_ = "Forma wouldn't start: " + err, statusBad_ = true;
+}
+
+void Creator::watchFormaEdits() {
+    static double lastLook = 0;
+    if (formaEdits_.empty() || now_ - lastLook < 1) return;
+    lastLook = now_;
+    for (auto& [name, e] : formaEdits_) {
+        const long long st = stampOf(e.temp);
+        if (st == 0 || st == e.stamp) continue;
+        e.stamp = st;
+        std::vector<uint8_t> b;
+        if (!readFileBytes(e.temp, b, 512u << 20) || b.empty()) continue;   // (being written: the next look)
+        if (proj_.files.count(name) && proj_.files[name] == b) continue;
+        proj_.files[name] = std::move(b);
+        proj_.touch();
+        loaded(name + " was saved in Forma: put back in");
+    }
 }
 
 void Creator::editManifest() {
@@ -672,7 +770,18 @@ void Creator::packagePanel(Gui& g) {
     for (const auto& [n, d] : proj_.files) rows.push_back(n + "   " + humanBytes(d.size())), names.push_back(n);
     g.label("Files (" + std::to_string(rows.size()) + ")");
     const int k = g.list("files", rows, fileSel_, 7);
-    if (k >= 0) fileSel_ = k;
+    if (k >= 0) {   // (a .forma double-clicked: opened in Forma)
+        if (k == lastListRow_ && now_ - lastListClick_ < 0.45 && lower(fs::path(names[size_t(k)]).extension().string()) == ".forma")
+            editInForma(names[size_t(k)]), lastListClick_ = -1;
+        else lastListClick_ = now_, lastListRow_ = k;
+        fileSel_ = k;
+    }
+    {
+        const bool isForma = fileSel_ >= 0 && fileSel_ < int(names.size()) && lower(fs::path(names[size_t(fileSel_)]).extension().string()) == ".forma";
+        if (g.button("Open in Forma", isForma)) editInForma(names[size_t(fileSel_)]);
+        g.note(isForma ? "Or double-click it. Save in Forma: it is put back in the package (save the package to keep it)."
+                       : "A .forma in it: double-click it to edit it in Forma.", theme::dim);
+    }
     g.row(3);
     if (g.button("Add File...")) {
         ask(false, "A file to put in it", "", {}, [this](const std::string& p) {
@@ -836,6 +945,7 @@ void Creator::testPanel(Gui& g) {
         g.stepper("Viseme", names, viseme_);
         if (avatar_.config.visemes[viseme_] < 0) g.note("this avatar has no shape for it", theme::bad);
     }
+    posesPanel(g);
     AvatarConfig& c = avatar_.config;
     if (!c.toggles.empty()) {
         g.separator();
@@ -875,4 +985,333 @@ void Creator::testPanel(Gui& g) {
     }
 }
 
+// ---- poses: tried on, and made (each limb aimed: a turn about the body's up and a tilt, in the body's frame) ----
+void Creator::posesPanel(Gui& g) {
+    g.separator();
+    g.heading("Poses");
+    const std::vector<AvatarPose>& own = gpu_ ? gpu_->model.avatar.poses : std::vector<AvatarPose>();
+    std::vector<std::string> names{"Standing"};
+    for (const AvatarPose& p : builtinPoses()) names.push_back(p.name);
+    for (const AvatarPose& p : own) names.push_back(p.name + " (its own)");
+    if (!posing_) {
+        poseShown_ = std::clamp(poseShown_, 0, int(names.size()) - 1);
+        g.stepper("Pose", names, poseShown_);
+        if (!avatar_.humanoidBody()) g.note("Poses need a humanoid body (arms and legs found by their names).", theme::bad);
+        g.row(2);
+        if (g.button("New pose")) {
+            const size_t b = builtinPoses().size();
+            editPose_ = poseShown_ == 0 ? AvatarPose() : poseShown_ <= int(b) ? builtinPoses()[size_t(poseShown_ - 1)] : own[size_t(poseShown_) - b - 1];
+            editPose_.name = poseShown_ > int(b) ? editPose_.name : "My pose";
+            posing_ = true, poseBone_ = 0;
+        }
+        const bool mine = poseShown_ > int(builtinPoses().size());
+        if (g.button("Edit it", mine)) editPose_ = own[size_t(poseShown_) - builtinPoses().size() - 1], posing_ = true, poseBone_ = 0;
+        g.endRow();
+        g.note("Its own poses are in its avatar.json (\"poses\"); players find them in the pose menu after the built-in ones.", theme::dim);
+        return;
+    }
+    // making one: the bones in the view (click one; drag its rings to turn it, its yellow handle to point it; the
+    // hips' arrow raises and lowers them, their ring tips the body)
+    g.field("posename", editPose_.name, false, "its name");
+    g.slider("Eyes height", editPose_.eye, 0.05f, 1.2f, "%.2f");
+    g.check("Feet on the ground (crouching: the legs bend to reach it)", editPose_.feet);
+    if (poseSel_ < 0) g.note("Click a bone in the view to pose it.", theme::dim);
+    else {
+        const std::string name = humanoidName(poseSel_);
+        if (poseSel_ == H_HIPS) {
+            char b[96];
+            std::snprintf(b, sizeof b, "Hips: %.0f%% high, the body tipped %.0f deg", editPose_.hips * 100, editPose_.pitch);
+            g.label(b);
+            if (g.button("Hips back as standing")) editPose_.hips = 1, editPose_.pitch = 0;
+        } else {
+            const bool aimed = std::any_of(editPose_.aims.begin(), editPose_.aims.end(), [&](const auto& a) { return a.first == name; });
+            g.label(name + (aimed ? " (aimed)" : " (as the rest of the pose takes it)"));
+            if (g.button("Clear its aim", aimed))
+                editPose_.aims.erase(std::remove_if(editPose_.aims.begin(), editPose_.aims.end(), [&](const auto& a) { return a.first == name; }), editPose_.aims.end());
+        }
+    }
+    g.note("Drag a ring to turn the bone about it, the yellow handle to point it. The hips: their arrow, their ring.", theme::dim);
+    g.row(3);
+    if (g.button("Save pose", !editPose_.name.empty(), theme::accent)) savePose(false);
+    if (g.button("Delete it")) savePose(true);
+    if (g.button("Cancel")) posing_ = false;
+    g.endRow();
+    g.note("Shown as it is made. Saved into its avatar.json: save the package to keep it.", theme::dim);
+}
+
+void Creator::savePose(bool remove) {
+    nlohmann::json m = proj_.manifest();
+    if (!m.is_object()) m = nlohmann::json::object();
+    nlohmann::json list = nlohmann::json::array();
+    if (m.contains("poses") && m["poses"].is_array())
+        for (const auto& p : m["poses"])
+            if (!(p.is_object() && p.contains("name") && p["name"] == editPose_.name)) list.push_back(p);
+    if (!remove) list.push_back(nlohmann::json::parse(poseToJson(editPose_)));
+    m["poses"] = list;
+    proj_.setManifest(m);
+    proj_.touch();
+    posing_ = false;
+    const std::string n = editPose_.name;
+    loaded(remove ? "the pose " + n + " is gone" : "the pose " + n + " is in its avatar.json");
+    const size_t b = builtinPoses().size();
+    poseShown_ = 0;
+    if (!remove && gpu_)
+        for (size_t i = 0; i < gpu_->model.avatar.poses.size(); ++i)
+            if (gpu_->model.avatar.poses[i].name == n) poseShown_ = int(b + 1 + i);
+}
+
+// ---- the poser ----
+namespace {
+const int POSER_BONES[] = {H_HIPS, H_SPINE, H_CHEST, H_UPPER_CHEST, H_NECK, H_SHOULDER_L, H_UPPER_ARM_L, H_LOWER_ARM_L, H_HAND_L,
+                           H_SHOULDER_R, H_UPPER_ARM_R, H_LOWER_ARM_R, H_HAND_R, H_UPPER_LEG_L, H_LOWER_LEG_L, H_FOOT_L,
+                           H_UPPER_LEG_R, H_LOWER_LEG_R, H_FOOT_R};
+int nextOf(int h) {   // (the bone a humanoid one runs to)
+    switch (h) {
+    case H_HIPS: return H_SPINE;
+    case H_SPINE: return H_CHEST;
+    case H_CHEST: return H_UPPER_CHEST;
+    case H_UPPER_CHEST: return H_NECK;
+    case H_NECK: return H_HEAD;
+    case H_SHOULDER_L: return H_UPPER_ARM_L;
+    case H_UPPER_ARM_L: return H_LOWER_ARM_L;
+    case H_LOWER_ARM_L: return H_HAND_L;
+    case H_SHOULDER_R: return H_UPPER_ARM_R;
+    case H_UPPER_ARM_R: return H_LOWER_ARM_R;
+    case H_LOWER_ARM_R: return H_HAND_R;
+    case H_UPPER_LEG_L: return H_LOWER_LEG_L;
+    case H_LOWER_LEG_L: return H_FOOT_L;
+    case H_FOOT_L: return H_TOES_L;
+    case H_UPPER_LEG_R: return H_LOWER_LEG_R;
+    case H_LOWER_LEG_R: return H_FOOT_R;
+    case H_FOOT_R: return H_TOES_R;
+    default: return -1;
+    }
+}
+vec3 turned(vec3 v, vec3 k, float a) {   // (v turned about the unit axis k by a, Rodrigues)
+    return v * std::cos(a) + cross(k, v) * std::sin(a) + k * (dot(k, v) * (1 - std::cos(a)));
+}
+// a ring about axis a, centre c, radius r, as a flat band (triangles)
+void ring(std::vector<vec3>& out, vec3 c, vec3 a, float r, float w) {
+    const vec3 u = normalize(std::fabs(a.y) < 0.9f ? cross(a, {0, 1, 0}) : cross(a, {1, 0, 0})), v = cross(a, u);
+    constexpr int N = 48;
+    for (int i = 0; i < N; ++i) {
+        const float t0 = float(i) / N * 6.2831853f, t1 = float(i + 1) / N * 6.2831853f;
+        const vec3 d0 = u * std::cos(t0) + v * std::sin(t0), d1 = u * std::cos(t1) + v * std::sin(t1);
+        const vec3 a0 = c + d0 * (r - w), b0 = c + d0 * (r + w), a1 = c + d1 * (r - w), b1 = c + d1 * (r + w);
+        out.insert(out.end(), {a0, b0, b1, a0, b1, a1});
+    }
+}
+void diamond(std::vector<vec3>& out, vec3 c, float s) {   // (an octahedron: a handle)
+    const vec3 p[6] = {c + vec3(s, 0, 0), c - vec3(s, 0, 0), c + vec3(0, s, 0), c - vec3(0, s, 0), c + vec3(0, 0, s), c - vec3(0, 0, s)};
+    const int f[8][3] = {{0, 2, 4}, {2, 1, 4}, {1, 3, 4}, {3, 0, 4}, {2, 0, 5}, {1, 2, 5}, {3, 1, 5}, {0, 3, 5}};
+    for (auto& t : f) out.insert(out.end(), {p[t[0]], p[t[1]], p[t[2]]});
+}
+// the nearest a ray (o + d t, d of unit length) comes to the segment a .. b: how near, and t there
+float rayToSegment(vec3 o, vec3 d, vec3 a, vec3 b, float& t) {
+    const vec3 ab = b - a, w0 = o - a;
+    const float A = dot(ab, ab), B = dot(ab, d), D = dot(ab, w0), E = dot(d, w0), den = A - B * B;
+    float s = den > 1e-9f ? std::clamp((D - B * E) / den, 0.0f, 1.0f) : 0.0f;
+    t = std::max(0.0f, B * s - E);
+    s = A > 1e-12f ? std::clamp(dot(o + d * t - a, ab) / A, 0.0f, 1.0f) : 0.0f;
+    return length((o + d * t) - (a + ab * s));
+}
+} // namespace
+
+vec3 Creator::bodyAxis(int k) const {   // (x right, y up, z ahead: ahead is -Z turned by the body's yaw)
+    const mat4 yaw = mat4::rotateY(poseYaw_);
+    return normalize(yaw.transformPoint(k == 0 ? vec3(1, 0, 0) : k == 1 ? vec3(0, 1, 0) : vec3(0, 0, -1)));
+}
+
+void Creator::setAim(int h, vec3 w) {
+    if (length(w) < 1e-6f) return;
+    w = normalize(w);
+    const V3 d{dot(w, bodyAxis(0)), dot(w, bodyAxis(1)), dot(w, bodyAxis(2))};   // (into the body's frame)
+    const std::string name = humanoidName(h);
+    for (auto& [n, a] : editPose_.aims)
+        if (n == name) return void(a = d);
+    editPose_.aims.push_back({name, d});
+}
+
+void Creator::drawPoser(const std::vector<mat4>& bones) {
+    const Model& m = gpu_->model;
+    poseBones_.clear();
+    auto headOf = [&](int b) {
+        const float* r = m.bones[size_t(b)].rest;
+        return bones[size_t(b)].transformPoint({r[12], r[13], r[14]});
+    };
+    for (int h : POSER_BONES) {
+        const int b = avatar_.hb[h];
+        if (b < 0 || size_t(b) >= bones.size() || size_t(b) >= m.bones.size()) continue;
+        const vec3 head = headOf(b);
+        vec3 tail;
+        const int n = nextOf(h);
+        const int nb = n >= 0 ? avatar_.hb[n] : -1;
+        if (nb < 0 && n == H_NECK) continue;
+        if (nb >= 0 && size_t(nb) < bones.size()) tail = headOf(nb);
+        else tail = bones[size_t(b)].transformPoint({m.bones[size_t(b)].tail.x, m.bones[size_t(b)].tail.y, m.bones[size_t(b)].tail.z});
+        if (length(tail - head) < 1e-4f) tail = head + bodyAxis(1) * 0.08f;
+        poseBones_.push_back({h, head, tail, length(tail - head)});
+    }
+    // the bones: a tetrahedron each, its base round the root, its point at the end; the chosen one less see-through,
+    // those aimed in orange
+    for (const PoseBone& pb : poseBones_) {
+        const vec3 dir = normalize(pb.tail - pb.head);
+        const vec3 u = normalize(std::fabs(dir.y) < 0.9f ? cross(dir, {0, 1, 0}) : cross(dir, {1, 0, 0})), v = cross(dir, u);
+        const float r = std::max(0.01f, pb.len * 0.14f);
+        const vec3 base = pb.head + dir * (pb.len * 0.12f);
+        vec3 c[3];
+        for (int k = 0; k < 3; ++k) {
+            const float a = float(k) * 2.0943951f;
+            c[k] = base + (u * std::cos(a) + v * std::sin(a)) * r;
+        }
+        const std::vector<vec3> t = {pb.head, c[0], c[1], pb.head, c[1], c[2], pb.head, c[2], c[0],   // (the root's side)
+                                     c[0], c[1], pb.tail, c[1], c[2], pb.tail, c[2], c[0], pb.tail};
+        const bool sel = pb.h == poseSel_;
+        const bool aimed = std::any_of(editPose_.aims.begin(), editPose_.aims.end(), [&](const auto& a) { return a.first == humanoidName(pb.h); });
+        const float col[4] = {aimed ? 1.0f : 0.55f, aimed ? 0.6f : 0.75f, aimed ? 0.2f : 1.0f, sel ? 0.8f : 0.28f};
+        renderer_.overlay(t, col);
+    }
+    // the chosen one's gizmo
+    const PoseBone* s = nullptr;
+    for (const PoseBone& pb : poseBones_)
+        if (pb.h == poseSel_) s = &pb;
+    if (!s) return;
+    const float R = std::max(0.08f, s->len * 0.55f), W = R * 0.035f;
+    const int active = poseDrag_ ? poseDrag_ : poseHover_;
+    if (std::getenv("SPATIA_POSER_PRINT")) {   // (dev aid: where the chosen bone's handle and its rings' tops are on screen, in window pixels)
+        int ww = 1, wh = 1, fw = 1, fh = 1;
+        glfwGetWindowSize(win_, &ww, &wh), glfwGetFramebufferSize(win_, &fw, &fh);
+        auto at = [&](vec3 p) {
+            const mat4 vp = poseView_.proj * poseView_.view;
+            const float* m = vp.m;
+            const float x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+                        w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+            const float sx = (float(vpX_) + (x / w * 0.5f + 0.5f) * float(vpW_)) * float(ww) / float(fw), sy = (0.5f - y / w * 0.5f) * float(vpH_) * float(wh) / float(fh);
+            return std::to_string(int(sx)) + " " + std::to_string(int(sy));
+        };
+        std::fprintf(stderr, "POSER handle %s ring0 %s head %s\n", at(s->tail).c_str(), at(s->head + normalize(cross(bodyAxis(0), {0, 1, 0}).x == 0 ? bodyAxis(2) : bodyAxis(2)) * R).c_str(),
+                     at(s->head).c_str());
+    }
+    if (s->h == H_HIPS) {   // the hips: an arrow up and down (their height), a ring about the side (the body tipped)
+        std::vector<vec3> arrow;
+        const vec3 up = bodyAxis(1), side = bodyAxis(0) * W * 1.5f, top = s->head + up * R * 1.4f, bot = s->head - up * R * 1.4f;
+        arrow.insert(arrow.end(), {bot - side, bot + side, top + side, bot - side, top + side, top - side});
+        diamond(arrow, top, W * 5), diamond(arrow, bot, W * 5);
+        const float yc[4] = {0.3f, 1, 0.35f, active == 5 ? 1.0f : 0.75f};
+        renderer_.overlay(arrow, yc);
+        std::vector<vec3> rr;
+        ring(rr, s->head, bodyAxis(0), R, W);
+        const float xc[4] = {1, 0.3f, 0.3f, active == 1 ? 1.0f : 0.7f};
+        renderer_.overlay(rr, xc);
+        return;
+    }
+    for (int k = 0; k < 3; ++k) {
+        std::vector<vec3> rr;
+        ring(rr, s->head, bodyAxis(k), R, W);
+        const float c[4] = {k == 0 ? 1.0f : 0.3f, k == 1 ? 1.0f : 0.3f, k == 2 ? 1.0f : 0.35f, active == k + 1 ? 1.0f : 0.65f};
+        renderer_.overlay(rr, c);
+    }
+    std::vector<vec3> hd;
+    diamond(hd, s->tail, std::max(0.012f, s->len * 0.09f));
+    const float yc[4] = {1, 0.9f, 0.2f, active == 4 ? 1.0f : 0.8f};
+    renderer_.overlay(hd, yc);
+}
+
+int Creator::poserHit(vec3 o, vec3 d, vec3* at) {
+    const PoseBone* s = nullptr;
+    for (const PoseBone& pb : poseBones_)
+        if (pb.h == poseSel_) s = &pb;
+    if (!s) return 0;
+    const float R = std::max(0.08f, s->len * 0.55f);
+    int best = 0;
+    float bestT = 1e30f;
+    auto onRing = [&](int part, vec3 axis) {
+        const float den = dot(d, axis);
+        if (std::fabs(den) < 1e-5f) return;
+        const float t = dot(s->head - o, axis) / den;
+        if (t <= 0) return;
+        const vec3 p = o + d * t;
+        if (std::fabs(length(p - s->head) - R) < R * 0.12f && t < bestT) bestT = t, best = part, *at = p;
+    };
+    vec3 tmp;
+    if (!at) at = &tmp;
+    if (s->h == H_HIPS) {
+        onRing(1, bodyAxis(0));
+        float t;
+        const vec3 up = bodyAxis(1);
+        if (rayToSegment(o, d, s->head - up * R * 1.5f, s->head + up * R * 1.5f, t) < R * 0.12f && t < bestT) bestT = t, best = 5, *at = o + d * t;
+        return best;
+    }
+    for (int k = 0; k < 3; ++k) onRing(k + 1, bodyAxis(k));
+    float t;
+    if (rayToSegment(o, d, s->tail, s->tail, t) < std::max(0.02f, s->len * 0.15f) && t < bestT) bestT = t, best = 4, *at = o + d * t;
+    return best;
+}
+
+bool Creator::poserMouse(double mx, double my, bool down, bool pressed) {
+    // the mouse's ray through the view
+    const mat4 inv = inverseMat(poseView_.proj * poseView_.view);
+    const float nx = float(2 * (mx - vpX_) / std::max(1, vpW_) - 1), ny = float(1 - 2 * my / std::max(1, vpH_));
+    auto un = [&](float z) {
+        const float* m = inv.m;
+        const float x = m[0] * nx + m[4] * ny + m[8] * z + m[12], y = m[1] * nx + m[5] * ny + m[9] * z + m[13],
+                    zz = m[2] * nx + m[6] * ny + m[10] * z + m[14], w = m[3] * nx + m[7] * ny + m[11] * z + m[15];
+        return vec3(x / w, y / w, zz / w);
+    };
+    const vec3 o = un(-1), d = normalize(un(1) - o);
+    const PoseBone* s = nullptr;
+    for (const PoseBone& pb : poseBones_)
+        if (pb.h == poseSel_) s = &pb;
+    if (poseDrag_ && !down) return poseDrag_ = 0, true;   // (let go)
+    if (poseDrag_ && s) {
+        if (poseDrag_ == 5) {   // the hips: as high as the arrow is dragged to
+            float t;
+            const vec3 up = bodyAxis(1);
+            rayToSegment(o, d, dragCenter_ - up * 100.0f, dragCenter_ + up * 100.0f, t);
+            const float y = dot(o + d * t - dragCenter_, up);
+            editPose_.hips = std::clamp(dragHips0_ + (y - dragY0_) / std::max(0.1f, avatar_.hipsHeight), 0.0f, 1.5f);
+            return true;
+        }
+        if (poseDrag_ == 4) {   // the end's handle: on the plane facing the eye through where it was, the bone pointed at it
+            const vec3 n = normalize(poseView_.eye - dragFrom_);
+            const float den = dot(d, n);
+            if (std::fabs(den) > 1e-5f) setAim(s->h, o + d * (dot(dragFrom_ - o, n) / den) - s->head);
+            return true;
+        }
+        // a ring: turned about its axis by how far round the mouse has gone
+        const vec3 axis = s->h == H_HIPS ? bodyAxis(0) : bodyAxis(poseDrag_ - 1);
+        const float den = dot(d, axis);
+        if (std::fabs(den) < 1e-5f) return true;
+        const vec3 p = o + d * (dot(dragCenter_ - o, axis) / den);
+        vec3 v0 = dragFrom_ - dragCenter_, v1 = p - dragCenter_;
+        v0 = v0 - axis * dot(v0, axis), v1 = v1 - axis * dot(v1, axis);
+        if (length(v0) < 1e-6f || length(v1) < 1e-6f) return true;
+        v0 = normalize(v0), v1 = normalize(v1);
+        const float a = std::atan2(dot(cross(v0, v1), axis), dot(v0, v1));
+        if (s->h == H_HIPS) editPose_.pitch = std::clamp(dragPitch0_ - a * 180 / 3.14159265f, -180.0f, 180.0f);   // (forward: about the side, backwards)
+        else setAim(s->h, turned(dragAim0_, axis, a));
+        return true;
+    }
+    vec3 at;
+    poseHover_ = poserHit(o, d, &at);
+    if (!pressed) return poseHover_ != 0;
+    if (poseHover_ && s) {   // a gizmo taken: where things were
+        poseDrag_ = poseHover_, dragFrom_ = at, dragCenter_ = s->head, dragAim0_ = normalize(s->tail - s->head);
+        dragHips0_ = editPose_.hips, dragPitch0_ = editPose_.pitch, dragY0_ = 0;
+        if (poseDrag_ == 4) dragFrom_ = s->tail;
+        if (poseDrag_ == 5) dragY0_ = dot(at - s->head, bodyAxis(1));
+        return true;
+    }
+    // a bone clicked: chosen (the nearest the ray passes, within its thickness)
+    int best = -1;
+    float bestT = 1e30f;
+    for (const PoseBone& pb : poseBones_) {
+        float t;
+        if (rayToSegment(o, d, pb.head, pb.tail, t) < std::max(0.015f, pb.len * 0.16f) && t < bestT) bestT = t, best = pb.h;
+    }
+    if (best >= 0) return poseSel_ = best, true;
+    return false;   // (empty space: the view turns)
+}
+
 } // namespace spatia
+

@@ -37,6 +37,9 @@ struct Pose {
     // each hand's fingers where they are tracked (POSE_FINGERS_L / _R): thumb .. little, each its three joints' bends
     // (0 straight .. 255 curled) and its spread (128 none; more: towards the thumb)
     uint8_t digits[2][5][4] = {};
+    // how the body is held: 0 standing (as tracked); 1 .. the built-in poses (builtinPoses()[n - 1]); 64 + k the
+    // avatar's own k-th (avatar.json "poses")
+    uint8_t posture = 0;
 };
 enum : uint8_t { POSE_VR = 1, POSE_LEFT_TRACKED = 2, POSE_RIGHT_TRACKED = 4, POSE_TALKING = 8, POSE_FINGERS_L = 16, POSE_FINGERS_R = 32 };
 
@@ -109,7 +112,9 @@ struct Screen {
     Transform xf;
     float w = 1.2f, h = 1.8f;
     std::string url;          // (a browser's)
-    bool shared = false;
+    bool shared = false;      // public (its eye open: everyone sees it), else only its owner's
+    bool pinned = false;      // not moved or sized (by accident) till unpinned
+    bool locked = false;      // only its owner (and the host's admin) use it: its page, its address
 };
 void writeScreen(Writer& w, const Screen& s);   // (kind, transform, size, url)
 bool readScreen(Reader& r, Screen& s);

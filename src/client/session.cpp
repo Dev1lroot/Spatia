@@ -121,7 +121,7 @@ void Session::tick(double now) {
         lerp(p.shown.headPos, p.pose.headPos);
         slerp(p.shown.headRot, p.pose.headRot);
         for (int h = 0; h < 2; ++h) lerp(p.shown.handPos[h], p.pose.handPos[h]), slerp(p.shown.handRot[h], p.pose.handRot[h]);
-        p.shown.flags = p.pose.flags;
+        p.shown.flags = p.pose.flags, p.shown.posture = p.pose.posture;
         // the mouth and the fingers: as the latest pose has them (tracked fingers eased there, as the hands are)
         std::copy(p.pose.visemes, p.pose.visemes + 15, p.shown.visemes);
         std::copy(&p.pose.fingers[0][0], &p.pose.fingers[0][0] + 4, &p.shown.fingers[0][0]);

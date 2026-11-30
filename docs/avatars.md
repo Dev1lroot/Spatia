@@ -174,6 +174,35 @@ The humanoid names are those of the table above, as Unity's: `Hips`, `Spine`, `C
 The order things happen in, each frame: the hips; each bone after its parent; the head turned; the arms and legs
 reached by IK (and stepping); the fingers curled; the menu's turns; the scripts' turns; then the swinging bones.
 
+## Poses
+
+The pose menu (Esc > Pose, P on the desktop) holds the body as a pose says: **Crouch** (also C, or a click of a
+thumbstick in VR; again to stand), **Sit in the air**, **Sit on the floor**, **Lie face up**, **Lie face down**,
+**Crawl**, then the avatar's own. Walking gets you up from sitting and lying; crouching and crawling go slower. Everyone
+sees the pose (it travels in each pose: protocol 9).
+
+A pose is not a set of bone rotations, so it fits any rig: the hips at a height, the body tipped, and limbs **aimed**,
+each pointing a way in the body's frame (x right, y up, z ahead). Its own go in avatar.json:
+
+```json
+"poses": [ { "name": "Wave", "hips": 1, "eye": 1, "pitch": 0, "feet": false,
+             "aims": { "RightUpperArm": [0.6, 0.8, 0], "RightLowerArm": [0.2, 1, 0] } } ]
+```
+
+| key | what |
+|---|---|
+| `hips` | their height, of their height standing (0: on the ground) |
+| `eye` | the view's height, of the eyes' standing |
+| `pitch` | the body tipped about the hips, degrees (90: lying face down, -90 face up) |
+| `feet` | the legs reach the ground under it (as crouching does) instead of being aimed |
+| `aims` | humanoid bones (`LeftUpperLeg`, `RightLowerArm`, `Spine`, `Head` ...) and the way each points |
+
+**Spatia Creator Companion** makes them: Try it out > Poses > New pose. The avatar's bones show over it (see-through
+tetrahedra, each from its root to its end; the one chosen more solid, those aimed orange). Click a bone: drag its
+rings (red, green, blue: the body's x, y, z) to turn it, or its yellow handle to point it where you drag; the hips
+have an arrow (their height) and a ring (the whole body tipped). The eyes' height and "feet on the ground" are in the
+panel. Then Save pose.
+
 ## Coordinates
 
 Forma is Z up and Spatia is Y up. A point (x, y, z) in Forma is (x, z, -y) in Spatia, both in metres. An avatar

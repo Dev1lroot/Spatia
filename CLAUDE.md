@@ -72,3 +72,11 @@ own characters) are user content: never commit them, name them, or describe them
 messages. Only `assets/avatars/default.forma` and `assets/avatars/sample` are tracked (`.gitignore` keeps the rest of
 `assets/avatars` out); tests of private content go in `tests/private/` (ignored, compiled in only where it is). Use
 the sample, or made-up names (Fox, Davy), in examples.
+
+## Screens' title bars
+
+A screen's frame goes by App::screenFrame (the bar above or below: Settings > UI); draw it, hit it (screenAt) and
+place it by that, never by `sc.h / 2 + SCREEN_BAR`. Its bar's buttons (X, eye, lock, pin) are SCREEN_BAR wide each
+from the right, in screenAt and drawScreenBars alike. `locked` is enforced by the host (Msg::ScreenUpdate);
+`pinned` by the clients.
+

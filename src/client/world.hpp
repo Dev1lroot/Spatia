@@ -22,7 +22,9 @@ public:
     void draw(Renderer& r, const mat4& base = mat4()) const;
     // the ground under (x, z), the highest no higher than `fromY` (+ a step); -inf if nothing
     float groundAt(float x, float z, float fromY) const;
-    V3 spawn() const { return spawn_; }
+    // where a player comes in (one of the level's spawn points, at random, or its one place), and the way they face
+    V3 spawn(float* yaw = nullptr) const;
+    size_t spawnCount() const { return spawns_.empty() ? 1 : spawns_.size(); }
     std::string name;
     // the entities: posed as the host says (a mesh that changed shape drawn again)
     void pose(Renderer& r, int entity, const EntityPose& p);
@@ -34,6 +36,9 @@ public:
     // how far along a ray (from + dir * t; dir need not be of unit length) it first meets anything solid: the
     // level's triangles, walls too, its moving parts (their triangles), the flat world's floor. -1: nothing within reach
     float rayHit(vec3 from, vec3 dir, float reach) const;
+    // a walking body (its feet, radius, height) moved out of the walls it is in (the level's, its moving parts'):
+    // sideways, so it slides along them. Steps (lower than 40 cm) and what doesn't collide are not walls
+    void keepOutOfWalls(V3& feet, float radius, float height) const;
     // the entities a body (its feet, its height, its radius) stands in or touches
     std::set<int> touching(V3 feet, float height, float radius) const;
     bool hasEntities() const { return !parts_.empty(); }
@@ -61,6 +66,7 @@ private:
     float cellMin_[2] = {0, 0}, cell_ = 2;
     int nx_ = 0, nz_ = 0;
     V3 spawn_{0, 0, 2};
+    std::vector<ModelSpawn> spawns_;   // (Forma's spawn points, on the ground)
     bool asProp_ = false;
     // the moving parts
     WorldEntities ents_;
@@ -71,6 +77,7 @@ private:
         std::shared_ptr<GpuModel> gpu;
         std::vector<Tri> local;   // its triangles where it stands up (its own coordinates, Spatia's axes)
         std::vector<Tri> all;     // all of its triangles (for rays: what is pointed at is what is drawn)
+        bool solid = true;        // walked on (its component's collision): else only seen, and pressed
         V3 min, max;
         mat4 xf;                  // where it is now (Spatia's)
     };

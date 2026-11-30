@@ -15,6 +15,7 @@
 #include "common/api_server.hpp"
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
+#include "common/ground.hpp"
 #include "engine/sockets.hpp"
 #include <array>
 #include <atomic>
@@ -685,6 +686,35 @@ static void testScreenAddress() {
     pump(host, {&sa, &sb}, [&] { return false; }, 0.2);
     CHECK(sa.screens.begin()->second.xf.pos.x == 1 && sb.screens.begin()->second.xf.pos.x == 1);   // (B's own copy put back too)
     CHECK(sb.screens.begin()->second.url == "https://en.wikipedia.org/");
+    // locked and pinned by its owner: everyone sees it so, and nobody else may take it to another page
+    Screen mine = sa.screens.begin()->second;
+    mine.locked = true, mine.pinned = true;
+    sa.updateScreen(mine);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.begin()->second.locked && sb.screens.begin()->second.pinned; }));
+    theirs = sb.screens.begin()->second;
+    theirs.url = "https://www.google.com/";
+    sb.updateScreen(theirs);
+    pump(host, {&sa, &sb}, [&] { return false; }, 0.3);
+    CHECK(sa.screens.begin()->second.url == "https://en.wikipedia.org/");
+    CHECK(sb.screens.begin()->second.url == "https://en.wikipedia.org/");   // (B's own copy put back)
+    mine = sa.screens.begin()->second;
+    mine.locked = false;   // (unlocked: anyone's address bar again)
+    sa.updateScreen(mine);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.screens.begin()->second.locked; }));
+    theirs = sb.screens.begin()->second;
+    theirs.url = "https://www.google.com/";
+    sb.updateScreen(theirs);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.screens.begin()->second.url == "https://www.google.com/"; }));
+    CHECK(sa.screens.begin()->second.pinned);
+    {   // the flags on the wire
+        Screen f;
+        f.kind = ScreenKind::Mirror, f.pinned = true;
+        Writer w;
+        writeScreen(w, f);
+        Reader r(w.buf);
+        Screen g;
+        CHECK(readScreen(r, g) && g.pinned && !g.locked);
+    }
     host.stop();
     std::error_code ec;
     fs::remove_all(dir, ec);
@@ -993,7 +1023,70 @@ static void testRayPick() {
     CHECK(pressed({{1, true, 1.0f}, {3, false, 0.8f}}, -1, 4) == -1); // (a door before it)
     CHECK(pressed({{1, true, 5.0f}}, -1, 4) == -1);                   // (out of reach)
     CHECK(pressed({{2, true, 2.0f}, {1, true, 1.9f}}, 2.5f, 4) == 1);
+    {   // walls: a body walked into one is put back out of it, sideways; a floor and a low step aren't walls
+        Tri wall;   // (x = 1, a metre either side, two metres high)
+        const float W[9] = {1, 0, -1, 1, 2, -1, 1, 0, 1};
+        std::copy(W, W + 3, wall.a), std::copy(W + 3, W + 6, wall.b), std::copy(W + 6, W + 9, wall.c);
+        Tri floor;
+        const float F[9] = {-5, 0, -5, 5, 0, -5, 0, 0, 5};
+        std::copy(F, F + 3, floor.a), std::copy(F + 3, F + 6, floor.b), std::copy(F + 6, F + 9, floor.c);
+        const vec3 in = wallPush({0.9f, 0, -0.5f}, 0.25f, 1.8f, {&wall, &floor});
+        CHECK(std::fabs(in.x + 0.15f) < 1e-3f && std::fabs(in.y) < 1e-6f && std::fabs(in.z) < 1e-3f);   // (back to 25 cm from it)
+        CHECK(length(wallPush({0.5f, 0, -0.5f}, 0.25f, 1.8f, {&wall, &floor})) < 1e-6f);                  // (clear of it)
+        Tri step;   // (a step 20 cm high: walked up, not into)
+        const float S[9] = {1, 0, -1, 1, 0.2f, -1, 1, 0, 1};
+        std::copy(S, S + 3, step.a), std::copy(S + 3, S + 6, step.b), std::copy(S + 6, S + 9, step.c);
+        CHECK(length(wallPush({0.9f, 0, -0.5f}, 0.25f, 1.8f, {&step})) < 1e-6f);
+        const vec3 q = closestOnTri({3, 1, 0}, wall);
+        CHECK(std::fabs(q.x - 1) < 1e-5f && std::fabs(q.y - 1) < 1e-5f);
+    }
     std::printf("[ ok ] ray picking\n");
+}
+
+
+static void testCollisionAndSpawns() {
+    // a level from Forma: a component that doesn't collide (only seen: nothing stands on it), one that does; a spawn
+    // point (where players come in, facing its target)
+    const std::vector<uint8_t> boxBytes = boxForma(1, 1, 1);
+    nlohmann::json box = nlohmann::json::parse(std::string(boxBytes.begin(), boxBytes.end()));
+    nlohmann::json comp = {{"name", "Bush"}, {"uid", "b"}, {"vertices", box["vertices"]}, {"faces", box["faces"]}};
+    auto xf = [](double x) { return nlohmann::json::array({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1}); };
+    nlohmann::json level = {{"format", "Forma"}, {"version", 1}, {"vertices", nlohmann::json::array()}, {"faces", nlohmann::json::array()},
+                            {"materials", nlohmann::json::array()}, {"components", {comp}},
+                            {"instances", {{{"component", 0}, {"transform", xf(0)}, {"collision", false}}, {{"component", 0}, {"transform", xf(5)}}}},
+                            {"objects", {{{"kind", "spawn"}, {"name", "Start"}, {"pos", {5.5, 0.5, 1}}, {"target", {5.5, 10, 1}}},
+                                         {{"kind", "point"}, {"name", "Lamp"}, {"pos", {0, 0, 3}}}}}};
+    const std::string text = level.dump();
+    Model m;
+    std::string err;
+    CHECK(loadModel(std::vector<uint8_t>(text.begin(), text.end()), m, err));
+    size_t solid = 0, seen = 0;
+    for (const ModelBatch& b : m.batches) (b.solid ? solid : seen) += b.indices.size() / 3;
+    CHECK(solid == 12 && seen == 12);   // (both drawn; one stood on)
+    Ground g;
+    g.build(m);
+    CHECK(!std::isfinite(g.at(0.5f, -0.5f, 5)));                 // (the bush: walked through)
+    CHECK(std::fabs(g.at(5.5f, -0.5f, 5) - 1) < 1e-4f);          // (the other: its top)
+    CHECK(m.spawns.size() == 1 && m.lights.size() == 1);          // (a spawn point is no light)
+    CHECK(std::fabs(m.spawns[0].pos.x - 5.5f) < 1e-5f && std::fabs(m.spawns[0].pos.y - 1) < 1e-5f && std::fabs(m.spawns[0].pos.z + 0.5f) < 1e-5f);
+    CHECK(std::fabs(m.spawns[0].yaw) < 1e-5f);                    // (Forma's +Y, north: Spatia's -Z, yaw 0)
+    std::printf("[ ok ] collision and spawn points from Forma\n");
+    // poses: the built-in ones; one of an avatar's own, through its JSON; a posture carried in a pose on the wire
+    CHECK(builtinPoses().size() == 6 && builtinPoses()[0].name == "Crouch" && builtinPoses()[0].feet && builtinPoses()[3].pitch == -90);
+    AvatarPose mine;
+    mine.name = "Wave", mine.hips = 0.9f, mine.eye = 0.95f, mine.aims = {{"RightUpperArm", {1, 1, 0}}};
+    AvatarPose back;
+    CHECK(poseFromJson(poseToJson(mine), back) && back.name == "Wave" && back.aims.size() == 1 && back.aims[0].first == "RightUpperArm" &&
+          std::fabs(back.hips - 0.9f) < 1e-6f && !back.feet);
+    CHECK(!poseFromJson(R"({"hips": 2})", back));   // (no name)
+    CHECK(poseFromJson(R"({"name": "x", "hips": "tall", "aims": {"Hips": [0, 0, 0], "LeftFoot": ["a", 1, 2], "RightFoot": [0, 1, 0]}})", back) &&
+          back.hips == 1 && back.aims.size() == 1);   // (wrong kinds: defaults; a zero or broken aim left out)
+    Pose ps;
+    ps.posture = 66;
+    Writer pw;
+    writePose(pw, ps);
+    Reader pr(pw.buf);
+    CHECK(readPose(pr).posture == 66 && pr.ok);
 }
 
 static void testFreshClientGetsAssets() {
@@ -1065,6 +1158,7 @@ static void testFreshClientGetsAssets() {
 
 int main() {
     testRayPick();
+    testCollisionAndSpawns();
     testFreshClientGetsAssets();
     testSigning();
     testHostileJson();

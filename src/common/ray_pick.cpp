@@ -49,6 +49,54 @@ float rayPart(const std::vector<Tri>& tris, vec3 lo, vec3 hi, const mat4& inv, v
     return best < reach ? best : -1;
 }
 
+vec3 closestOnTri(vec3 p, const Tri& t) {   // (Ericson, Real-Time Collision Detection 5.1.5)
+    const vec3 a{t.a[0], t.a[1], t.a[2]}, b{t.b[0], t.b[1], t.b[2]}, c{t.c[0], t.c[1], t.c[2]};
+    const vec3 ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    const vec3 bp = p - b;
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + ab * (d1 / (d1 - d3));
+    const vec3 cp = p - c;
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + ac * (d2 / (d2 - d6));
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    const float den = 1 / (va + vb + vc);
+    return a + ab * (vb * den) + ac * (vc * den);
+}
+
+vec3 wallPush(vec3 feet, float radius, float height, const std::vector<const Tri*>& near) {
+    constexpr float STEP = 0.4f;   // (below it: a step, climbed, never a wall)
+    vec3 total;
+    for (int iter = 0; iter < 4; ++iter) {
+        vec3 push;
+        float most = 0;
+        const int n = std::max(2, int(std::ceil((height - STEP - radius) / radius)) + 1);
+        for (int k = 0; k < n; ++k) {
+            const float h = std::min(height - radius * 0.5f, STEP + radius + (height - STEP - radius * 1.5f) * float(k) / float(n - 1));
+            const vec3 c = feet + total + vec3(0, h, 0);
+            for (const Tri* t : near) {
+                const vec3 q = closestOnTri(c, *t);
+                vec3 d = c - q;
+                d.y = 0;   // (sideways only)
+                const float len = length(d);
+                if (len >= radius || len < 1e-6f) continue;
+                if (std::fabs((c - q).y) > radius * 0.9f) continue;   // (above or below: a floor's edge, a ceiling)
+                const float depth = radius - len;
+                if (depth > most) most = depth, push = d * (depth / len);
+            }
+        }
+        if (most < 1e-5f) break;
+        total += push;
+    }
+    return total;
+}
+
 int pressed(const std::vector<Met>& parts, float wall, float reach, float* at) {
     float solid = wall >= 0 ? std::min(wall, reach) : reach;
     for (const Met& m : parts)

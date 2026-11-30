@@ -414,8 +414,16 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         auto it = screens_.find(id);
         if (!readScreen(r, sc) || it == screens_.end()) break;
         const bool mine = it->second.owner == p.id || p.uuid == adminUuid_;
-        // anyone may take a browser to another page (its address bar is everyone's); only its owner moves or sizes it
-        if (!mine && (it->second.kind != ScreenKind::Browser || sc.url == it->second.url)) break;
+        // anyone may take a browser to another page (its address bar is everyone's) unless it is locked; only its owner
+        // moves or sizes it, pins or locks it
+        if (!mine && (it->second.kind != ScreenKind::Browser || sc.url == it->second.url || it->second.locked)) {
+            if (it->second.locked && log && sc.url != it->second.url) log(p.name + " tried a locked screen's address");
+            Writer w;   // (back to its sender as it is: its own copy put back)
+            w.u32(id);
+            writeScreen(w, it->second);
+            p.conn->send(Msg::ScreenMoved, w);
+            break;
+        }
         if (mine) sc.id = id, sc.owner = it->second.owner, sc.shared = true, it->second = sc;
         else {
             it->second.url = sc.url;

@@ -24,6 +24,7 @@ struct GpuModel {
         GLuint vao = 0, vbo = 0, ebo = 0;
         GLsizei count = 0;
         int material = -1, part = -1;
+        bool layer = false;           // a painted layer: drawn over the surface under it (ModelBatch::layer)
         GLuint morphTex = 0;          // its morphs' offsets: a row block each, `morphWidth` vertices a row
         int morphWidth = 1, morphRows = 0;
         std::map<int, int> morphRow;  // morph -> its first row
@@ -31,6 +32,7 @@ struct GpuModel {
     std::vector<Batch> batches;
     std::vector<GLuint> textures;      // by material (0: none)
     std::vector<GLuint> emissionMaps;
+    std::vector<std::array<GLuint, 4>> pbrMaps;   // by material: normal, roughness, metallic, occlusion (0: none)
     mutable std::vector<GLuint> extraTextures; // what an avatar's choices swap in (Model::extraTextures: made when first shown)
     Model model;                       // (its materials, bones, parts, morphs and box: the geometry itself is on the GPU)
     bool ownsTextures = true;          // (false: another model's, shared)
@@ -57,6 +59,13 @@ struct View {
     bool flipped = false;   // its triangles' winding turned round (a mirror's view, a view drawn upside down): faces' sides swap
 };
 
+// rounded corners for a quad: its size (w x h, as drawn), the radius (the same units), which corners (1 bottom-left,
+// 2 bottom-right, 4 top-left, 8 top-right); r 0: square
+struct RoundedQuad {
+    float w = 1, h = 1, r = 0;
+    int corners = 15;
+};
+
 class Renderer {
 public:
     bool init();
@@ -75,9 +84,14 @@ public:
     }
     void setClip(const float* plane);   // every draw after it clipped by the plane (null: none), until changed
     void box(const mat4& xf, const float color[4], float emission = 0);   // a unit box (-0.5 .. 0.5), for rays and handles
-    void panel(GLuint tex, const mat4& xf, float alpha = 1);              // a window's picture on a unit quad (-0.5 .. 0.5, facing +z)
+    using Round = RoundedQuad;
+    void panel(GLuint tex, const mat4& xf, float alpha = 1, Round rd = {}, const float* tint = nullptr);   // a window's picture on a unit quad (-0.5 .. 0.5, facing +z)
+    void board(const mat4& xf, const float color[4], Round rd = {});
+    // triangles (three points each, in the world) in one flat colour, see-through, over everything drawn (no depth
+    // test): a poser's bones and its handles
+    void overlay(const std::vector<vec3>& tris, const float color[4]);        // a flat colour on that quad, seen from both sides
     // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
-    void mirror(GLuint tex, const mat4& xf);
+    void mirror(GLuint tex, const mat4& xf, Round rd = {});
     const View& view() const { return v_; }
     void setLights(const std::vector<ModelLight>& lights);
     void addLights(const std::vector<ModelLight>& lights);   // (after the level's: avatars' own, this frame)
@@ -102,6 +116,7 @@ private:
     int boneTexRows_ = 0;
     float clip_[4] = {0, 0, 0, 0};
     bool clipOn_ = false;
+    GLuint overlayProg_ = 0, overlayVao_ = 0, overlayVbo_ = 0;
     GLuint mirrorProg_ = 0, skyProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
     std::shared_ptr<GpuModel> cube_;
     View v_;

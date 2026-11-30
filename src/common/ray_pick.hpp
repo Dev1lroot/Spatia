@@ -29,4 +29,11 @@ constexpr float PRESS_SLACK = 0.03f;   // (a button flush on its panel, or on a 
 // `wall`, -1 none; a part that can't be pressed) by more than PRESS_SLACK; -1 none. at: how far
 int pressed(const std::vector<Met>& parts, float wall, float reach, float* at = nullptr);
 
+// the point of a triangle nearest to p
+vec3 closestOnTri(vec3 p, const Tri& t);
+// a body walking (a stack of spheres up it, from a step's height to its head) kept out of the triangles near it: how
+// far its feet must go, sideways only (floors and ceilings are the ground's business), to leave every wall it is in.
+// Run it again after a move; walls met at an angle slide it along them
+vec3 wallPush(vec3 feet, float radius, float height, const std::vector<const Tri*>& near);
+
 } // namespace spatia::pick

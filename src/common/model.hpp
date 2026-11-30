@@ -22,6 +22,7 @@ struct ModelVertex {
     float pos[3];
     float normal[3];
     float uv[2];
+    float paint = 1;                   // a painted layer's cover here (0 .. 1: ModelBatch::layer), else 1
     uint16_t bone[4] = {0, 0, 0, 0};   // into Model::bones (weight 0: none)
     float weight[4] = {0, 0, 0, 0};    // summing to 1, or all 0: follows no bone (stays as the model is placed)
 };
@@ -34,11 +35,21 @@ struct ModelMaterial {
     bool blend = false, cutout = false;   // see-through (blended), or holes by its texture's alpha
     std::vector<uint8_t> texture;      // the image file's bytes (PNG/JPEG), empty: none
     std::vector<uint8_t> emissionMap;
+    // PBR (Forma's): without its map, metallic and roughness are the plain values; with it, they scale it. The normal
+    // map's strength bends its normals; the occlusion map darkens cavities by its strength
+    float metallic = 0, roughness = 0.7f, normalStrength = 1, occlusionStrength = 1;
+    std::vector<uint8_t> normalMap, metallicMap, roughnessMap, occlusionMap;
     float texWorld[2] = {1, 1};        // (Forma: one tile's size, metres, for its default projection)
     bool shaderOn = false;
     std::string shader;                // Forma's custom GLSL (run only where host and player allow)
     std::map<std::string, std::array<float, 4>> shaderProps;
 };
+
+// a material's pictures dropped (once they are on the GPU, or for a copy that shares another's)
+inline void dropPictures(ModelMaterial& mt) {
+    for (std::vector<uint8_t>* v : {&mt.texture, &mt.emissionMap, &mt.normalMap, &mt.metallicMap, &mt.roughnessMap, &mt.occlusionMap})
+        std::vector<uint8_t>().swap(*v);
+}
 
 // one morph target's offsets for one batch's vertices (x y z each)
 struct ModelMorphDelta {
@@ -50,6 +61,8 @@ struct ModelMorphDelta {
 struct ModelBatch {
     int material = -1;                 // -1: the default (white)
     int part = -1;                     // into Model::parts (-1: the model itself)
+    bool solid = true;                 // walked on and into (a Forma component's "collision" off: only seen)
+    bool layer = false;                // a painted layer (Forma's Texture Brush): drawn over what is under it, by each vertex's paint
     std::vector<ModelVertex> verts;
     std::vector<uint32_t> indices;     // three a triangle
     std::vector<ModelMorphDelta> morphs;
@@ -69,6 +82,12 @@ struct ModelBone {
     float roll = 0;
     float rest[16];                    // its frame at rest in the model (column-major): skinning is posed * rest^-1
     BonePhysics physics;
+};
+
+// where players come into a level (Forma's spawn points): on the ground, facing yaw (Spatia's: 0 faces -Z)
+struct ModelSpawn {
+    V3 pos;
+    float yaw = 0;
 };
 
 struct ModelLight {
@@ -163,6 +182,21 @@ struct AvatarAttachment {
     bool center = false;               // its box's middle at the bone (else its own origin)
     std::string json;                  // (its "materials", applied to what it brings)
 };
+// a pose (a posture): how the body is held, whatever its rig. Its hips this high (of their height standing: 0 on
+// the ground), its eyes this high (the view's height), tipped forward by pitch (degrees: 90 lying face down, -90 face
+// up, about the hips), and limbs aimed: each humanoid bone (avatar.hpp's names: "LeftUpperLeg" ...) pointing this way
+// in the body's frame (x right, y up, z ahead, the body not tipped), bones not named as the rest of the pose takes
+// them. feet: the legs reach the ground under it (crouching) instead of being aimed
+struct AvatarPose {
+    std::string name;
+    float hips = 1, eye = 1, pitch = 0;
+    bool feet = false;
+    std::vector<std::pair<std::string, V3>> aims;
+};
+const std::vector<AvatarPose>& builtinPoses();   // crouch, sit in the air, sit on the floor, lie face up, lie face down, crawl
+std::string poseToJson(const AvatarPose& p);     // (one pose's JSON object, as avatar.json "poses" holds them)
+bool poseFromJson(const std::string& json, AvatarPose& out);
+
 struct AvatarConfig {
     int visemes[VISEME_COUNT];
     int blink = -1;
@@ -180,6 +214,7 @@ struct AvatarConfig {
     float scale = 1;                   // "scale": as Unity's import scale (0.19: a model made 5 units tall, shown 1 m)
     V3 rotate;                         // "rotate": [x, y, z] degrees, after it is stood up
     AvatarConfig() { std::fill(visemes, visemes + VISEME_COUNT, -1); }
+    std::vector<AvatarPose> poses;                   // "poses": its own, in the pose menu after the built-in ones
 };
 
 struct Model {
@@ -190,6 +225,7 @@ struct Model {
     std::vector<std::string> morphs;   // its morph targets' names
     std::vector<std::vector<uint8_t>> extraTextures;   // pictures its avatar's choices swap in (image files' bytes)
     std::vector<ModelLight> lights;
+    std::vector<ModelSpawn> spawns;                  // (a level's: Forma's spawn points)
     AvatarConfig avatar;
     V3 min, max;                       // its box
     ModelStats stats;                  // (bytes: of what it was read from)

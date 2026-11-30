@@ -43,6 +43,7 @@ void writePose(Writer& w, const Pose& p) {
     w.fixed(&p.fingers[0][0], 4);
     for (int h = 0; h < 2; ++h)   // (each tracked hand's fingers: only those)
         if (p.flags & (h ? POSE_FINGERS_R : POSE_FINGERS_L)) w.fixed(&p.digits[h][0][0], 20);
+    w.u8(p.posture);
 }
 Pose readPose(Reader& r) {
     Pose p;
@@ -56,6 +57,7 @@ Pose readPose(Reader& r) {
     r.fixed(&p.fingers[0][0], 4);
     for (int h = 0; h < 2; ++h)
         if (p.flags & (h ? POSE_FINGERS_R : POSE_FINGERS_L)) r.fixed(&p.digits[h][0][0], 20);
+    p.posture = r.u8();
     return p;
 }
 void writeStats(Writer& w, const ModelStats& s) {
@@ -161,6 +163,7 @@ void writeScreen(Writer& w, const Screen& s) {
     writeTransform(w, s.xf);
     w.f32(s.w), w.f32(s.h);
     w.str(s.url);
+    w.u8(uint8_t((s.pinned ? 1 : 0) | (s.locked ? 2 : 0)));
 }
 
 bool readScreen(Reader& r, Screen& s) {
@@ -170,6 +173,8 @@ bool readScreen(Reader& r, Screen& s) {
     s.xf.scale = 1;
     s.w = std::clamp(r.f32(), 0.1f, 8.0f), s.h = std::clamp(r.f32(), 0.1f, 8.0f);
     s.url = r.str(2048);
+    const uint8_t flags = r.u8();
+    s.pinned = flags & 1, s.locked = flags & 2;
     if (s.kind == ScreenKind::Browser && !s.url.empty() && s.url.rfind("https://", 0) != 0 && s.url.rfind("http://", 0) != 0) s.url.clear();
     return r.ok && (k == 1 || k == 2);
 }

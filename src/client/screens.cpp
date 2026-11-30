@@ -360,6 +360,7 @@ void App::buildWindows() {
         if (g.button("Back")) closeWindow("create"), openWindow("play");
         if (g.button("Next", !instName.empty(), theme::accent)) {
             worldFor = WorldFor::Create, worldSel.clear(), worldSearch.clear(), worldConfirm = false;
+            if (const std::string lobby = cfg.assetsDir + "/worlds/lobby.world"; std::filesystem::exists(lobby)) worldSel = lobby;   // (the default world)
             relist();
             closeWindow("create"), openWindow("worlds");
         }
@@ -639,14 +640,26 @@ void App::buildWindows() {
     // ---- settings: one page for each, opened from here ----
     draw("settings", "Settings", 520, 420, [&](Gui& g) {
         const int k = g.tiles({{Icon::Screen, "Video"}, {Icon::Link, "Controls"}, {Icon::Speaker, "Sound"}, {Icon::Shapes, "Models"},
-                               {Icon::Browser, "Browser"}, {Icon::Sparkle, "API"}, {Icon::Back, "Done"}});
+                               {Icon::Browser, "Browser"}, {Icon::Sparkle, "API"}, {Icon::Mirror, "UI"}, {Icon::Back, "Done"}});
         if (k == 0) openWindow("video");
         if (k == 1) openWindow("controls");
         if (k == 2) openWindow("sound");
         if (k == 3) openWindow("models");
         if (k == 4) openWindow("browsing");
         if (k == 5) openWindow("api");
-        if (k == 6) settings.save(), closeWindow("settings");
+        if (k == 6) openWindow("uiset");
+        if (k == 7) settings.save(), closeWindow("settings");
+    });
+    // how windows and screens look: the screens' title bars above or below them, everyone's corners
+    draw("uiset", "UI", 560, 420, [&](Gui& g) {
+        g.heading("Screens' title bars");
+        int below = settings.titleBarBelow ? 1 : 0;
+        if (g.stepper("Title bar", {"Above the screen", "Below the screen"}, below)) settings.titleBarBelow = below == 1, settings.save();
+        g.note("Where a mirror's or a browser's title bar (its address, X, eye, lock and pin) is, as you see them.", theme::dim);
+        g.heading("Corners");
+        if (g.slider("Corner radius", settings.cornerRadius, 0, 40, "%.0f px")) settings.save();
+        g.note("How round the corners of windows and screens are (0: square).", theme::dim);
+        if (g.button("Back to the defaults")) settings.titleBarBelow = false, settings.cornerRadius = 10, settings.save();
     });
     // the local API (docs/api.md): the player's own programs and devices switching their avatar
     draw("api", "API", 640, 640, [&](Gui& g) {
@@ -748,6 +761,26 @@ void App::buildWindows() {
             pick("Lighting", {"Simple", "Full"}, settings.lighting,
                  settings.lighting ? "The sun, the sky, a fill from the other side, a rim round the edges, highlights" : "The sun and the sky only: cheaper");
             if (g.check("Avatars' own lights (a cat's night vision)", settings.avatarLights)) settings.save();
+        } else if (videoPage == 3) {   // (client/postfx: Strata's, for strong graphics cards)
+            pick("Anti-aliasing", {"Off", "FXAA", "Supersampling 1.5x", "Supersampling 2x", "Supersampling 2x + FXAA", "TAA", "DLAA",
+                                   "DLSS Quality", "DLSS Balanced", "DLSS Performance"},
+                 settings.antialias,
+                 settings.antialias >= 6   ? "NVIDIA's (an RTX card): DLAA smooths at full size; DLSS draws smaller and upscales, for more frames"
+                 : settings.antialias == 5 ? "Temporal: the frames gathered, nudged a little each time: smooth and cheap, a little soft (sharpen it)"
+                 : settings.antialias >= 2 ? "The world drawn bigger, then filtered down: the smoothest edges, the dearest (2x: four times the pixels)"
+                                           : "Smooth edges instead of steps. FXAA costs little; supersampling costs a lot more");
+            if (settings.antialias >= 6) {
+                const std::string why = PostFx::dlssWhy();
+                if (!why.empty()) g.note("DLSS can't run here (" + why + "): TAA takes its place.", theme::bad);
+                else if (inVr()) g.note("In VR, TAA takes DLSS's place (it keeps one view's history, and there are two eyes).", theme::dim);
+            }
+            if (settings.antialias >= 5) g.slider("Sharpen", settings.sharpen, 0, 1, "%.2f");
+            if (g.check("Ambient occlusion (corners and creases darker)", settings.ambientOcclusion)) settings.save();
+            if (settings.ambientOcclusion) g.slider("Its strength", settings.aoStrength, 0, 1.5f, "%.2f");
+            if (g.check("Bloom (the brightest things glow)", settings.bloom)) settings.save();
+            if (settings.bloom) g.slider("Glow", settings.bloomStrength, 0, 2, "%.2f");
+            g.note("Each of these redraws the picture once more every frame: for strong graphics cards (Ultra turns them on). In VR "
+                   "they work on each eye.", theme::dim);
         } else {
             pick("Texture quality", {"Low (512 px)", "Medium (1024 px)", "Full"}, settings.textureQuality,
                  "The largest a model's picture is kept on the graphics card: lower saves its memory (models loaded after the change)");
@@ -931,7 +964,7 @@ void App::buildWindows() {
     draw("menu", "Menu", 520, 520, [&](Gui& g) {
         g.heading(session.serverName.empty() ? "Spatia" : session.serverName);
         const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::Box, "Place"}, {Icon::Globe, "World"}, {Icon::Gear, "Settings"},
-                               {Icon::Face, "Emotions"}, {Icon::Chat, "Chat"}, {Icon::Power, "Quit", false, true, DANGER}});
+                               {Icon::Face, "Emotions"}, {Icon::Chat, "Chat"}, {Icon::People, "Pose"}, {Icon::Power, "Quit", false, true, DANGER}});
         g.note(inVr() ? "Emotions: the right controller's lower button." : "Emotions: Q (or 1 .. 9 for the first ones). Chat: T.", theme::dim);
         if (k == 0) openWindow("avatarmenu");
         if (k == 1) openWindow("place");
@@ -939,7 +972,22 @@ void App::buildWindows() {
         if (k == 3) openWindow("settings");
         if (k == 4) closeAll(), openWindow("emotions");
         if (k == 5) openWindow("chat");
-        if (k == 6) leave("");
+        if (k == 6) openWindow("poses");
+        if (k == 7) leave("");
+    });
+    // ---- the poses: stand, the built-in ones, the avatar's own (avatar.json "poses", made in the Creator Companion) ----
+    draw("poses", "Pose", 560, 460, [&](Gui& g) {
+        std::vector<Gui::Tile> t;
+        std::vector<uint8_t> ids;
+        t.push_back({Icon::Person, "Stand up", posture == 0}), ids.push_back(0);
+        for (size_t i = 0; i < builtinPoses().size(); ++i) t.push_back({Icon::People, builtinPoses()[i].name, posture == i + 1}), ids.push_back(uint8_t(i + 1));
+        if (myAvatar_.gpu)
+            for (size_t i = 0; i < myAvatar_.gpu->model.avatar.poses.size() && i < 64; ++i)
+                t.push_back({Icon::Sparkle, myAvatar_.gpu->model.avatar.poses[i].name, posture == 64 + i}), ids.push_back(uint8_t(64 + i));
+        const int k = g.tiles(t, 120, 110);
+        if (k >= 0) setPosture(ids[size_t(k)]), closeWindow("poses");
+        g.note(inVr() ? "Crouch: click a thumbstick (again: up). Walking gets you up from sitting and lying."
+                      : "Crouch: C (again: up). P opens this. Walking gets you up from sitting and lying.", theme::dim);
     });
     draw("avatarmenu", "Avatar", 520, 300, [&](Gui& g) {
         const int k = g.tiles({{Icon::Person, "Change"}, {Icon::Shapes, "Its menu"}, {Icon::Face, "Emotions"}, {Icon::Back, "Back"}}, 115, 120);
@@ -954,7 +1002,6 @@ void App::buildWindows() {
     // ---- Place: mirrors, browsers, props and models, as a grid ----
     static std::string placeSel = "@mirror", placeSearch;
     static float propScale = 1;
-    static bool placeForAll = false;
     draw("place", "Place", 860, 760, [&](Gui& g) {
         const Policy& pol = session.policy;
         g.row(3);
@@ -989,8 +1036,9 @@ void App::buildWindows() {
         g.separator();
         const bool screenKind = placeSel == "@mirror" || placeSel == "@browser";
         if (screenKind) {
-            g.check("For everyone (else only you see it)", placeForAll);
-            if (placeForAll && !pol.screens) g.note("This instance doesn't allow screens for everyone.", theme::bad);
+            g.note("It goes up just for you. On its title bar: the eye shows it to everyone (or hides it again), the lock "
+                   "keeps its use to you, the pin keeps it from moving.", theme::dim);
+            if (!pol.screens) g.note("This instance doesn't allow screens for everyone.", theme::dim);
         } else {
             if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
             char lim[200];
@@ -1002,8 +1050,8 @@ void App::buildWindows() {
         g.row(2);
         if (g.button("Back")) closeWindow("place");
         if (g.button("Place it before me", sel >= 0 && (screenKind || pol.props), theme::accent)) {
-            if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, placeForAll);
-            else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, placeForAll);
+            if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, false);
+            else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, false);
             else placeProp(placeSel, propScale);
             closeAll();
         }
@@ -1262,15 +1310,13 @@ void App::buildWindows() {
         g.endRow();
     });
 
-    static bool screenForAll = false;
     static uint32_t pickedScreen = 0;
     static std::string urlEdit;
     draw("screens", "Mirrors and screens", 480, 560, [&](Gui& g) {
-        g.check("For everyone (else only you see it)", screenForAll);
-        if (screenForAll && !session.policy.screens) g.note("This host doesn't allow screens for everyone.", theme::bad);
+        g.note("Each goes up just for you; its title bar's eye shows it to everyone.", theme::dim);
         g.row(2);
-        if (g.button("Mirror")) placeScreen(ScreenKind::Mirror, screenForAll);
-        if (g.button("Browser")) placeScreen(ScreenKind::Browser, screenForAll);
+        if (g.button("Mirror")) placeScreen(ScreenKind::Mirror, false);
+        if (g.button("Browser")) placeScreen(ScreenKind::Browser, false);
         g.endRow();
         const std::vector<Screen> all = allScreens();
         std::vector<std::string> rows;
@@ -1278,7 +1324,8 @@ void App::buildWindows() {
         for (size_t i = 0; i < all.size(); ++i) {
             const Screen& sc = all[i];
             const std::string who = !sc.shared || sc.owner == session.myId ? "yours" : session.peers.count(sc.owner) ? session.peers[sc.owner].name + "'s" : "someone's";
-            rows.push_back(std::string(sc.kind == ScreenKind::Mirror ? "Mirror" : "Browser") + "  (" + who + (sc.shared ? ", everyone sees it)" : ", only you see it)"));
+            rows.push_back(std::string(sc.kind == ScreenKind::Mirror ? "Mirror" : "Browser") + "  (" + who + (sc.shared ? ", everyone sees it" : ", only you see it") +
+                           (sc.locked ? ", locked" : "") + (sc.pinned ? ", pinned" : "") + ")");
             if (sc.id == pickedScreen) sel = int(i);
         }
         const int k = g.list("list", rows, sel, 5);
@@ -1287,8 +1334,12 @@ void App::buildWindows() {
         Screen sc = all[size_t(k >= 0 ? k : sel)];
         const bool mine = !sc.shared || sc.owner == session.myId || host;
         if (!mine) return g.note("Someone else's: only they (or the host) can change it.", theme::dim);
-        bool changed = g.slider("Width", sc.w, 0.3f, 4, "%.2f m");
-        changed = g.slider("Height", sc.h, 0.3f, 4, "%.2f m") || changed;
+        bool changed = false;
+        if (sc.pinned) g.note("Pinned: unpin it (its title bar, or below) to size it.", theme::dim);
+        else {
+            changed = g.slider("Width", sc.w, 0.3f, 4, "%.2f m");
+            changed = g.slider("Height", sc.h, 0.3f, 4, "%.2f m") || changed;
+        }
         if (sc.kind == ScreenKind::Browser) {
             if (const std::string st = browserStatus(sc.id); !st.empty()) g.note("Firefox: " + st, theme::dim);
             g.row(2);
@@ -1298,11 +1349,11 @@ void App::buildWindows() {
         }
         if (changed) updateScreen(sc);
         g.row(2);
-        if (!sc.shared && g.button("Show it to everyone")) {
-            Screen copy = sc;
-            removeScreen(sc);
-            session.placeScreen(copy);
-        }
+        if (g.button(sc.pinned ? "Unpin" : "Pin")) sc.pinned = !sc.pinned, updateScreen(sc);
+        if (g.button(sc.locked ? "Unlock" : "Lock")) sc.locked = !sc.locked, updateScreen(sc);
+        g.endRow();
+        g.row(2);
+        if (isOwner(sc) && g.button(sc.shared ? "Hide it from everyone" : "Show it to everyone")) setScreenPublic(sc, !sc.shared);
         if (g.button("Take it down", true, {0.35f, 0.14f, 0.14f, 1})) removeScreen(sc), pickedScreen = 0;
         g.endRow();
     });

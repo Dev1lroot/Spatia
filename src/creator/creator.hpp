@@ -19,6 +19,7 @@
 #include "common/world_scripts.hpp"
 #include "engine/voice.hpp"
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -54,6 +55,13 @@ private:
     void save(bool as);
     void watchModel();                      // Forma saved the model again: read again
     void editManifest();                    // the manifest in the system's text editor, read back when saved
+    // a .forma in the package opened in Forma (where it is installed); each time Forma saves it, put back in
+    void editInForma(const std::string& nameInPackage);
+    void watchFormaEdits();
+    struct FormaEdit { std::string temp; long long stamp = 0; };
+    std::map<std::string, FormaEdit> formaEdits_;   // (by its name in the package)
+    double lastListClick_ = -1;
+    int lastListRow_ = -1;
     void playInSpatia();
     void ask(bool save, const std::string& title, const std::string& name, const std::vector<std::string>& kinds,
              std::function<void(const std::string&)> done);
@@ -109,6 +117,30 @@ private:
     float walkAngle_ = 0;
     int mouth_ = 0;                         // shut, the microphone, a demo, one viseme
     int viseme_ = 10;                       // (aa)
+    // poses: the one shown (Pose::posture), and the one being made (shown as Avatar::PREVIEW_POSE while it is)
+    int poseShown_ = 0;
+    bool posing_ = false;
+    AvatarPose editPose_;
+    int poseBone_ = 0;
+    // the poser: the bones over the model (each a see-through tetrahedron, root to end), clicked to choose one; the
+    // chosen one's gizmo dragged: three rings (turned about the body's x, y, z), a handle at its end (pointed where it
+    // is dragged); the hips' arrow (their height) and ring (the body tipped)
+    struct PoseBone { int h; vec3 head, tail; float len; };
+    std::vector<PoseBone> poseBones_;
+    int poseSel_ = -1;                      // (the humanoid chosen, -1 none)
+    int poseDrag_ = 0, poseHover_ = 0;      // (0 none; 1 .. 3 a ring about x, y, z; 4 the end's handle; 5 the hips' arrow)
+    View poseView_;
+    int vpX_ = 0, vpW_ = 1, vpH_ = 1;
+    float poseYaw_ = 0;
+    vec3 dragCenter_, dragFrom_, dragAim0_;
+    float dragHips0_ = 1, dragPitch0_ = 0, dragY0_ = 0;
+    void drawPoser(const std::vector<mat4>& bones);
+    bool poserMouse(double mx, double my, bool down, bool pressed);   // (true: it took the mouse, no orbiting)
+    int poserHit(vec3 o, vec3 d, vec3* at = nullptr);                 // (which gizmo part a ray meets)
+    vec3 bodyAxis(int k) const;                                       // (the body's x, y, z in the world)
+    void setAim(int h, vec3 worldDir);
+    void posesPanel(Gui& g);
+    void savePose(bool remove);
     std::unique_ptr<Voice> voice_;
     std::string voiceError_;
     Lipsync lipsync_;

@@ -41,7 +41,10 @@ already made (`.avatar`, `.prop`, `.world`) to change it, sign it or try it out.
   manifest kept. The usual manifest fields are there: an avatar's scale; a prop's scale, mass, friction, bounce,
   gravity and who may pick it up; a world's spawn. **Edit … .json** opens the whole manifest (toggles, visemes,
   objects, scripts …) in your text editor, and it is read back when you save it there. Files can be added (a `.js`
-  goes into `scripts/` and into the manifest's `"scripts"`) and taken out. The check is the game's own, and you see
+  goes into `scripts/` and into the manifest's `"scripts"`) and taken out. **Double-click a `.forma`** in it (or
+  select it and press **Open in Forma**) and, where Forma is installed, that very file opens in Forma; each time you
+  save it there it is put back in the package (save the package to keep it). Forma is looked for beside the companion,
+  on the PATH, in `~/.local/bin` (where Forma installs itself), or where `FORMA_PROGRAM` says. The check is the game's own, and you see
   what the game would say. Then **Save** (signed or not), **Into My Library**, or **Play in Spatia**.
 - **Try it out (right, and the view).** An avatar stands, walks round or turns. Its mouth follows the microphone
   (its lipsync, sent nowhere), a demo of every viseme, or one viseme held. Every toggle, choice, slider, puppet,
@@ -194,9 +197,16 @@ test/
 |---|---|
 | `level` | **required**: the `.forma` the world is |
 | `name`, `author`, `description` | shown in the game |
-| `spawn` | where players start: `[x, y, z]` in Forma's coordinates (metres, Z up) |
+| `spawn` | where players start: `[x, y, z]` in Forma's coordinates (metres, Z up). Without it, the level's **spawn points** (placed in Forma: Draw → Spawn Point) are used, one at random for each player, facing the way each points; without those, the middle |
 | `objects` | more models (any format) placed in it: `model`, `position` `[x, y, z]` (Forma's), `turn` (degrees about up), `scale` |
 | `scripts` | world scripts (below) |
+
+What a world's level is made of comes as Forma shows it: its PBR materials (normal, roughness, metallic and occlusion
+maps), smooth shading across soft and smooth edges, and textures painted with the Texture Brush (each a layer over the
+surface). Players walk on floors and are stopped by walls (sliding along them); a component whose **Collides** is off
+in Forma is only seen, walked through.
+
+The game comes with `assets/worlds/lobby` (the Lobby: the default world for a new instance) and `assets/worlds/test`.
 
 In a world, paths are kept as they are in the folder (`meshes/pillar.forma`). A model's textures go under `textures/`.
 

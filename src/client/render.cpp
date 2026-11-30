@@ -14,6 +14,7 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
 layout(location = 3) in uvec4 aBones;
 layout(location = 4) in vec4 aWeights;
+layout(location = 5) in float aPaint;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform sampler2D uBoneTex;     // a bone a row: its matrix's four columns
@@ -27,6 +28,7 @@ uniform vec4 uClip;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUv;
+out float vPaint;
 mat4 bone(uint b) {
     int r = int(b);
     return mat4(texelFetch(uBoneTex, ivec2(0, r), 0), texelFetch(uBoneTex, ivec2(1, r), 0),
@@ -48,6 +50,7 @@ void main() {
     vWorld = wp.xyz;
     vNormal = mat3(m) * aNormal;
     vUv = aUv;
+    vPaint = aPaint;
     gl_ClipDistance[0] = dot(vec4(wp.xyz, 1.0), uClip);
     gl_Position = uViewProj * wp;
 }
@@ -58,8 +61,11 @@ const char* MESH_FS_HEAD = R"(#version 330 core
 in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
+in float vPaint;
 uniform vec4 uColor;
 uniform vec4 uEmission;
+uniform vec4 uHasMaps;         // normal, roughness, metallic, occlusion maps: there (1) or not
+uniform vec4 uPbr;             // metallic, roughness, the normal map's strength, the occlusion's
 uniform float uHasTex;
 uniform float uHasEmission;
 uniform float uCutout;
@@ -124,13 +130,26 @@ void main() {
     if (uHasTex > 0.5) base *= texture(_BaseMap, vUv);
     base.rgb = hueTurn(base.rgb, uHue);
     s.albedo = base.rgb;
-    s.alpha = base.a * uAlpha;
-    s.metallic = 0.0;
-    s.roughness = 0.7;
+    s.alpha = base.a * uAlpha * vPaint;
+    s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? texture(_MetallicMap, vUv).r : 1.0);
+    s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? texture(_RoughnessMap, vUv).r : 1.0);
     s.normal = normalize(gl_FrontFacing != (uFlipFacing > 0.5) ? vNormal : -vNormal);
+    if (uHasMaps.x > 0.5) {   // the normal map, in a frame made from how the texture runs across the screen
+        vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
+        vec2 du1 = dFdx(vUv), du2 = dFdy(vUv);
+        vec3 p2 = cross(dp2, s.normal), p1 = cross(s.normal, dp1);
+        vec3 T = p2 * du1.x + p1 * du2.x, B = p2 * du1.y + p1 * du2.y;
+        float k = max(dot(T, T), dot(B, B));
+        if (k > 1e-20) {
+            k = inversesqrt(k);
+            vec3 t = texture(_NormalMap, vUv).xyz * 2.0 - 1.0;
+            t.xy *= uPbr.z;
+            s.normal = normalize(T * k * t.x + B * k * t.y + s.normal * max(t.z, 1e-3));
+        }
+    }
     s.emission = uEmission.rgb;
     if (uHasEmission > 0.5) s.emission += hueTurn(texture(uEmissionTex, vUv).rgb, uHue);
-    s.ao = 1.0;
+    s.ao = uHasMaps.w > 0.5 ? mix(1.0, texture(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
     s.uv = vUv;
     s.worldPos = vWorld;
     s.viewDir = normalize(uEye - vWorld);
@@ -162,10 +181,14 @@ void main() {
         diffuse += lc.rgb * lc.a * max(dot(n, to / max(dist, 1e-4)), 0.0) * fall * cone * 1.6;
     }
     vec3 h = normalize(uSun + v);
-    float gloss = mix(96.0, 6.0, s.roughness);
-    float spec = pow(max(dot(n, h), 0.0), gloss) * (gloss + 8.0) / 25.0 * (1.0 - s.roughness * 0.85) * 0.12 * uFull;
+    float rough = clamp(s.roughness, 0.04, 1.0), metal = clamp(s.metallic, 0.0, 1.0);
+    float gloss = mix(160.0, 4.0, sqrt(rough));
+    float spec = pow(max(dot(n, h), 0.0), gloss) * (gloss + 8.0) / 25.0 * (1.0 - rough * 0.85) * mix(0.12, 0.6, metal) * mix(0.35, 1.0, uFull);
+    vec3 specC = mix(vec3(1.0), albedo * 1.6, metal);   // (metal: its highlight its own colour; others white)
+    // metal reflects the sky more than it scatters light, sharper the smoother it is
+    vec3 env = sky * mix(0.0, 1.4, metal) * (1.0 - rough * 0.7) * s.ao * specC;
     vec3 emission = pow(max(s.emission, vec3(0.0)), vec3(2.2)) * 1.5;
-    vec3 c = albedo * diffuse * s.ao + sunC * spec * sh * max(ndl, 0.0) + sky * rim * 0.35 * (0.4 + albedo) + emission;
+    vec3 c = albedo * diffuse * s.ao * (1.0 - metal * 0.85) + sunC * specC * spec * sh * max(ndl, 0.0) + env + sky * rim * 0.35 * (0.4 + albedo) + emission;
     c = pow(aces(c * 0.75 * uExposure), vec3(1.0 / (2.2 * uGamma)));   // (to the screen: filmic, then back to its gamma)
     // a little haze far off
     float fog = (1.0 - exp(-length(uEye - vWorld) * 0.004)) * uFog;
@@ -278,8 +301,20 @@ in vec4 vClip;
 in vec2 vUv;
 uniform sampler2D uTex;
 uniform float uLive;
+uniform vec4 uRound;   // (rounded corners: its size w, h, the radius, which corners: 1 bottom-left 2 bottom-right 4 top-left 8 top-right)
+bool cutAway(vec2 uv) {
+    if (uRound.z <= 0.0) return false;
+    vec2 p = uv * uRound.xy;
+    float r = min(uRound.z, 0.5 * min(uRound.x, uRound.y));
+    int m = int(uRound.w + 0.5);
+    bool l = p.x < r, rt = p.x > uRound.x - r, b = p.y < r, t = p.y > uRound.y - r;
+    vec2 c = vec2(l ? r : uRound.x - r, b ? r : uRound.y - r);
+    bool corner = (l && b && (m & 1) != 0) || (rt && b && (m & 2) != 0) || (l && t && (m & 4) != 0) || (rt && t && (m & 8) != 0);
+    return corner && length(p - c) > r;
+}
 out vec4 fragColor;
 void main() {
+    if (cutAway(vUv)) discard;
     // what the reflected view saw at this very place on the screen (a point on the mirror is its own reflection)
     vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
     vec3 c = uLive > 0.5 ? texture(uTex, uv).rgb * 0.96 + vec3(0.01, 0.015, 0.02) : vec3(0.55, 0.6, 0.65);
@@ -288,6 +323,17 @@ void main() {
     if (min(e.x, e.y) < 0.012) c = vec3(0.12, 0.13, 0.16);
     fragColor = vec4(c, 1.0);
 }
+)";
+
+const char* OVERLAY_VS = R"(#version 330 core
+layout(location = 0) in vec3 aPos;
+uniform mat4 uViewProj;
+void main() { gl_Position = uViewProj * vec4(aPos, 1.0); }
+)";
+const char* OVERLAY_FS = R"(#version 330 core
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() { fragColor = uColor; }
 )";
 
 const char* PANEL_VS = R"(#version 330 core
@@ -304,9 +350,22 @@ const char* PANEL_FS = R"(#version 330 core
 in vec2 vUv;
 uniform sampler2D uTex;
 uniform float uAlpha;
+uniform vec4 uTint;
+uniform vec4 uRound;   // (rounded corners: its size w, h, the radius, which corners: 1 bottom-left 2 bottom-right 4 top-left 8 top-right)
+bool cutAway(vec2 uv) {
+    if (uRound.z <= 0.0) return false;
+    vec2 p = uv * uRound.xy;
+    float r = min(uRound.z, 0.5 * min(uRound.x, uRound.y));
+    int m = int(uRound.w + 0.5);
+    bool l = p.x < r, rt = p.x > uRound.x - r, b = p.y < r, t = p.y > uRound.y - r;
+    vec2 c = vec2(l ? r : uRound.x - r, b ? r : uRound.y - r);
+    bool corner = (l && b && (m & 1) != 0) || (rt && b && (m & 2) != 0) || (l && t && (m & 4) != 0) || (rt && t && (m & 8) != 0);
+    return corner && length(p - c) > r;
+}
 out vec4 fragColor;
 void main() {
-    vec4 c = texture(uTex, vUv);
+    if (cutAway(vUv)) discard;
+    vec4 c = texture(uTex, vUv) * uTint;
     if (c.a < 0.01) discard;
     fragColor = vec4(c.rgb, c.a * uAlpha);
 }
@@ -404,6 +463,9 @@ GpuModel::~GpuModel() {
             if (t) glDeleteTextures(1, &t);
         for (GLuint t : emissionMaps)
             if (t) glDeleteTextures(1, &t);
+        for (const auto& a : pbrMaps)
+            for (GLuint t : a)
+                if (t) glDeleteTextures(1, &t);
     }
 }
 
@@ -412,6 +474,7 @@ bool Renderer::init() {
     floorProg_ = tryProgram(FLOOR_VS, FLOOR_FS);
     panelProg_ = tryProgram(PANEL_VS, PANEL_FS);
     mirrorProg_ = tryProgram(MIRROR_VS, MIRROR_FS);
+    overlayProg_ = tryProgram(OVERLAY_VS, OVERLAY_FS);
     shadowProg_ = tryProgram(MESH_VS, SHADOW_FS);
     if (!shadowProg_) std::fprintf(stderr, "the shadow shader doesn't compile: no shadows\n");
     if (!skyProg_ || !floorProg_ || !panelProg_ || !mirrorProg_ || !program("")) return false;
@@ -484,13 +547,17 @@ GLuint Renderer::program(const std::string& surface) {
 std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> sharing) {
     auto g = std::make_shared<GpuModel>();
     if (sharing && sharing->textures.size() == m.materials.size()) {   // (its textures: the other's)
-        g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->ownsTextures = false;
+        g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->ownsTextures = false;
         g->texOwner = sharing->texOwner ? sharing->texOwner : sharing;
         m.extraTextures.clear();   // (the owner keeps those, and makes them)
     } else {
         for (const ModelMaterial& mt : m.materials) {
             g->textures.push_back(mt.texture.empty() ? 0 : textureFromBytes(mt.texture));
             g->emissionMaps.push_back(mt.emissionMap.empty() ? 0 : textureFromBytes(mt.emissionMap));
+            std::array<GLuint, 4> pm{};
+            const std::vector<uint8_t>* src[4] = {&mt.normalMap, &mt.roughnessMap, &mt.metallicMap, &mt.occlusionMap};
+            for (int k = 0; k < 4; ++k) pm[size_t(k)] = src[k]->empty() ? 0 : textureFromBytes(*src[k]);
+            g->pbrMaps.push_back(pm);
         }
         g->extraTextures.assign(m.extraTextures.size(), 0);   // (their bytes kept in the model: each made when first shown)
     }
@@ -519,6 +586,9 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, st, (void*)offsetof(ModelVertex, bone));
         glEnableVertexAttribArray(4);
         glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, weight));
+        glEnableVertexAttribArray(5);
+        glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, paint));
+        gb.layer = b.layer;
         glBindVertexArray(0);
         // its morphs' offsets: one texture, a block of rows each
         if (!b.morphs.empty()) {
@@ -546,7 +616,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         b.morphs.clear();
     }
     m.batches.clear();
-    for (ModelMaterial& mt : m.materials) std::vector<uint8_t>().swap(mt.texture), std::vector<uint8_t>().swap(mt.emissionMap);
+    for (ModelMaterial& mt : m.materials) dropPictures(mt);
     g->model = std::move(m);
     return g;
 }
@@ -704,14 +774,14 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
         }
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, n, GL_RGBA, GL_FLOAT, (*st.bones)[0].m);
     }
-    for (int pass = 0; pass < 2; ++pass) {   // the opaque, then the see-through
+    for (int pass = 0; pass < 3; ++pass) {   // the opaque, then the painted layers over them, then the see-through
         for (const GpuModel::Batch& b : g.batches) {
             if (st.parts && b.part >= 0 && (size_t(b.part) >= st.parts->size() || !(*st.parts)[size_t(b.part)])) continue;
             const ModelMaterial* m = b.material >= 0 && b.material < int(g.model.materials.size()) ? &g.model.materials[size_t(b.material)] : nullptr;
             const float a = (m ? m->color[3] * m->opacity : 1) * st.alpha;
             const bool clear = a < 0.999f || (m && m->blend);
-            if (clear != (pass == 1)) continue;
-            if (shadowPass_ && clear) continue;   // (see-through things cast none)
+            if (b.layer ? pass != 1 : clear != (pass == 2)) continue;
+            if (shadowPass_ && (clear || b.layer)) continue;   // (see-through things cast none; a layer's shadow is its surface's)
             const GLuint p = shadowPass_ ? shadowProg_ : program(st.shaders && m && m->shaderOn ? m->shader : std::string());
             if (!p) return;
             glUseProgram(p);
@@ -773,8 +843,19 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform1i(glGetUniformLocation(p, "uEmissionTex"), 4);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, white_);
-            for (const char* name : {"_NormalMap", "_MetallicMap", "_RoughnessMap", "_OcclusionMap", "_HeightMap", "_EmissionMap", "_OpacityMap"})
-                glUniform1i(glGetUniformLocation(p, name), 1);
+            for (const char* name : {"_HeightMap", "_EmissionMap", "_OpacityMap"}) glUniform1i(glGetUniformLocation(p, name), 1);
+            {   // its PBR maps (Forma's): units 6 .. 9, white where there is none
+                const std::array<GLuint, 4> pm = b.material >= 0 && b.material < int(g.pbrMaps.size()) ? g.pbrMaps[size_t(b.material)] : std::array<GLuint, 4>{};
+                const char* names[4] = {"_NormalMap", "_RoughnessMap", "_MetallicMap", "_OcclusionMap"};
+                for (int k = 0; k < 4; ++k) {
+                    glActiveTexture(GLenum(GL_TEXTURE6 + k));
+                    glBindTexture(GL_TEXTURE_2D, pm[size_t(k)] ? pm[size_t(k)] : white_);
+                    glUniform1i(glGetUniformLocation(p, names[k]), 6 + k);
+                }
+                glUniform4f(glGetUniformLocation(p, "uHasMaps"), pm[0] ? 1.0f : 0.0f, pm[1] ? 1.0f : 0.0f, pm[2] ? 1.0f : 0.0f, pm[3] ? 1.0f : 0.0f);
+                glUniform4f(glGetUniformLocation(p, "uPbr"), m ? m->metallic : 0.0f, m ? m->roughness : 0.7f, m ? m->normalStrength : 1.0f,
+                            m ? m->occlusionStrength : 1.0f);
+            }
             glUniform1f(glGetUniformLocation(p, "_Time"), time_);
             glUniform3f(glGetUniformLocation(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
             glUniform3f(glGetUniformLocation(p, "uSun"), sun_.x, sun_.y, sun_.z);
@@ -801,14 +882,15 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                 glUniform1f(glGetUniformLocation(p, "uSoft"), look.soft ? 1.0f : 0.0f);
             }
             glUniform1f(glGetUniformLocation(p, "uLights"), float(lights_.size()));
-            if (clear) {
+            const bool blended = clear || b.layer;   // (a layer lies exactly on its surface: the depth test is LEQUAL)
+            if (blended) {
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 glDepthMask(GL_FALSE);
             }
             glBindVertexArray(b.vao);
             glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
-            if (clear) glDisable(GL_BLEND), glDepthMask(GL_TRUE);
+            if (blended) glDisable(GL_BLEND), glDepthMask(GL_TRUE);
         }
     }
     glBindVertexArray(0);
@@ -825,9 +907,10 @@ void Renderer::box(const mat4& xf, const float color[4], float emission) {
     cube_->model.materials.clear();
 }
 
-void Renderer::mirror(GLuint tex, const mat4& xf) {
+void Renderer::mirror(GLuint tex, const mat4& xf, Round rd) {
     if (shadowPass_) return;
     glUseProgram(mirrorProg_);
+    glUniform4f(glGetUniformLocation(mirrorProg_, "uRound"), rd.w, rd.h, rd.r, float(rd.corners));
     setMat(mirrorProg_, "uViewProj", v_.proj * v_.view);
     setMat(mirrorProg_, "uModel", xf);
     glUniform1i(glGetUniformLocation(mirrorProg_, "uTex"), 0);
@@ -839,9 +922,43 @@ void Renderer::mirror(GLuint tex, const mat4& xf) {
     glBindVertexArray(0);
 }
 
-void Renderer::panel(GLuint tex, const mat4& xf, float alpha) {
+void Renderer::overlay(const std::vector<vec3>& tris, const float color[4]) {
+    if (shadowPass_ || !overlayProg_ || tris.size() < 3) return;
+    if (!overlayVao_) {
+        glGenVertexArrays(1, &overlayVao_);
+        glGenBuffers(1, &overlayVbo_);
+        glBindVertexArray(overlayVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), nullptr);
+        glBindVertexArray(0);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(tris.size() * sizeof(vec3)), tris.data(), GL_STREAM_DRAW);
+    glUseProgram(overlayProg_);
+    setMat(overlayProg_, "uViewProj", v_.proj * v_.view);
+    glUniform4f(glGetUniformLocation(overlayProg_, "uColor"), color[0], color[1], color[2], color[3]);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindVertexArray(overlayVao_);
+    glDrawArrays(GL_TRIANGLES, 0, GLsizei(tris.size() / 3 * 3));
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void Renderer::board(const mat4& xf, const float color[4], Round rd) {
+    panel(white_, xf, 1, rd, color);
+}
+
+void Renderer::panel(GLuint tex, const mat4& xf, float alpha, Round rd, const float* tint) {
     if (shadowPass_) return;
     glUseProgram(panelProg_);
+    glUniform4f(glGetUniformLocation(panelProg_, "uRound"), rd.w, rd.h, rd.r, float(rd.corners));
+    glUniform4f(glGetUniformLocation(panelProg_, "uTint"), tint ? tint[0] : 1, tint ? tint[1] : 1, tint ? tint[2] : 1, tint ? tint[3] : 1);
     setMat(panelProg_, "uViewProj", v_.proj * v_.view);
     setMat(panelProg_, "uModel", xf);
     glUniform1f(glGetUniformLocation(panelProg_, "uAlpha"), alpha);

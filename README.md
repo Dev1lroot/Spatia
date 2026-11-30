@@ -24,8 +24,15 @@ early development: expect rough edges, and changes to the wire protocol between 
   - sandboxed JavaScript avatar scripts.
 - **Props and worlds.** Place props that fall, can be thrown, and have working buttons. Worlds made in Forma bring
   their doors, lifts and buttons with them, and their entity scripts run on the host.
-- **Mirrors and browser screens.** Each is a floating screen, just for you or for everyone. A browser screen is a
-  real Firefox (Gecko), headless, driven over Marionette.
+  - They look as Forma shows them: PBR materials, smooth shading and painted textures.
+  - Their spawn points, and which parts collide, are set in Forma.
+  - Walls stop you, and you slide along them.
+  - A Lobby world comes with the game.
+- **Poses.** Crouch, sit in the air or on the floor, lie face up or down, crawl, plus an avatar's own poses made in
+  the Creator Companion. Everyone sees them.
+- **Mirrors and browser screens.** Each is a floating screen. Its title bar has an eye (everyone sees it, or only
+  you), a lock (only you use it) and a pin (it can't be moved by accident). A browser screen is a real Firefox
+  (Gecko), headless, driven over Marionette.
 - **Voice.** Opus, positional. Your microphone is cleaned first: echo cancellation, noise suppression, protection
   against speaker echo for players without headphones, an equaliser and a gate.
 - **VR comfort.**
@@ -39,6 +46,9 @@ early development: expect rough edges, and changes to the wire protocol between 
 - **Per-player settings.** Volume, mute, hide, shaders off and block, kept across hosts.
 - **Local API.** Your own scripts, stream decks or ESP32s can drive your avatar's emotions and parameters over
   your home network (off by default, token-protected).
+- **Effects for strong machines.** Anti-aliasing (FXAA, supersampling, TAA with a sharpen slider, and NVIDIA's DLAA and
+  DLSS on RTX cards), ambient occlusion and bloom (after Strata's), each optional in Settings > Video > Effects, on the
+  desktop and in each VR eye (where TAA takes DLSS's place).
 - **Screenshots and video.** PNG and AVI, made in the game, with no external tools.
 
 ## Getting the source
@@ -62,7 +72,10 @@ You need:
 - X11 development headers;
 - for VR: OpenXR (`libopenxr-dev`).
 
-GLFW is used from the system if it is there, and fetched if not. The other libraries are fetched by CMake: glslang,
+GLFW is used from the system if it is there, and fetched if not. DLSS (Linux, Vulkan builds) needs NVIDIA's DLSS
+SDK: the build fetches it from github.com/NVIDIA/DLSS into the build tree (never into the repository; its licence is
+there, `_deps/dlss-sdk/LICENSE.txt`) and puts its library beside the game. Without it, DLSS is off and TAA takes its
+place (`-DSPATIA_DLSS=OFF` skips it). The other libraries are fetched by CMake: glslang,
 VMA, Opus, SpeexDSP, miniaudio, Monocypher, nlohmann/json, stb, earcut, ufbx, cgltf, QuickJS-ng and miniz.
 
 ```sh
@@ -104,12 +117,16 @@ On Linux, settings, characters and your library live in `~/.local/share/spatia`.
 | move | WASD, Shift runs, Space jumps | left stick (where you look) |
 | turn | mouse | right stick; your head |
 | pick up / let go | E (what you look at) | grip |
+| push a held screen away / nearer | mouse wheel | the holding controller's thumbstick forward / back |
+| roll a held screen | Ctrl + mouse wheel | the holding controller's thumbstick left / right |
 | press a button | E | trigger (the laser shows green) |
 | take a model away | Delete (yours; the host: any) | Place > Placed by you |
 | menu | Esc | left lower button (X): a short press |
 | talk | V (push to talk) or open mic | the same |
 | chat | T | Menu > Chat |
 | emotions | Q, 1 .. 9 | right lower button (A) |
+| crouch (again: stand) | C | click a thumbstick |
+| poses | P, or Menu > Pose | Menu > Pose |
 | screenshot / video | F12 / F9 | hold the left lower button + left trigger |
 | level the view | | hold the right thumbstick pressed 1 s |
 
