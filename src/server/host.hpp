@@ -1,0 +1,196 @@
+#pragma once
+// The host: the one machine everyone in a session talks to. It runs inside the game of the player who hosts (a
+// singleplayer game is a host that listens only on this machine) or on its own (spatia-server).
+//
+// What it does:
+//   * lets players in: the right version, the password (proved, never sent: identity.hpp passwordProof), a signature
+//     (the character's Ed25519 key: the same name from another key is another player), not banned, not full
+//   * takes each player's avatar and the props they place only if its policy allows them: it has the model's bytes
+//     sent to it, checks they are what was named (SHA-256), counts what the model costs itself (triangles, size, file
+//     size, shaders) and only then shows it to everyone; a policy changed later is applied to what is there already
+//   * hands every model to whoever asks for it (only those in use: the level, avatars, props)
+//   * passes on where everyone is (their head and hands), their voice and their chat, except between two players of
+//     whom one blocked the other: those two are never told about each other (nor each other's props)
+//   * kicks and bans (by signature: a ban holds whatever name they come back with)
+#include "common/net.hpp"
+#include "common/store.hpp"
+#include "common/types.hpp"
+#include "common/world_scripts.hpp"
+#include "common/ground.hpp"
+#include "common/prop.hpp"
+#include "engine/identity.hpp"
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace spatia {
+
+class Host {
+public:
+    struct PeerInfo {
+        uint32_t id;
+        std::string name, uuid, address, avatarHash;
+        ModelStats avatar;
+        int props = 0;
+        bool admin = false;
+    };
+    struct PropInfo {
+        uint32_t id, owner;
+        std::string hash;
+        ModelStats stats;
+        Transform xf;
+    };
+
+    Host();
+    ~Host();
+    // bindAddr "127.0.0.1": only this machine (singleplayer); port 0: any free one
+    bool start(const HostConfig& cfg, std::string& error, const std::string& bindAddr = "0.0.0.0");
+    void stop();
+    bool running() const { return listener_.isOpen(); }
+    void tick(double now);
+    uint16_t port() const { return listener_.port(); }
+    const Policy& policy() const { return cfg_.policy; }
+    const HostConfig& config() const { return cfg_; }
+
+    // ---- the admin's (the hosting player's menu, or the server's console) ----
+    void setPolicy(const Policy& p);
+    void setPassword(const std::string& pw);
+    // the world changed for everyone there ("" the flat world); false (and nothing changed) if it can't be read
+    bool setLevel(const std::string& path, std::string& error);
+    bool kick(uint32_t id, const std::string& reason);
+    bool ban(uint32_t id, const std::string& reason);
+    bool unban(const std::string& uuid);
+    const BanList& bans() const { return bans_; }
+    bool removeProp(uint32_t propId);
+    bool removeScreen(uint32_t screenId);
+    std::vector<Screen> screens() const;
+    void clearProps(uint32_t owner);              // (0: everyone's)
+    void say(const std::string& text);            // chat from the host
+    std::vector<PeerInfo> peers() const;
+    std::vector<PropInfo> props() const;
+    // the player with this signature is the admin (the hosting player): they may remove anyone's props
+    void setAdmin(const std::string& uuid) { adminUuid_ = uuid; }
+
+    std::function<void(const std::string&)> log;  // what happens (joins, kicks, refusals ...)
+    std::string bansFile;                         // ("" = the data folder's bans.json; tests use their own)
+
+private:
+    struct Upload {
+        uint64_t total = 0;
+        std::vector<uint8_t> data;
+    };
+    struct Send {
+        std::string hash;
+        std::vector<uint8_t> data;
+        uint64_t offset = 0;
+    };
+    struct PendingProp {
+        uint32_t request;
+        std::string hash;
+        uint64_t size;
+        Transform xf;
+    };
+    struct Peer {
+        uint32_t id = 0;
+        std::unique_ptr<Connection> conn;
+        std::string address;
+        enum Stage { Greeting, Challenged, Joined } stage = Greeting;
+        std::vector<uint8_t> nonce;
+        std::string name, uuid;
+        PublicKey key{};
+        std::string avatarHash;                    // "" the default
+        ModelStats avatarStats;
+        float wantCm = 0, heightCm = 0;            // the height asked for (0: as made), and the one shown
+        std::string wantedAvatar;                  // offered, being sent
+        std::set<std::string> blocks;              // the uuids this one blocked
+        bool posed = false;
+        Pose pose;
+        std::vector<uint8_t> params;               // their avatar's toggles and sliders, passed on as they are
+        std::set<int> touching;                    // the world's entities they stand in
+        std::map<std::string, Upload> uploads;     // assets coming from them
+        std::vector<PendingProp> pendingProps;     // waiting for their asset
+        std::deque<Send> sends;                    // assets going to them
+        double since = 0, lastHeard = 0;
+        bool closing = false;
+    };
+    struct Prop {
+        uint32_t id = 0, owner = 0;
+        std::string hash;
+        uint64_t size = 0;
+        Transform xf;
+        ModelStats stats;
+        uint32_t holder = 0;
+        // a .prop's: what it is (its physics), its scripts running here; how it moves when let go
+        PropConfig cfg;
+        std::shared_ptr<WorldScripts> scripts;
+        V3 vel;
+        bool falling = false;
+        double sentAt = 0;
+        V3 lastPos, prevPos;           // (where the hand had it last, and before: how fast it was thrown)
+        double lastAt = -1, prevAt = -1;
+    };
+    bool loadLevel(const std::string& path, std::string& error);
+    void stepProps(double now, double dt);
+    void sizeAvatar(Peer& p, bool tell);           // its height within the limits; everyone told when it changed
+    float madeCm(const Peer& p) const;
+    float defaultMadeCm_ = 170;
+    void sendPropPoses(Peer* to, const Prop& pr, const std::set<int>& which);
+    void sendPropMoved(const Prop& pr);
+
+    void accept(double now);
+    void handle(Peer& p, const Packet& pk, double now);
+    void onHello(Peer& p, Reader& r);
+    void onAuth(Peer& p, Reader& r, double now);
+    void onAvatarOffer(Peer& p, Reader& r);
+    void onAssetChunk(Peer& p, Reader& r);
+    void onPropPlace(Peer& p, Reader& r);
+    void assetArrived(Peer& p, const std::string& hash);
+    bool statsOf(const std::string& hash, ModelStats& out, std::string& error);
+    void setAvatar(Peer& p, const std::string& hash, const ModelStats& s);
+    void spawnProp(Peer& p, const PendingProp& pp, const ModelStats& s);
+    void refuse(Peer& p, const std::string& why);
+    void drop(Peer& p, Msg type, const std::string& why);
+    bool sees(const Peer& a, const Peer& b) const;   // neither blocked the other
+    void introduce(Peer& to, const Peer& who);       // PeerJoin, its avatar, its pose, its props
+    void hideFrom(Peer& to, const Peer& who);        // PeerLeave, its props gone
+    void sendProp(Peer& to, const Prop& pr);
+    void toAll(Msg t, const Writer& w, const Peer* about = nullptr, const Peer* except = nullptr);   // (about: only those who see them)
+    bool inUse(const std::string& hash) const;
+    void recheck();
+    void leave(Peer& p);
+    Peer* find(uint32_t id);
+    const Peer* find(uint32_t id) const;
+    Peer* findUuid(const std::string& uuid);
+
+    HostConfig cfg_;
+    Listener listener_;
+    LanAnnouncer lan_;
+    double lanAt_ = 0;
+    std::string serverId_;
+    std::string levelHash_;
+    uint64_t levelSize_ = 0;
+    std::vector<std::unique_ptr<Peer>> peers_;
+    std::map<uint32_t, Prop> props_;
+    std::map<uint32_t, Screen> screens_;
+    std::unique_ptr<WorldScripts> world_;          // the level's entities and scripts (a .world or a .forma with entities)
+    double lastTick_ = -1;
+    double propTick_ = -1;
+    Ground ground_;                                // what props fall onto (none: the flat world's floor, y = 0)
+    bool flat_ = true;
+    void sendWorldPoses(Peer* to, const std::set<int>& which);
+public:
+    const std::vector<std::string>* worldErrors() const { return world_ ? &world_->errors : nullptr; }
+private:
+    uint32_t nextScreen_ = 1;
+    void sendScreen(Peer& to, const Screen& sc);
+    BanList bans_;
+    std::map<std::string, ModelStats> statsCache_;
+    std::string adminUuid_;
+    uint32_t nextId_ = 1, nextProp_ = 1;
+};
+
+} // namespace spatia

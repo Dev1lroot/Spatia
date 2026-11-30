@@ -1,0 +1,6 @@
+{
+  "name": "Sample",
+  "author": "Dev1lroot",
+  "model": "sample.forma",
+  "scripts": [ "nod.js" ]
+}

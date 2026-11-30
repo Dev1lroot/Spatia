@@ -1,0 +1,1086 @@
+// Headless tests: Forma models read as Spatia reads them, the host's rules, and whole sessions between a host and
+// players over the loopback (joining, the password, signatures, avatars and props sent and checked, blocking, kicks
+// and bans). Each run keeps its data in a folder of its own (SPATIA_DATA).
+#include "client/avatar_script.hpp"
+#include "client/lipsync.hpp"
+#include "client/session.hpp"
+#include "common/model.hpp"
+#include "common/archive.hpp"
+#include "common/pack_check.hpp"
+#include "common/pack_sign.hpp"
+#include "common/creator_project.hpp"
+#include "common/prop.hpp"
+#include "common/store.hpp"
+#include "common/library.hpp"
+#include "common/api_server.hpp"
+#include "common/hand_joints.hpp"
+#include "common/ray_pick.hpp"
+#include "engine/sockets.hpp"
+#include <array>
+#include <atomic>
+#include "engine/identity.hpp"
+#include "server/host.hpp"
+#include <nlohmann/json.hpp>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <thread>
+
+using namespace spatia;
+namespace fs = std::filesystem;
+
+static int failed = 0, passed = 0;
+#ifdef _WIN32   // (Windows has no setenv)
+static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
+#endif
+#define CHECK(c)                                                                     \
+    do {                                                                             \
+        if (c) ++passed;                                                             \
+        else ++failed, std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);    \
+    } while (0)
+
+#if __has_include("private/avatar_tests.inc")
+#define SPATIA_PRIVATE_TESTS 1
+#endif
+
+static double clock0() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// runs host and players until `done` (or a few seconds pass)
+static bool pump(Host& host, std::vector<Session*> players, const std::function<bool()>& done, double most = 5) {
+    const double end = clock0() + most;
+    while (clock0() < end) {
+        const double now = clock0();
+        host.tick(now);
+        for (Session* s : players) s->tick(now);
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+}
+
+// a box prop as Forma writes one (Z up): w x d x h metres
+static std::vector<uint8_t> boxForma(double w, double d, double h) {
+    nlohmann::json v = nlohmann::json::array(), f = nlohmann::json::array();
+    for (int i = 0; i < 8; ++i) v.push_back({(i & 1) ? w : 0.0, (i & 2) ? d : 0.0, (i & 4) ? h : 0.0});
+    const int F[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+    for (auto& q : F) f.push_back({{"outer", {q[0], q[1], q[2], q[3]}}, {"front", {{"material", -1}}}, {"back", {{"material", -1}}}});
+    const std::string s = nlohmann::json{{"format", "Forma"}, {"version", 1}, {"vertices", v}, {"faces", f}, {"materials", nlohmann::json::array()}}.dump();
+    return {s.begin(), s.end()};
+}
+
+#ifdef SPATIA_PRIVATE_TESTS
+#include "private/avatar_tests.inc"
+#endif
+
+static void testModels() {
+    std::string err;
+    Model m;
+    const std::vector<uint8_t> def = defaultAvatarForma();
+    CHECK(loadForma(def, m, err));
+    CHECK(m.bones.size() == 3 && m.bone("head") == 0 && m.bone("hand.L") == 1 && m.bone("hand.R") == 2);
+    CHECK(m.stats.triangles == 3 * 2 * 12);   // three parts, two boxes each
+    CHECK(m.materials.size() == 2 && m.materials[1].emission[2] > 0);
+    // Y up now: the head's top at about 1.72 m, the hands ahead (-Z) of it
+    CHECK(std::fabs(m.max.y - 1.72f) < 0.01f && m.min.z < -0.3f);
+    size_t followHead = 0;
+    for (const ModelBatch& b : m.batches)
+        for (const ModelVertex& v : b.verts) followHead += v.weight[0] == 1 && v.bone[0] == 0;
+    CHECK(followHead == 24 * 3);   // the head's two boxes follow the head bone
+    // a component with its own rig (Forma packs bones with their geometry), placed twice: each copy has its own bones,
+    // its vertices skinned by them
+    {
+        nlohmann::json v = nlohmann::json::array(), f = nlohmann::json::array(), w = nlohmann::json::array();
+        for (int i = 0; i < 8; ++i) {
+            v.push_back({(i & 1) ? 1.0 : 0.0, (i & 2) ? 1.0 : 0.0, (i & 4) ? 2.0 : 0.0});
+            w.push_back({{"v", i}, {"bones", {(i & 4) ? 1 : 0}}, {"weights", {1.0}}});
+        }
+        const int F[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+        for (auto& q : F) f.push_back({{"outer", {q[0], q[1], q[2], q[3]}}});
+        nlohmann::json comp = {{"name", "rigged"}, {"vertices", v}, {"faces", f},
+                               {"skeleton", {{"bones", {{{"name", "low"}, {"head", {0.5, 0.5, 0}}, {"tail", {0.5, 0.5, 1}}},
+                                                        {{"name", "up"}, {"parent", 0}, {"head", {0.5, 0.5, 1}}, {"tail", {0.5, 0.5, 2}}}}},
+                                             {"weights", w}}}};
+        auto at = [](double x) { return nlohmann::json{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1}; };
+        nlohmann::json j = {{"format", "Forma"}, {"vertices", nlohmann::json::array()}, {"faces", nlohmann::json::array()},
+                            {"components", {comp}}, {"instances", {{{"component", 0}, {"transform", at(0)}}, {{"component", 0}, {"transform", at(5)}}}}};
+        const std::string s = j.dump();
+        Model r;
+        CHECK(loadForma({s.begin(), s.end()}, r, err) && r.bones.size() == 4 && r.stats.bones == 4);
+        CHECK(r.bones.size() == 4 && r.bones[1].parent == 0 && r.bones[3].parent == 2 && std::fabs(r.bones[2].head.x - 5.5f) < 1e-4f);
+        bool ok = !r.batches.empty();
+        for (const ModelBatch& b : r.batches)
+            for (const ModelVertex& mv : b.verts) {
+                const int copy = mv.pos[0] > 3 ? 2 : 0, upper = mv.pos[1] > 1 ? 1 : 0;   // (Y up here)
+                ok = ok && mv.weight[0] == 1 && mv.bone[0] == copy + upper;
+            }
+        CHECK(ok);   // each copy's vertices follow that copy's bones, the top ones the upper bone
+    }
+    // a face with a hole: a square ring is 8 triangles
+    {
+        nlohmann::json j = {{"format", "Forma"},
+                            {"vertices", {{0, 0, 0}, {4, 0, 0}, {4, 4, 0}, {0, 4, 0}, {1, 1, 0}, {3, 1, 0}, {3, 3, 0}, {1, 3, 0}}},
+                            {"faces", {{{"outer", {0, 1, 2, 3}}, {"holes", {{7, 6, 5, 4}}}, {"normal", {0, 0, 1}}}}}};
+        const std::string s = j.dump();
+        Model r;
+        CHECK(loadForma({s.begin(), s.end()}, r, err) && r.stats.triangles == 8);
+    }
+    // what is not a model, or a broken one, is turned away, never crashes
+    for (const char* bad : {"", "{", "[]", "{\"format\":\"Forma\",\"faces\":[{\"outer\":[0,1,99]}],\"vertices\":[[0,0,0]]}",
+                            "{\"format\":\"Other\"}", "{\"format\":\"Forma\",\"instances\":[{\"component\":5}],\"components\":[]}"}) {
+        Model r;
+        const std::string s = bad;
+        const bool ok = loadForma({s.begin(), s.end()}, r, err);
+        CHECK(!ok || r.stats.triangles == 0);
+    }
+    // components inside themselves can't loop for ever
+    {
+        nlohmann::json comp = {{"name", "a"}, {"vertices", {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}}, {"faces", {{{"outer", {0, 1, 2}}}}}};
+        nlohmann::json j = {{"format", "Forma"}, {"components", {comp}},
+                            {"instances", {{{"component", 0}}, {{"component", 0}, {"parent", 0}}}}};
+        const std::string s = j.dump();
+        Model r;
+        CHECK(!loadForma({s.begin(), s.end()}, r, err));
+    }
+    // Forma's own sample reads
+    if (fs::exists("../Forma/samples/stairs.forma")) {
+        Model r;
+        CHECK(loadModelFile("../Forma/samples/stairs.forma", r, err) && r.stats.triangles > 0);
+    }
+    // the box: its size, Y up
+    {
+        Model r;
+        CHECK(loadForma(boxForma(0.5, 0.3, 0.2), r, err));
+        CHECK(std::fabs(r.stats.size.x - 0.5f) < 1e-4f && std::fabs(r.stats.size.y - 0.2f) < 1e-4f && std::fabs(r.stats.size.z - 0.3f) < 1e-4f);
+    }
+#ifdef SPATIA_PRIVATE_TESTS
+    testPrivateAvatar();   // (an avatar of the user's own, kept out of the public repository)
+#endif
+    std::printf("[ ok ] models\n");
+}
+
+static void testPolicy() {
+    Policy p;
+    ModelStats s;
+    s.bytes = 1000, s.triangles = 100, s.size = {0.5f, 0.5f, 0.5f};
+    CHECK(checkAvatar(p, s).empty() && checkProp(p, s, 1).empty());
+    p.customAvatars = false;
+    CHECK(!checkAvatar(p, s).empty());
+    p.maxPropSize = {1, 0.2f, 1};   // only things lower than 20 cm
+    CHECK(!checkProp(p, s, 1).empty() && checkProp(p, s, 0.4f).empty());
+    p.maxPropTriangles = 50;
+    CHECK(!checkProp(p, s, 0.1f).empty());
+    Writer w;
+    p.write(w);
+    Policy q;
+    Reader r(w.buf);
+    CHECK(q.read(r) && r.done() && q.maxPropTriangles == 50 && !q.customAvatars && std::fabs(q.maxPropSize.y - 0.2f) < 1e-6f);
+    std::printf("[ ok ] policy\n");
+}
+
+static void testSessions() {
+    const std::string dir = (fs::temp_directory_path() / ("spatia-test-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+#ifdef _WIN32
+    _putenv_s("SPATIA_DATA", dir.c_str());
+#else
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+#endif
+    std::string err;
+    auto alice = characters::create("Alice", err);
+    auto bob = characters::create("Bob", err);
+    CHECK(alice && bob && characters::list().size() == 2);
+    if (!alice || !bob) return;
+
+    HostConfig cfg;
+    cfg.port = 0;
+    cfg.lan = false;
+    cfg.password = "secret";
+    cfg.policy.serverName = "Test";
+    cfg.policy.maxPropSize = {1, 1, 1};
+    Host host;
+    std::vector<std::string> logLines;
+    host.log = [&](const std::string& s) { logLines.push_back(s); };
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    const uint16_t port = host.port();
+
+    // the wrong password: refused, and the session says why
+    {
+        Session s;
+        CHECK(s.connect("127.0.0.1", port, alice->name, alice->keyPath(), "guess", err));
+        pump(host, {&s}, [&] { return s.state() == Session::State::Closed; });
+        CHECK(s.state() == Session::State::Closed && s.closedWhy.find("password") != std::string::npos);
+    }
+    Session a, b;
+    CHECK(a.connect("127.0.0.1", port, alice->name, alice->keyPath(), "secret", err));
+    CHECK(b.connect("127.0.0.1", port, bob->name, bob->keyPath(), "secret", err));
+    CHECK(pump(host, {&a, &b}, [&] { return a.state() == Session::State::Joined && b.state() == Session::State::Joined && a.peers.size() == 1 && b.peers.size() == 1; }));
+    CHECK(a.serverName == "Test" && a.peers.begin()->second.name == "Bob" && a.peers.begin()->second.uuid == b.myUuid);
+    host.setAdmin(a.myUuid);
+
+    // an avatar: sent to the host, counted there, shown to Bob, fetched by him
+    const std::vector<uint8_t> av = defaultAvatarForma();
+    const std::string avHash = sha256Hex(av);
+    fs::remove(assets::path(avHash));
+    a.offerAvatar(av);
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers.count(a.myId) && b.peers[a.myId].avatarHash == avHash; }));
+    CHECK(b.peers[a.myId].avatarStats.triangles == 72);
+    CHECK(b.want(avHash));   // (the same machine's cache: here already)
+
+    // the host lowers its avatar limit under it: Alice is told, and shown with the default
+    Policy pol = host.policy();
+    pol.maxAvatarTriangles = 10;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&a, &b}, [&] { return !a.avatarProblem.empty() && b.peers[a.myId].avatarHash.empty(); }));
+    CHECK(b.policy.maxAvatarTriangles == 10);
+
+    // props: one small enough, one too big (and the same one scaled down: fine)
+    const std::vector<uint8_t> small = boxForma(0.3, 0.3, 0.3), big = boxForma(1.5, 0.5, 0.5);
+    Transform xf;
+    xf.pos = {0, 1, -1};
+    a.placeProp(small, xf);
+    a.placeProp(big, xf);
+    CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 1 && a.props.size() == 1; }));
+    bool rejected = false;
+    for (const auto& e : a.events) rejected = rejected || (e.kind == Session::Event::Error && e.text.find("bigger") != std::string::npos);
+    CHECK(rejected);
+    xf.scale = 0.5f;
+    a.placeProp(big, xf);
+    CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 2; }));
+    // Bob moves one, Alice sees it
+    const uint32_t pid = b.props.begin()->first;
+    Transform moved = b.props.begin()->second.xf;
+    moved.pos = {2, 1, 2};
+    b.moveProp(pid, moved, 2);
+    CHECK(pump(host, {&a, &b}, [&] { return a.props.count(pid) && std::fabs(a.props[pid].xf.pos.x - 2) < 1e-4f && a.props[pid].holder == b.myId; }));
+    // the host shrinks the allowed size: the bigger prop goes
+    pol.maxPropSize = {0.5f, 0.5f, 0.5f};
+    host.setPolicy(pol);
+    CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 1; }));
+
+    // poses and voice pass between them
+    Pose p;
+    p.headPos = {1, 1.6f, 0};
+    a.sendPose(p);
+    a.sendVoice({1, 2, 3});
+    int heard = 0;
+    b.onVoice = [&](uint32_t from, const std::vector<uint8_t>& d) { heard += from == a.myId && d.size() == 3; };
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].posed && heard == 1; }));
+    {   // tracked fingers (the right hand's only), and the mouth: as sent, and shown so once eased
+        Pose f = p;
+        f.flags = POSE_VR | POSE_RIGHT_TRACKED | POSE_FINGERS_R;
+        f.visemes[V_AA] = 200;
+        for (int g = 0; g < 5; ++g) f.digits[1][g][0] = uint8_t(40 * g + 10), f.digits[1][g][1] = 77, f.digits[1][g][2] = 250, f.digits[1][g][3] = uint8_t(100 + g);
+        f.digits[0][2][0] = 99;   // (the left's: not tracked, not sent)
+        a.sendPose(f);
+        CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].pose.digits[1][4][0] == 170; }));
+        const Pose& got = b.peers[a.myId].pose;
+        CHECK((got.flags & POSE_FINGERS_R) && !(got.flags & POSE_FINGERS_L) && got.digits[1][0][3] == 100 && got.digits[1][3][2] == 250 && got.digits[0][2][0] == 0);
+        CHECK(pump(host, {&a, &b}, [&] { const Pose& sh = b.peers[a.myId].shown; return sh.visemes[V_AA] == 200 && sh.digits[1][4][0] == 170; }));
+    }
+
+    // Bob blocks Alice: neither sees the other, nor her props; her voice no longer reaches him
+    b.block(a.myUuid, true);
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers.empty() && a.peers.empty() && b.props.empty(); }));
+    a.sendVoice({4, 5, 6});
+    pump(host, {&a, &b}, [&] { return false; }, 0.2);
+    CHECK(heard == 1);
+    b.block(a.myUuid, false);
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers.size() == 1 && a.peers.size() == 1 && b.props.size() == 1; }));
+
+    // kick, then ban: Bob can't come back, under any name, with his signature
+    CHECK(host.kick(b.myId, "testing"));
+    CHECK(pump(host, {&a, &b}, [&] { return b.state() == Session::State::Closed && a.peers.empty(); }));
+    CHECK(b.closedWhy.find("testing") != std::string::npos);
+    Session b2;
+    CHECK(b2.connect("127.0.0.1", port, "Robert", bob->keyPath(), "secret", err));
+    CHECK(pump(host, {&a, &b2}, [&] { return b2.state() == Session::State::Joined; }));
+    CHECK(host.ban(b2.myId, "for good"));
+    pump(host, {&a, &b2}, [&] { return b2.state() == Session::State::Closed; });
+    Session b3;
+    CHECK(b3.connect("127.0.0.1", port, "Bobby", bob->keyPath(), "secret", err));
+    pump(host, {&a, &b3}, [&] { return b3.state() == Session::State::Closed; });
+    CHECK(b3.state() == Session::State::Closed && b3.closedWhy.find("banned") != std::string::npos);
+    CHECK(host.unban(bob ? uuidFromKey([&] { Identity i; std::string e; i.loadOrCreate(bob->keyPath(), e); return i.publicKey(); }()) : ""));
+
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] sessions\n");
+}
+
+static void testLipsync() {
+    // a voice-like sound (a 140 Hz buzz shaped by formants), noise, and quiet: the visemes they should give
+    auto voice = [](float f1, float f2, float amp) {
+        std::vector<float> x(1024);
+        for (size_t i = 0; i < x.size(); ++i) {
+            const float t = float(i) / 48000;
+            x[i] = amp * (0.25f * std::sin(2 * float(M_PI) * 140 * t) + 0.5f * std::sin(2 * float(M_PI) * f1 * t) + 0.35f * std::sin(2 * float(M_PI) * f2 * t));
+        }
+        return x;
+    };
+    auto settle = [](Lipsync& l, const std::vector<float>& x) {
+        for (int k = 0; k < 30; ++k) l.update(x, 1.0f / 60);
+        return l.weights();
+    };
+    auto top = [](const std::array<float, VISEME_COUNT>& w) { return int(std::max_element(w.begin(), w.end()) - w.begin()); };
+    Lipsync l;
+    CHECK(top(settle(l, std::vector<float>(1024, 0.0f))) == V_SIL);
+    const auto aa = settle(l, voice(750, 1150, 0.3f));
+    CHECK(top(aa) == V_AA && aa[V_AA] > 0.3f);
+    const auto ee = settle(l, voice(320, 2300, 0.3f));
+    CHECK(ee[V_E] + ee[V_IH] > ee[V_OU] && ee[V_E] + ee[V_IH] > 0.2f);
+    const auto oo = settle(l, voice(400, 800, 0.3f));
+    CHECK(oo[V_OH] + oo[V_OU] > oo[V_E] + oo[V_IH]);
+    std::vector<float> hiss(1024);
+    uint32_t r = 1;
+    for (float& x : hiss) {   // (white noise, high-passed: an s)
+        r = r * 1664525u + 1013904223u;
+        x = (float(r >> 8) / 16777216.0f - 0.5f) * 0.4f;
+    }
+    for (size_t i = hiss.size() - 1; i > 0; --i) hiss[i] -= hiss[i - 1];
+    const auto ss = settle(l, hiss);
+    CHECK(ss[V_SS] + ss[V_CH] + ss[V_FF] > ss[V_AA]);
+    std::printf("[ ok ] lipsync\n");
+}
+
+static void testPackaging() {
+    // zip: as written, read back; a path out of it refused
+    Files f{{"avatar.json", {'{', '}'}}, {"textures/a.png", {1, 2, 3}}};
+    std::string err;
+    Files back;
+    CHECK(readZip(writeZip(f), back, err) && back == f);
+    CHECK(cleanPath("../x") == "" && cleanPath("/etc/x") == "" && cleanPath("a/./b\\c") == "a/b/c");
+    // the sample avatar and the test world: made, and nothing wrong with them (the sample has no mouth: only that warned of)
+    std::vector<uint8_t> av, wd;
+    const PackReport ra = buildAvatar("assets/avatars/sample", av);
+    if (!ra.ok()) std::printf("%s", ra.text().c_str());
+    CHECK(ra.ok() && ra.warnings.size() <= 1 && isZip(av));
+    PackKind k;
+    CHECK(checkPackage(av, &k).ok() && k == PackKind::Avatar);
+    Model m;
+    CHECK(loadModel(av, m, err) && m.format == "avatar" && m.avatar.scripts.size() == 1 && m.bone("head") >= 0);
+    const PackReport rw = buildWorld("assets/worlds/test", wd);
+    if (!rw.ok()) std::printf("%s", rw.text().c_str());
+    CHECK(rw.ok() && isZip(wd));
+    CHECK(loadModel(wd, m, err) && m.format == "world" && m.stats.triangles > 100);
+    // a broken one: every fault named
+    Files bad;
+    CHECK(readZip(av, bad, err));
+    const std::string j = R"({"model": "sample.forma", "materials": {"Body": {"texture": "nope.png"}}, "sliders": [{"name": "x", "shape": "NOPE"}],
+                             "toggles": [{"name": "t", "parts": ["NoPart"]}], "scripts": ["scripts/bad.js"], "colour": 1,
+                             "params": [{"default": 2}, {"name": "wave", "default": "x"}]})";
+    bad["avatar.json"].assign(j.begin(), j.end());
+    const std::string js = "function update() { this is not javascript }";
+    bad["scripts/bad.js"].assign(js.begin(), js.end());
+    const PackReport rb = checkPackage(writeZip(bad));
+    auto says = [&](const char* what) { return std::any_of(rb.errors.begin(), rb.errors.end(), [&](const std::string& e) { return e.find(what) != std::string::npos; }); };
+    CHECK(!rb.ok() && says("nope.png") && says("NOPE") && says("NoPart") && says("script"));
+    CHECK(says("params[0]") && says("params[1]"));   // (a param needs a name; its default is a number)
+    CHECK(std::any_of(rb.warnings.begin(), rb.warnings.end(), [](const std::string& w) { return w.find("colour") != std::string::npos; }));
+    bad.erase("avatar.json");
+    CHECK(!checkPackage(writeZip(bad)).ok());
+    std::printf("[ ok ] packaging\n");
+}
+
+static void testWorldSession() {
+    // the test world hosted: the button pressed by one player opens the door for both
+    std::vector<uint8_t> wd;
+    CHECK(buildWorld("assets/worlds/test", wd).ok());
+    const std::string dir = (fs::temp_directory_path() / ("spatia-world-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    const std::string path = dir + "/test.world";
+    CHECK(writeFileBytes(path, wd));
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false, cfg.level = path;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined && !sb.worldPoses.empty(); }));
+    WorldEntities w;
+    CHECK(w.load(Files([&] { Files f; readZip(wd, f, err); return f; }())["world.forma"], err));
+    int door = -1, button = -1;
+    for (int i = 0; i < int(w.entities.size()); ++i) {
+        if (w.entities[size_t(i)].props.targetname == "door") door = i;
+        if (w.entities[size_t(i)].props.targetname == "button") button = i;
+    }
+    CHECK(door >= 0 && button >= 0 && !w.usable(door) && w.usable(button));   // (the door is the button's: only it opens it)
+    sb.worldPoses.clear();
+    sa.worldUse(door);   // (not pressable by hand: nothing)
+    pump(host, {&sa, &sb}, [&] { return false; }, 0.3);
+    bool doorMoved = false;
+    for (auto& [i, p] : sb.worldPoses) doorMoved = doorMoved || int(i) == door;
+    CHECK(!doorMoved);
+    sa.worldUse(button);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (auto& [i, p] : sb.worldPoses)
+            if (int(i) == door && p.b == 1) return true;   // (on its way to "open")
+        return false;
+    }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] world session\n");
+}
+
+static void testPropSession() {
+    // the button box: packed and checked; placed in the air it falls to the floor; its button, pressed by one player,
+    // raises its flag for the other
+    std::vector<uint8_t> pd;
+    const PackReport pr = buildProp("assets/props/buttonbox", pd);
+    CHECK(pr.ok());
+    PackKind kind = PackKind::Unknown;
+    CHECK(checkPackage(pd, &kind).ok() && kind == PackKind::Prop);
+    PropConfig pc;
+    std::vector<uint8_t> forma;
+    std::vector<std::pair<std::string, std::string>> scripts;
+    CHECK(readProp(pd, pc, forma, scripts) && pc.gravity && pc.mass == 2 && !forma.empty() && scripts.size() == 1);
+    {   // a broken one: a mass out of range, a script that won't compile
+        Files f;
+        std::string e;
+        CHECK(readZip(pd, f, e));
+        std::string j(f["prop.json"].begin(), f["prop.json"].end());
+        j.replace(j.find("\"mass\": 2"), 9, "\"mass\": -5");
+        f["prop.json"].assign(j.begin(), j.end());
+        const std::string bad = "on(\"start\", function ( {";
+        f["scripts/box.js"].assign(bad.begin(), bad.end());
+        const PackReport br = checkPackage(writeZip(f));
+        bool massErr = false, scriptErr = false;
+        for (const auto& er : br.errors) massErr = massErr || er.find("mass") != std::string::npos, scriptErr = scriptErr || er.find("box.js") != std::string::npos;
+        CHECK(!br.ok() && massErr && scriptErr);
+    }
+    const std::string dir = (fs::temp_directory_path() / ("spatia-prop-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined; }));
+    Transform xf;
+    xf.pos = {0, 1.5f, -1};
+    sa.placeProp(pd, xf);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.props.empty() && !sb.propPoses.empty(); }));
+    // it falls, and comes to rest on the flat world's floor (its box's bottom at y 0)
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.props.empty() && std::fabs(sb.props.begin()->second.xf.pos.y) < 0.02f; }, 5));
+    const uint32_t id = sb.props.begin()->first;
+    WorldEntities w;
+    CHECK(w.load(forma, err));
+    int button = -1, flag = -1;
+    for (int i = 0; i < int(w.entities.size()); ++i) {
+        if (w.entities[size_t(i)].props.targetname == "button") button = i;
+        if (w.entities[size_t(i)].props.targetname == "flag" && flag < 0) flag = i;
+    }
+    CHECK(button >= 0 && flag >= 0 && w.usable(button) && !w.usable(flag));
+    sb.propPoses.clear();
+    sa.propUse(id, button);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& p : sb.propPoses)
+            if (p.prop == id && int(p.entity) == flag && p.pose.b == 1) return true;   // (on its way "up")
+        return false;
+    }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] prop session\n");
+}
+
+static void testAvatarHeights() {
+    // heights within the host's limits (100 .. 200 cm by default): asked too tall, it is the tallest; as made, the
+    // default avatar's own height; the admin lowering the limit brings everyone within it, told to all
+    Policy pol;
+    CHECK(avatarHeightCm(pol, 170, 0) == 170 && avatarHeightCm(pol, 450, 0) == 200 && avatarHeightCm(pol, 30, 0) == 100 &&
+          avatarHeightCm(pol, 170, 250) == 200 && avatarHeightCm(pol, 170, 120) == 120);
+    const std::string dir = (fs::temp_directory_path() / ("spatia-height-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined && sa.myHeightCm > 0; }));
+    ModelStats ds;
+    CHECK(modelStats(defaultAvatarForma(), ds, err));
+    const float made = std::clamp(ds.size.y * 100, 100.0f, 200.0f);
+    CHECK(std::fabs(sa.myHeightCm - made) < 0.5f);
+    sa.setHeight(250);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (auto& [id, p] : sb.peers)
+            if (p.name == "A" && std::fabs(p.heightCm - 200) < 0.01f) return std::fabs(sa.myHeightCm - 200) < 0.01f;
+        return false;
+    }));
+    Policy lower = host.policy();
+    lower.maxAvatarCm = 150;
+    host.setPolicy(lower);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (auto& [id, p] : sa.peers)
+            if (p.name == "B" && p.heightCm <= 150.01f) return sa.myHeightCm <= 150.01f && sa.policy.maxAvatarCm == 150;
+        return false;
+    }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] avatar heights\n");
+}
+
+static void testCharacters() {
+    // a character is one sealed .character file: made, changed, exported, imported elsewhere, refused when tampered with
+    const std::string dir = (fs::temp_directory_path() / ("spatia-chars-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir + "/one"), fs::create_directories(dir + "/two");
+    setenv("SPATIA_DATA", (dir + "/one").c_str(), 1);
+    std::string err;
+    auto c = characters::create("Davy Jones", err);
+    CHECK(c && fs::is_regular_file(c->file()) && !c->uuid.empty() && !c->hasAvatar());
+    CHECK(characters::list().size() == 1);
+    // an avatar put in it: an .avatar as it is
+    std::vector<uint8_t> av;
+    CHECK(buildAvatar("assets/avatars/sample", av).ok());
+    CHECK(writeFileBytes(dir + "/Sample.avatar", av));
+    CHECK(characters::setAvatar(*c, dir + "/Sample.avatar", err));
+    CHECK(c->avatarName == "Sample.avatar" && c->hasAvatar());
+    CHECK(characters::setHeight(*c, 150));
+    {
+        Files f;
+        std::vector<uint8_t> bytes;
+        CHECK(readFileBytes(c->file(), bytes, 300u << 20) && readZip(bytes, f, err, 300u << 20, 16));
+        CHECK(f.count("character.json") && f.count("identity.key") && f.count("character.sig") && f.count("Sample.avatar"));
+        CHECK(f["Sample.avatar"] == av);
+    }
+    const std::string uuid = c->uuid;
+    // its file read again from scratch (the opened folder gone): the same
+    fs::remove_all(dir + "/one/characters/.open");
+    auto l = characters::list();
+    CHECK(l.size() == 1 && l[0].name == "Davy Jones" && l[0].heightCm == 150 && l[0].avatarName == "Sample.avatar" && l[0].uuid == uuid && l[0].hasAvatar());
+    CHECK(characters::exportTo(l[0], dir + "/davy.character", err));
+    // imported on another machine: the same signature
+    setenv("SPATIA_DATA", (dir + "/two").c_str(), 1);
+    auto in = characters::importFile(dir + "/davy.character", err);
+    CHECK(in && in->uuid == uuid && in->name == "Davy Jones" && in->hasAvatar());
+    {
+        Identity id;
+        CHECK(in && id.loadOrCreate(in->keyPath(), err) && uuidFromKey(id.publicKey()) == uuid);
+    }
+    CHECK(!characters::importFile(dir + "/davy.character", err));   // (twice: it is here already)
+    // tampered with: its name changed without its key's seal
+    {
+        Files f;
+        std::vector<uint8_t> bytes;
+        readFileBytes(dir + "/davy.character", bytes, 300u << 20);
+        readZip(bytes, f, err, 300u << 20, 16);
+        std::string m(f["character.json"].begin(), f["character.json"].end());
+        m.replace(m.find("Davy Jones"), 10, "Evil Jones");
+        f["character.json"] = std::vector<uint8_t>(m.begin(), m.end());
+        writeFileBytes(dir + "/evil.character", writeZip(f));
+        setenv("SPATIA_DATA", (dir + "/three").c_str(), 1);
+        CHECK(!characters::importFile(dir + "/evil.character", err) && err.find("seal") != std::string::npos);
+        CHECK(!characters::importFile(dir + "/Sample.avatar", err));   // (not a character at all)
+    }
+    // a character kept the old way (a folder) is made into a file, its signature kept
+    setenv("SPATIA_DATA", (dir + "/four").c_str(), 1);
+    {
+        fs::create_directories(dir + "/four/characters/old");
+        Identity id;
+        CHECK(id.loadOrCreate(dir + "/four/characters/old/identity.key", err));
+        writeFileBytes(dir + "/four/characters/old/character.json", std::vector<uint8_t>({'{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'O', '"', '}'}));
+        auto m = characters::list();
+        CHECK(m.size() == 1 && m[0].name == "O" && m[0].uuid == uuidFromKey(id.publicKey()) && fs::is_regular_file(m[0].file()));
+        CHECK(!fs::exists(dir + "/four/characters/old"));
+        CHECK(characters::remove(m[0]) && characters::list().empty());
+    }
+    // the libraries: an avatar imported (checked), listed, found, deleted; the game's own kept
+    {
+        std::string out;
+        CHECK(library::importFile(LibKind::Avatar, dir + "/Sample.avatar", out, err) && fs::is_regular_file(out));
+        CHECK(library::list(LibKind::Avatar, "", "sam").size() == 1 && library::list(LibKind::Avatar, "", "zzz").empty());
+        CHECK(!library::importFile(LibKind::Avatar, dir + "/davy.character", out, err));
+        auto items = library::list(LibKind::Avatar, "");
+        CHECK(items.size() == 1 && library::remove(items[0], err) && library::list(LibKind::Avatar, "").empty());
+        LibItem builtIn{dir + "/Sample.avatar", "Sample", true};
+        CHECK(!library::remove(builtIn, err) && fs::exists(dir + "/Sample.avatar"));
+        // instances: saved, listed, removed
+        Instance i;
+        i.name = "My place", i.cfg.port = 4242, i.cfg.password = "pw", i.lastPlayed = nowText();
+        CHECK(instances::save(i) && !i.id.empty());
+        auto all = instances::list();
+        CHECK(all.size() == 1 && all[0].name == "My place" && all[0].cfg.port == 4242 && all[0].cfg.password == "pw");
+        CHECK(instances::remove(all[0]) && instances::list().empty());
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] characters, libraries, instances\n");
+}
+
+static void testLevelChange() {
+    // the admin changes the world: everyone there is told the new level, and the host plays its entities
+    std::vector<uint8_t> wd;
+    CHECK(buildWorld("assets/worlds/test", wd).ok());
+    const std::string dir = (fs::temp_directory_path() / ("spatia-level-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    CHECK(writeFileBytes(dir + "/test.world", wd));
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;   // (the flat world first)
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err));
+    CHECK(pump(host, {&sa}, [&] { return sa.state() == Session::State::Joined; }));
+    CHECK(sa.levelHash.empty());
+    CHECK(!host.setLevel(dir + "/missing.world", err));   // (can't be read: nothing changes)
+    CHECK(host.config().level.empty());
+    CHECK(host.setLevel(dir + "/test.world", err));
+    CHECK(pump(host, {&sa}, [&] { return !sa.levelHash.empty() && assets::has(sa.levelHash) && !sa.worldPoses.empty(); }));
+    CHECK(sa.levelHash == sha256Hex(wd));
+    CHECK(host.setLevel("", err));   // back to the flat world
+    CHECK(pump(host, {&sa}, [&] { return sa.levelHash.empty(); }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] the world changed\n");
+}
+
+static void testScreenAddress() {
+    // a browser for everyone: anyone may take it to another page; only its owner moves it
+    const std::string dir = (fs::temp_directory_path() / ("spatia-screen-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined && sa.peers.size() == 1; }));
+    Screen sc;
+    sc.kind = ScreenKind::Browser, sc.url = "https://www.youtube.com/", sc.shared = true;
+    sc.xf.pos = {1, 2, 3};
+    sa.placeScreen(sc);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1 && sa.screens.size() == 1; }));
+    Screen theirs = sb.screens.begin()->second;
+    theirs.url = "https://en.wikipedia.org/";
+    theirs.xf.pos = {9, 9, 9};   // (B may not move it: only its address goes)
+    sb.updateScreen(theirs);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.screens.begin()->second.url == "https://en.wikipedia.org/"; }));
+    pump(host, {&sa, &sb}, [&] { return false; }, 0.2);
+    CHECK(sa.screens.begin()->second.xf.pos.x == 1 && sb.screens.begin()->second.xf.pos.x == 1);   // (B's own copy put back too)
+    CHECK(sb.screens.begin()->second.url == "https://en.wikipedia.org/");
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] a screen's address\n");
+}
+
+static std::string httpCall(uint16_t port, const std::string& text) {
+    sock::startup();
+    const int fd = int(socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in a{};
+    a.sin_family = AF_INET, a.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0) return sock::closeSocket(fd), "";
+    ::send(fd, text.data(), int(text.size()), sock::NO_SIGPIPE);
+    std::string out;
+    char buf[4096];
+    for (int n; (n = int(::recv(fd, buf, sizeof buf, 0))) > 0;) out.append(buf, size_t(n));
+    sock::closeSocket(fd);
+    return out;
+}
+
+static void testApi() {
+    // the local API: only with the token; only private callers; requests answered by the game's thread
+    CHECK(privateAddress("127.0.0.1") && privateAddress("192.168.1.40") && privateAddress("10.0.0.7") && privateAddress("172.20.1.1"));
+    CHECK(!privateAddress("8.8.8.8") && !privateAddress("172.32.0.1") && !privateAddress("192.169.0.1") && !privateAddress("nonsense"));
+    ApiRequest r;
+    std::string tok;
+    CHECK(parseHttpRequest("POST /api/v1/emotion/?name=Big%20Smile&on=1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer abc\r\nContent-Length: 2\r\n\r\n{}", r, tok));
+    CHECK(r.method == "POST" && r.path == "/api/v1/emotion" && r.query["name"] == "Big Smile" && r.query["on"] == "1" && r.body == "{}" && tok == "abc");
+    CHECK(!parseHttpRequest("POST /x HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}", r, tok));   // (not all of it yet)
+    ApiServer api;
+    std::string err;
+    CHECK(!api.start(0, false, "short", err));   // (a real token is needed)
+    const std::string token = "0123456789abcdef0123456789abcdef";
+    CHECK(api.start(0, false, token, err) && api.port() != 0);
+    std::atomic<bool> stop{false};
+    std::thread game([&] {   // (the game's side: answering between "frames")
+        while (!stop) {
+            api.serve([](const ApiRequest& q) {
+                if (q.path == "/api/v1/echo") return ApiResponse{200, R"({"ok":true,"name":")" + q.query.at("name") + "\"}"};
+                return ApiResponse{404, R"({"ok":false})"};
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    CHECK(httpCall(api.port(), "GET /api/v1/echo?name=a HTTP/1.1\r\n\r\n").rfind("HTTP/1.1 401", 0) == 0);   // (no token)
+    CHECK(httpCall(api.port(), "GET /api/v1/echo?name=a&token=wrong HTTP/1.1\r\n\r\n").rfind("HTTP/1.1 401", 0) == 0);
+    const std::string ok = httpCall(api.port(), "GET /api/v1/echo?name=Happy HTTP/1.1\r\nAuthorization: Bearer " + token + "\r\n\r\n");
+    CHECK(ok.rfind("HTTP/1.1 200", 0) == 0 && ok.find(R"("name":"Happy")") != std::string::npos);
+    CHECK(httpCall(api.port(), "GET /api/v1/echo?name=Q&token=" + token + " HTTP/1.1\r\n\r\n").rfind("HTTP/1.1 200", 0) == 0);
+    CHECK(httpCall(api.port(), "GET /nope?token=" + token + " HTTP/1.1\r\n\r\n").rfind("HTTP/1.1 404", 0) == 0);
+    CHECK(httpCall(api.port(), "garbage\r\n\r\n").rfind("HTTP/1.1 400", 0) == 0);
+    stop = true;
+    game.join();
+    api.stop();
+    CHECK(!api.running());
+    std::printf("[ ok ] the local API\n");
+}
+
+static void testHostileJson() {
+    // an avatar.json (or a character's manifest) with every value of the wrong kind: read, never a crash
+    nlohmann::json box = nlohmann::json::parse([] { auto b = boxForma(0.5, 0.5, 1.7); return std::string(b.begin(), b.end()); }());
+    box["avatar"] = nlohmann::json::parse(R"({
+        "scale": "big", "rotate": [1, "x", 3], "blink": 5, "shapes": {"a": "b"},
+        "physics": {"x": {"stiffness": "hard", "chain": "yes"}},
+        "toggles": [{"name": 3, "default": "on", "expression": 1, "shapes": {"a": "b"}}, {"name": "t", "default": 1}],
+        "sliders": [{"name": "s", "shape": 4, "default": "half", "hue": "Body"}],
+        "choices": [{"name": "c", "default": "first", "options": [{"name": 1}, 7]}, {"name": "d", "default": 1e300, "options": [{}]}],
+        "puppets": [{"name": "p", "right": {"bones": {"Hips": "x"}}}],
+        "params": [{"default": "x"}, {"name": "q", "default": [1]}],
+        "lights": [{"name": "l", "bone": 2, "intensity": "lots", "default": "on", "switch": 0}],
+        "attachments": [{"name": "a", "model": 5, "scale": "huge", "center": "yes"}]})");
+    const std::string text = box.dump();
+    Model m;
+    std::string err;
+    bool threw = false;
+    try {
+        loadModel(std::vector<uint8_t>(text.begin(), text.end()), m, err);
+    } catch (...) {
+        threw = true;
+    }
+    CHECK(!threw);
+    // a .character whose manifest names its key as a number
+    Files f;
+    const std::string man = R"({"format": "Spatia character", "name": "x", "publicKey": 12})";
+    f["character.json"].assign(man.begin(), man.end());
+    f["identity.key"] = {'k'};
+    f["character.sig"] = {'s'};
+    Character c;
+    std::vector<uint8_t> key, avatar;
+    threw = false;
+    try {
+        CHECK(!characters::read(writeZip(f), c, key, avatar, err));
+    } catch (...) {
+        threw = true;
+    }
+    CHECK(!threw);
+    std::printf("[ ok ] files of the wrong kinds\n");
+}
+
+// finger tracking: hands built joint by joint as OpenXR gives them, bent by known angles, read back
+static void testHandJoints() {
+    struct Q { float x, y, z, w; };
+    auto mul = [](Q a, Q b) {
+        return Q{a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                 a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    };
+    auto rx = [](float a) { return Q{std::sin(a / 2), 0, 0, std::cos(a / 2)}; };
+    auto ry = [](float a) { return Q{0, std::sin(a / 2), 0, std::cos(a / 2)}; };
+    auto fwd = [&](Q q) {   // (-Z turned by q)
+        const Q r = mul(mul(q, {0, 0, -1, 0}), {-q.x, -q.y, -q.z, q.w});
+        return std::array<float, 3>{r.x, r.y, r.z};
+    };
+    auto set = [](HandJoint& j, std::array<float, 3> p, Q q) {
+        j.p[0] = p[0], j.p[1] = p[1], j.p[2] = p[2], j.q[0] = q.x, j.q[1] = q.y, j.q[2] = q.z, j.q[3] = q.w;
+    };
+    // a hand palm down, the fingers ahead (-Z): each finger's knuckle bend, its two joints', its spread; the thumb's two
+    auto make = [&](bool right, const float bends[5][3], const float spread[5], Q base) {
+        HandJoint j[HAND_JOINTS];
+        const float side = right ? 1.0f : -1.0f;   // (the little finger's side: +X on the right hand)
+        auto place = [&](std::array<float, 3> p) {   // (the whole hand turned by base)
+            const Q r = mul(mul(base, {p[0], p[1], p[2], 0}), {-base.x, -base.y, -base.z, base.w});
+            return std::array<float, 3>{r.x, r.y, r.z};
+        };
+        set(j[0], place({0, 0, -0.04f}), base), set(j[1], place({0, 0, 0}), base);
+        // the thumb: out on its side, pointing ahead and out
+        Q q = mul(ry(0.6f * side), Q{0, 0, 0, 1});
+        std::array<float, 3> at{-0.03f * side, 0, -0.01f};
+        const float tl[3] = {0.04f, 0.035f, 0.03f};
+        for (int k = 0; k < 4; ++k) {
+            set(j[2 + k], place(at), mul(base, q));
+            if (k < 3) {
+                const auto d = fwd(q);
+                at = {at[0] + d[0] * tl[k], at[1] + d[1] * tl[k], at[2] + d[2] * tl[k]};
+                if (k < 2) q = mul(q, rx(-bends[0][k + 1]));   // (the bends at the proximal joint and the distal one)
+            }
+        }
+        for (int f = 1; f < 5; ++f) {
+            const float x = (-0.025f + 0.018f * float(f - 1)) * side, len[4] = {0.08f, 0.045f, 0.028f, 0.022f};
+            std::array<float, 3> p{x, 0, 0};
+            Q fq{0, 0, 0, 1};
+            for (int k = 0; k < 5; ++k) {
+                set(j[6 + (f - 1) * 5 + k], place(p), mul(base, fq));
+                if (k == 4) break;
+                const auto d = fwd(fq);
+                p = {p[0] + d[0] * len[k], p[1] + d[1] * len[k], p[2] + d[2] * len[k]};
+                if (k < 3) fq = mul(fq, mul(k == 0 ? ry(spread[f] * side) : Q{0, 0, 0, 1}, rx(-bends[f][k])));
+            }
+        }
+        return readHand(j, right);
+    };
+    const float full[3] = {1.45f, 1.65f, 1.25f};
+    for (bool right : {false, true})
+        for (Q base : {Q{0, 0, 0, 1}, mul(ry(1.1f), rx(-0.7f))}) {   // (as held, and the whole hand turned about)
+            const float none[5][3] = {}, nospread[5] = {};
+            HandReading open = make(right, none, nospread, base);
+            bool flat = true;
+            for (int f = 0; f < 5; ++f)
+                for (int k = 0; k < 3; ++k) flat = flat && open.curl[f][k] < 0.02f;
+            CHECK(flat);
+            CHECK(!open.pinch && !open.fist);
+            // each joint bent by its own angle: read back as its share
+            const float bends[5][3] = {{0, 0.45f, 0.6f}, {0.5f, 0.8f, 0.3f}, {1.0f, 1.2f, 0.9f}, {1.2f, 1.4f, 1.0f}, {1.3f, 1.5f, 1.1f}};
+            HandReading r = make(right, bends, nospread, base);
+            bool same = std::fabs(r.curl[0][1] - 0.45f / 0.9f) < 0.02f && std::fabs(r.curl[0][2] - 0.6f / 1.0f) < 0.02f;
+            for (int f = 1; f < 5; ++f)
+                for (int k = 0; k < 3; ++k) same = same && std::fabs(r.curl[f][k] - bends[f][k] / full[k]) < 0.02f;
+            CHECK(same);
+            CHECK(r.fist);
+            // spread: the index finger towards the thumb, the little one away from it, on either hand
+            const float sp[5] = {0, 0.2f, 0, 0, -0.2f};
+            HandReading s = make(right, none, sp, base);
+            CHECK(s.splay[1] > 0.4f && s.splay[4] < -0.4f && std::fabs(s.splay[2]) < 0.05f);
+        }
+    // the thumb folded across the palm (its tip at the ring finger's knuckle): its base curled, and pinching
+    {
+        HandJoint j[HAND_JOINTS];
+        j[1].p[2] = 0;                                                    // wrist
+        j[12].p[0] = -0.007f, j[12].p[2] = -0.08f;                         // middle knuckle
+        j[17].p[0] = 0.011f, j[17].p[2] = -0.08f;                          // ring knuckle
+        j[5].p[0] = 0.008f, j[5].p[1] = -0.02f, j[5].p[2] = -0.075f;        // thumb tip
+        j[10].p[0] = 0.4f;                                                 // index tip far
+        HandReading r = readHand(j, true);
+        CHECK(r.curl[0][0] > 0.95f && !r.pinch);
+        j[10].p[0] = 0.015f, j[10].p[1] = -0.02f, j[10].p[2] = -0.075f;
+        CHECK(readHand(j, true).pinch);
+    }
+}
+
+// signed packages (pack_sign): who made it, and that nothing in it changed since; the creator's project round trip
+static void testSigning() {
+    const std::string dir = (fs::temp_directory_path() / ("spatia-sign-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    std::vector<uint8_t> av;
+    CHECK(buildAvatar("assets/avatars/sample", av).ok());
+    Files f;
+    CHECK(readZip(av, f, err));
+    Identity id;
+    CHECK(id.generate());
+    signPackage(f, id, "Tester");
+    PackSignature s = verifyPackage(f);
+    CHECK(s.state == PackSignature::Valid && s.signer == "Tester" && s.uuid == uuidFromKey(id.publicKey()));
+    PackReport r = checkPackage(writeZip(f));
+    CHECK(r.ok() && std::any_of(r.info.begin(), r.info.end(), [](const std::string& i) { return i.find("signed by Tester") != std::string::npos; }));
+    CHECK(std::none_of(r.warnings.begin(), r.warnings.end(), [](const std::string& w) { return w.find("signature") != std::string::npos; }));
+    // changed after signing: a byte of a file, a file added, another name put on it: broken, and the package refused
+    Files t = f;
+    t["avatar.json"].push_back(' ');
+    CHECK(verifyPackage(t).state == PackSignature::Broken && !checkPackage(writeZip(t)).ok());
+    t = f;
+    t["extra.txt"] = {'x'};
+    CHECK(verifyPackage(t).state == PackSignature::Broken);
+    t = f;
+    {
+        std::string js(t[SIGNATURE_FILE].begin(), t[SIGNATURE_FILE].end());
+        js.replace(js.find("Tester"), 6, "Mallory");
+        t[SIGNATURE_FILE].assign(js.begin(), js.end());
+    }
+    CHECK(verifyPackage(t).state == PackSignature::Broken);
+    unsign(t);
+    CHECK(verifyPackage(t).state == PackSignature::None && checkPackage(writeZip(t)).ok());
+    // with a character's own key (its file): the same uuid it joins hosts with
+    auto maker = characters::create("Maker", err);
+    CHECK(maker.has_value());
+    if (maker) {
+        Files g = f;
+        CHECK(signWithCharacter(g, maker->file(), err, &s) && s.state == PackSignature::Valid && s.signer == "Maker" && s.uuid == maker->uuid);
+        CHECK(!signWithCharacter(g, dir + "/nope.character", err));
+    }
+
+    // the creator: an avatar made from a .forma, its manifest changed, saved signed, opened again
+    const std::string model = dir + "/bot.forma";
+    std::vector<uint8_t> forma = defaultAvatarForma();
+    CHECK(writeFileBytes(model, forma));
+    Project p;
+    CHECK(Project::create(PackKind::Avatar, model, p, err));
+    CHECK(p.kind == PackKind::Avatar && p.modelFile() == "bot.forma" && p.files.count("bot.forma") && p.check().ok());
+    nlohmann::json m = p.manifest();
+    m["scale"] = 1.1;
+    p.setManifest(m);
+    PackReport saved;
+    CHECK(maker && p.save(dir + "/bot.avatar", maker->file(), saved, err) && saved.ok() && !p.dirty && p.signature.state == PackSignature::Valid);
+    Project q;
+    CHECK(Project::open(dir + "/bot.avatar", q, err) && q.kind == PackKind::Avatar && q.signature.signer == "Maker");
+    CHECK(q.manifest().value("scale", 0.0) == 1.1 && !q.files.count(SIGNATURE_FILE));
+    // Forma saved the model again: read again, the manifest kept
+    q.modelSource = model;
+    forma.insert(forma.end() - 1, ' ');   // (still the same model, other bytes)
+    CHECK(writeFileBytes(model, forma) && q.reloadModel(err) && q.files.at("bot.forma") == forma);
+    CHECK(q.manifest().value("scale", 0.0) == 1.1 && q.dirty && q.signature.state == PackSignature::None);
+    // a world from a level; a prop from a model; files in and out
+    Project w;
+    CHECK(Project::create(PackKind::World, model, w, err) && w.modelFile() == "bot.forma" && w.check().ok());
+    CHECK(!Project::create(PackKind::World, dir + "/bot.avatar", w, err));   // (a level is a .forma)
+    Project pr;
+    CHECK(Project::create(PackKind::Prop, model, pr, err) && pr.kind == PackKind::Prop && pr.check().ok());
+    CHECK(writeFileBytes(dir + "/note.txt", {'h', 'i'}) && pr.addFile(dir + "/note.txt", "docs/note.txt", err) && pr.files.count("docs/note.txt"));
+    CHECK(!pr.addFile(dir + "/note.txt", "../up.txt", err) && !pr.addFile(dir + "/note.txt", SIGNATURE_FILE, err));
+    pr.removeFile("docs/note.txt");
+    CHECK(!pr.files.count("docs/note.txt"));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] signing\n");
+}
+
+// a player new to a host, with nothing in its cache: the host sends it the world, the other players' avatars and the
+// props placed, and it keeps them in its own cache (each of the three here has a data folder, so a cache, of its own,
+// as separate machines would: the cache's place is read from SPATIA_DATA at each call)
+
+static void testRayPick() {
+    // what a ray points at is what is drawn: a part met by its triangles, not its box; pressed only when nothing
+    // solid is before it
+    using namespace pick;
+    auto box = [](std::vector<Tri>& out, vec3 a, vec3 b) {   // (a box's 12 triangles)
+        const vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {a.x, a.y, b.z}, {b.x, a.y, b.z}, {a.x, b.y, b.z}, {b.x, b.y, b.z}};
+        const int q[6][4] = {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}};
+        for (auto& f : q)
+            for (int k : {1, 2}) {
+                Tri t;
+                const vec3 p[3] = {c[f[0]], c[f[k]], c[f[k + 1]]};
+                for (int i = 0; i < 3; ++i) t.a[i] = (&p[0].x)[i], t.b[i] = (&p[1].x)[i], t.c[i] = (&p[2].x)[i];
+                out.push_back(t);
+            }
+    };
+    // an L: a post (x 0..0.2, y 0..2) and a foot (x 0..1, y 0..0.2); its box holds the empty corner (1, 1)
+    std::vector<Tri> L;
+    box(L, {0, 0, 0}, {0.2f, 2, 0.2f});
+    box(L, {0, 0, 0}, {1, 0.2f, 0.2f});
+    const vec3 lo{0, 0, 0}, hi{1, 2, 0.2f};
+    const mat4 id;
+    CHECK(rayPart(L, lo, hi, id, {0.8f, 1.5f, 5}, {0, 0, -1}, 50) < 0);                      // (the empty corner: missed)
+    CHECK(std::fabs(rayPart(L, lo, hi, id, {0.1f, 1.5f, 5}, {0, 0, -1}, 50) - 4.8f) < 1e-4f); // (the post: its face)
+    CHECK(rayPart(L, lo, hi, id, {0.1f, 1.5f, 5}, {0, 0, -1}, 4) < 0);                       // (out of reach)
+    // placed (moved 10 on x, twice as big): the world's ray, its distance in the world
+    const mat4 xf = mat4::translate({10, 0, 0}) * mat4::scale(2.0f), inv = mat4::scale(0.5f) * mat4::translate({-10, 0, 0});
+    CHECK(std::fabs(rayPart(L, lo, hi, inv, {10.2f, 3, 5}, {0, 0, -1}, 50) - 4.6f) < 1e-4f);
+    CHECK(rayPart(L, lo, hi, inv, {11.6f, 3, 5}, {0, 0, -1}, 50) < 0);
+    (void)xf;
+    // pressing: the nearest usable part, nothing solid before it (a flush button still counts)
+    float at = 0;
+    CHECK(pressed({{1, true, 1.2f}, {2, true, 1.5f}}, -1, 4, &at) == 1 && std::fabs(at - 1.2f) < 1e-6f);
+    CHECK(pressed({{1, true, 1.5f}}, 1.0f, 4) == -1);                 // (behind a wall)
+    CHECK(pressed({{1, true, 1.02f}}, 1.0f, 4) == 1);                 // (flush on the wall)
+    CHECK(pressed({{1, true, 1.0f}, {3, false, 0.8f}}, -1, 4) == -1); // (a door before it)
+    CHECK(pressed({{1, true, 5.0f}}, -1, 4) == -1);                   // (out of reach)
+    CHECK(pressed({{2, true, 2.0f}, {1, true, 1.9f}}, 2.5f, 4) == 1);
+    std::printf("[ ok ] ray picking\n");
+}
+
+static void testFreshClientGetsAssets() {
+    const std::string root = (fs::temp_directory_path() / ("spatia-fresh-" + std::to_string(std::rand()))).string();
+    const std::string H = root + "/host", A = root + "/a", B = root + "/b";
+    for (const auto& d : {H, A, B}) fs::create_directories(d);
+    auto as = [](const std::string& d) { setenv("SPATIA_DATA", d.c_str(), 1); };
+    std::vector<uint8_t> wd, av, pd;
+    CHECK(buildWorld("assets/worlds/test", wd).ok() && buildAvatar("assets/avatars/sample", av).ok() && buildProp("assets/props/buttonbox", pd).ok());
+    CHECK(writeFileBytes(H + "/test.world", wd));
+    std::string err;
+    as(A);
+    auto ca = characters::create("A", err);
+    as(B);
+    auto cb = characters::create("B", err);
+    as(H);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false, cfg.level = H + "/test.world";
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    as(A);
+    CHECK(ca && sa.connect("127.0.0.1", host.port(), "A", ca->keyPath(), "", err));
+    as(B);
+    CHECK(cb && sb.connect("127.0.0.1", host.port(), "B", cb->keyPath(), "", err));
+    // each one ticked as itself (its own cache)
+    auto run = [&](const std::function<bool()>& done, double most = 10) {
+        const double end = clock0() + most;
+        while (clock0() < end) {
+            const double now = clock0();
+            as(H), host.tick(now);
+            as(B), sb.tick(now);
+            as(A), sa.tick(now);
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    CHECK(run([&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined; }));
+    as(B);
+    sb.offerAvatar(av);
+    Transform xf;
+    xf.pos = {0, 0.5f, -1};
+    sb.placeProp(pd, xf);
+    const std::string avHash = sha256Hex(av), propHash = sha256Hex(pd);
+    as(A);
+    CHECK(!assets::has(sha256Hex(wd)) && !assets::has(avHash) && !assets::has(propHash));   // (A has none of them)
+    // A wants what it sees: the level, B's avatar, the prop; asked of the host, sent in pieces, kept
+    CHECK(run([&] {
+        as(A);
+        bool all = !sa.levelHash.empty() && sa.want(sa.levelHash);
+        auto pb = std::find_if(sa.peers.begin(), sa.peers.end(), [](const auto& kv) { return kv.second.name == "B"; });
+        all = pb != sa.peers.end() && pb->second.avatarHash == avHash && sa.want(avHash) && all;
+        all = !sa.props.empty() && sa.props.begin()->second.hash == propHash && sa.want(propHash) && all;
+        return all;
+    }, 20));
+    as(A);
+    std::vector<uint8_t> got;
+    CHECK(assets::get(sha256Hex(wd), got) && got == wd);
+    CHECK(assets::get(avHash, got) && got == av);
+    CHECK(assets::get(propHash, got) && got == pd);
+    CHECK(fs::exists(A + "/cache/assets/" + avHash + ".forma"));   // (in A's own cache)
+    as(H);
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::printf("[ ok ] a new player gets the world, avatars and props from the host, into its cache\n");
+}
+
+int main() {
+    testRayPick();
+    testFreshClientGetsAssets();
+    testSigning();
+    testHostileJson();
+    testHandJoints();
+    testApi();
+    testScreenAddress();
+    testCharacters();
+    testLevelChange();
+    testAvatarHeights();
+    testPackaging();
+    testWorldSession();
+    testPropSession();
+    testLipsync();
+    testModels();
+    testPolicy();
+    testSessions();
+    std::printf("%d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

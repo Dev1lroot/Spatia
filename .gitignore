@@ -1,0 +1,9 @@
+build/
+compile_commands.json
+.cache/
+# avatars of your own (user content: never published) stay out; only the public ones are tracked. Tests of your
+# own avatars go in tests/private (compiled in only where it is)
+assets/avatars/*
+!assets/avatars/default.forma
+!assets/avatars/sample/
+tests/private/

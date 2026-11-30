@@ -1,0 +1,8 @@
+{
+  "name": "Button box",
+  "author": "Dev1lroot",
+  "description": "Press its red button: its flag goes up (and down again).",
+  "model": "buttonbox.forma",
+  "physics": { "mass": 2, "friction": 0.6, "bounce": 0.3 },
+  "scripts": ["box.js"]
+}

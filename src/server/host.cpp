@@ -1,0 +1,1034 @@
+#include "server/host.hpp"
+#include "common/model.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include "common/archive.hpp"
+#include <nlohmann/json.hpp>
+
+namespace spatia {
+
+namespace {
+constexpr double IDLE_TIMEOUT = 30;     // seconds without a word: gone
+constexpr double GREET_TIMEOUT = 10;    // to say who they are
+constexpr size_t SEND_WINDOW = 1u << 20;   // what may wait unsent to one player before more asset chunks are queued
+constexpr size_t MAX_UPLOADS = 4;       // assets coming from one player at once
+}
+
+Host::Host() = default;
+Host::~Host() { stop(); }
+
+bool Host::start(const HostConfig& cfg, std::string& error, const std::string& bindAddr) {
+    stop();
+    cfg_ = cfg;
+    bans_.file = bansFile;
+    bans_.load();
+    serverId_ = toHex(randomBytes(16).data(), 16);
+    {   // (the default avatar's height as made: those who wear it are sized from it)
+        ModelStats ds;
+        std::string derr;
+        if (modelStats(defaultAvatarForma(), ds, derr) && ds.size.y > 0.1f) defaultMadeCm_ = ds.size.y * 100;
+    }
+    if (!loadLevel(cfg_.level, error)) return false;
+    if (!listener_.listen(bindAddr, cfg_.port, error)) return false;
+    if (log) log("hosting \"" + cfg_.policy.serverName + "\" on port " + std::to_string(port()) + (cfg_.password.empty() ? "" : " (password)"));
+    return true;
+}
+
+// the level: into the assets, by its hash; what props fall onto; its entities and their scripts (run here)
+bool Host::loadLevel(const std::string& path, std::string& error) {
+    levelHash_.clear(), levelSize_ = 0;
+    world_.reset();
+    ground_ = Ground(), flat_ = true;
+    if (!path.empty()) {   // the level: into the assets, by its hash
+        std::vector<uint8_t> bytes;
+        Model m;
+        if (!packModelFile(path, bytes, error)) return error = "can't read the level " + path + ": " + error, false;
+        if (!loadModel(bytes, m, error, {}, true)) return error = "the level: " + error, false;
+        levelHash_ = assets::put(bytes);
+        levelSize_ = bytes.size();
+        {   // what props fall onto: the level's floors
+            Model full;
+            std::string gerr;
+            if (loadModel(bytes, full, gerr)) ground_.build(full), flat_ = false;
+        }
+        // its entities and scripts: run here, for everyone
+        std::map<std::string, std::vector<uint8_t>> files;
+        std::string levelName, werr;
+        std::vector<uint8_t> levelForma = bytes;
+        std::vector<std::pair<std::string, std::string>> scripts;
+        if (isPackage(bytes) && readPackage(bytes, files, levelName, werr)) {
+            levelForma = files[levelName];
+            if (auto wj = files.find("world.json"); wj != files.end()) {
+                const auto j = nlohmann::json::parse(wj->second.begin(), wj->second.end(), nullptr, false);
+                if (j.is_object() && j.contains("scripts") && j["scripts"].is_array())
+                    for (const auto& sj : j["scripts"])
+                        if (sj.is_string())
+                            if (const auto* d = findIn(files, sj.get<std::string>())) scripts.push_back({sj.get<std::string>(), std::string(d->begin(), d->end())});
+            }
+        }
+        world_ = std::make_unique<WorldScripts>();
+        if (!world_->load(levelForma, scripts, werr)) {
+            if (!werr.empty() && log) log("the level's scripts: " + werr);
+            world_.reset();
+        } else if (log) {
+            log("the world: " + std::to_string(world_->count()) + " entities, " + std::to_string(scripts.size()) + " world script(s)");
+            for (const std::string& e : world_->errors) log("script error: " + e);
+        }
+    }
+    return true;
+}
+
+bool Host::setLevel(const std::string& path, std::string& error) {
+    // (what was, kept: a level that can't be read changes nothing)
+    const std::string hash = levelHash_;
+    const uint64_t size = levelSize_;
+    std::unique_ptr<WorldScripts> world = std::move(world_);
+    Ground ground = std::move(ground_);
+    const bool flat = flat_;
+    if (!loadLevel(path, error)) {
+        levelHash_ = hash, levelSize_ = size, world_ = std::move(world), ground_ = std::move(ground), flat_ = flat;
+        return false;
+    }
+    cfg_.level = path;
+    for (auto& p : peers_) p->touching.clear();
+    Writer w;
+    w.str(levelHash_);
+    w.u64(levelSize_);
+    toAll(Msg::LevelChange, w);
+    if (world_) {
+        std::set<int> all;
+        for (int i = 0; i < world_->count(); ++i) all.insert(i);
+        sendWorldPoses(nullptr, all);
+    }
+    for (auto& [id, pr] : props_) pr.falling = pr.cfg.gravity && !pr.holder;   // (onto the new floors)
+    if (log) log(path.empty() ? "the world is now the flat world" : "the world is now " + path);
+    return true;
+}
+
+void Host::stop() {
+    for (auto& p : peers_)
+        if (p->conn && p->conn->isOpen()) {
+            Writer w;
+            w.str("the host closed the session");
+            p->conn->send(Msg::Kicked, w);
+            p->conn->flush();
+        }
+    peers_.clear();
+    props_.clear();
+    screens_.clear();
+    world_.reset();
+    lastTick_ = -1;
+    ground_ = Ground(), flat_ = true;
+    listener_.close();
+}
+
+Host::Peer* Host::find(uint32_t id) {
+    for (auto& p : peers_)
+        if (p->id == id && !p->closing) return p.get();
+    return nullptr;
+}
+const Host::Peer* Host::find(uint32_t id) const {
+    for (auto& p : peers_)
+        if (p->id == id && !p->closing) return p.get();
+    return nullptr;
+}
+Host::Peer* Host::findUuid(const std::string& uuid) {
+    for (auto& p : peers_)
+        if (p->stage == Peer::Joined && !p->closing && p->uuid == uuid) return p.get();
+    return nullptr;
+}
+
+bool Host::sees(const Peer& a, const Peer& b) const { return !a.blocks.count(b.uuid) && !b.blocks.count(a.uuid); }
+
+void Host::toAll(Msg t, const Writer& w, const Peer* about, const Peer* except) {
+    for (auto& p : peers_) {
+        if (p->stage != Peer::Joined || p->closing || p.get() == except) continue;
+        if (about && about != p.get() && !sees(*p, *about)) continue;
+        p->conn->send(t, w);
+    }
+}
+
+void Host::accept(double now) {
+    for (;;) {
+        std::string addr;
+        const int fd = listener_.accept(addr);
+        if (fd < 0) break;
+        auto p = std::make_unique<Peer>();
+        p->id = nextId_++;
+        p->conn = std::make_unique<Connection>(fd);
+        p->address = addr;
+        p->since = p->lastHeard = now;
+        peers_.push_back(std::move(p));
+    }
+}
+
+void Host::refuse(Peer& p, const std::string& why) {
+    Writer w;
+    w.str(why);
+    p.conn->send(Msg::Refused, w);
+    p.conn->flush();
+    p.closing = true;
+    if (log) log("refused " + (p.name.empty() ? p.address : p.name + " (" + p.address + ")") + ": " + why);
+}
+
+void Host::drop(Peer& p, Msg type, const std::string& why) {
+    Writer w;
+    w.str(why);
+    p.conn->send(type, w);
+    p.conn->flush();
+    leave(p);
+}
+
+void Host::leave(Peer& p) {
+    if (p.closing) return;
+    p.closing = true;
+    if (p.stage != Peer::Joined) return;
+    if (world_)
+        for (int i : p.touching) world_->touch(i, false);
+    Writer w;
+    w.u32(p.id);
+    toAll(Msg::PeerLeave, w, &p, &p);
+    for (auto it = screens_.begin(); it != screens_.end();) {   // their screens go with them
+        if (it->second.owner == p.id) {
+            Writer g;
+            g.u32(it->first);
+            toAll(Msg::ScreenGone, g, &p, &p);
+            it = screens_.erase(it);
+        } else ++it;
+    }
+    for (auto it = props_.begin(); it != props_.end();) {   // their props go with them; what they held is let go
+        if (it->second.owner == p.id) {
+            Writer g;
+            g.u32(it->first);
+            toAll(Msg::PropGone, g, &p, &p);
+            it = props_.erase(it);
+        } else {
+            if (it->second.holder == p.id) it->second.holder = 0;
+            ++it;
+        }
+    }
+    if (log) log(p.name + " left");
+}
+
+void Host::tick(double now) {
+    if (!running()) return;
+    accept(now);
+    std::vector<Packet> in;
+    for (size_t i = 0; i < peers_.size(); ++i) {
+        Peer& p = *peers_[i];
+        if (p.closing) continue;
+        in.clear();
+        const bool alive = p.conn->receive(in);
+        if (!in.empty()) p.lastHeard = now;
+        for (const Packet& pk : in) {
+            if (p.closing) break;
+            handle(p, pk, now);
+        }
+        if (!alive && !p.closing) leave(p);
+        if (!p.closing && now - p.lastHeard > IDLE_TIMEOUT) drop(p, Msg::Kicked, "timed out");
+        if (!p.closing && p.stage != Peer::Joined && now - p.since > GREET_TIMEOUT) refuse(p, "took too long to join");
+    }
+    // the world's scripts, and what moved, to everyone
+    if (world_) {
+        const double dt = lastTick_ < 0 ? 0 : std::min(0.1, now - lastTick_);
+        lastTick_ = now;
+        const size_t errs = world_->errors.size();
+        world_->update(dt);
+        for (size_t k = errs; k < world_->errors.size(); ++k)
+            if (log) log("script error: " + world_->errors[k]);
+        const std::set<int> moved = world_->takeChanged();
+        if (!moved.empty()) sendWorldPoses(nullptr, moved);
+    }
+    {   // the props: their scripts, and those let go falling
+        const double dt = propTick_ < 0 ? 0 : std::min(0.1, now - propTick_);
+        propTick_ = now;
+        stepProps(now, dt);
+    }
+    // assets going out, a piece at a time while the line keeps up
+    for (auto& pp : peers_) {
+        Peer& p = *pp;
+        while (!p.closing && !p.sends.empty() && p.conn->queuedBytes() < SEND_WINDOW) {
+            Send& s = p.sends.front();
+            const size_t n = std::min<size_t>(ASSET_CHUNK, s.data.size() - size_t(s.offset));
+            Writer w;
+            w.str(s.hash);
+            w.u64(s.data.size());
+            w.u64(s.offset);
+            w.bytes(s.data.data() + s.offset, n);
+            p.conn->send(Msg::AssetChunk, w);
+            s.offset += n;
+            if (s.offset >= s.data.size()) p.sends.pop_front();
+        }
+        if (!p.conn->flush() && !p.closing) leave(p);
+    }
+    std::erase_if(peers_, [](const std::unique_ptr<Peer>& p) { return p->closing; });
+    if (cfg_.lan && now - lanAt_ > 1.5 && cfg_.port != 0) {
+        lanAt_ = now;
+        lan_.announce(cfg_.policy.serverName, port());
+    }
+}
+
+void Host::handle(Peer& p, const Packet& pk, double now) {
+    Reader r(pk.data);
+    if (p.stage == Peer::Greeting) {
+        if (pk.type != Msg::Hello) return refuse(p, "say hello first");
+        return onHello(p, r);
+    }
+    if (p.stage == Peer::Challenged) {
+        if (pk.type != Msg::Auth) return refuse(p, "expected the signature");
+        return onAuth(p, r, now);
+    }
+    switch (pk.type) {
+    case Msg::AvatarOffer: onAvatarOffer(p, r); break;
+    case Msg::AssetChunk: onAssetChunk(p, r); break;
+    case Msg::AssetRequest: {
+        const std::string h = r.str(64);
+        if (!r.ok || !assets::validHash(h)) break;
+        std::vector<uint8_t> bytes;
+        if (!inUse(h) || !assets::get(h, bytes)) {
+            Writer w;
+            w.str(h);
+            p.conn->send(Msg::AssetMissing, w);
+            break;
+        }
+        if (std::none_of(p.sends.begin(), p.sends.end(), [&](const Send& s) { return s.hash == h; }) && p.sends.size() < 64)
+            p.sends.push_back({h, std::move(bytes), 0});
+        break;
+    }
+    case Msg::Pose: {
+        Pose pose = readPose(r);
+        if (!r.ok) break;
+        p.pose = pose, p.posed = true;
+        Writer w;
+        w.u32(p.id);
+        writePose(w, pose);
+        toAll(Msg::PeerPose, w, &p, &p);
+        break;
+    }
+    case Msg::Voice: {
+        const std::vector<uint8_t> b = r.bytes(1500);
+        if (!r.ok || b.empty()) break;
+        Writer w;
+        w.u32(p.id);
+        w.bytes(b);
+        toAll(Msg::PeerVoice, w, &p, &p);
+        break;
+    }
+    case Msg::Chat: {
+        std::string t = r.str(512);
+        if (!r.ok || t.empty()) break;
+        for (char& c : t)
+            if (static_cast<unsigned char>(c) < 32) c = ' ';
+        Writer w;
+        w.u32(p.id);
+        w.str(t);
+        toAll(Msg::PeerChat, w, &p);
+        if (log) log("<" + p.name + "> " + t);
+        break;
+    }
+    case Msg::PropPlace: onPropPlace(p, r); break;
+    case Msg::PropMove: {
+        const uint32_t id = r.u32();
+        const Transform xf = readTransform(r);
+        const uint32_t held = r.u32();
+        auto it = props_.find(id);
+        if (!r.ok || it == props_.end()) break;
+        Prop& pr = it->second;
+        const Peer* owner = find(pr.owner);
+        if (owner && !sees(p, *owner)) break;   // (one they can't see: not theirs to move)
+        if (pr.holder && pr.holder != p.id && find(pr.holder)) break;   // (someone else has it in hand)
+        if (!pr.cfg.grab && pr.owner != p.id && p.uuid != adminUuid_) break;   // (a prop that says so: only its owner moves it)
+        const bool letGo = !held && pr.holder == p.id;
+        if (held) {   // (where the hand has it: how fast it goes when let go)
+            pr.prevPos = pr.lastPos, pr.prevAt = pr.lastAt;
+            pr.lastPos = xf.pos, pr.lastAt = now;
+            pr.falling = false, pr.vel = {};
+        }
+        if (letGo && pr.cfg.gravity) {   // thrown: as fast as the hand moved it (a heavy one less), then it falls
+            const double dt = pr.lastAt - pr.prevAt;
+            if (pr.prevAt > 0 && dt > 0.004 && now - pr.lastAt < 0.25) {
+                const float k = std::clamp(1.6f / std::sqrt(pr.cfg.mass), 0.15f, 1.0f) / float(dt);
+                pr.vel = {(pr.lastPos.x - pr.prevPos.x) * k, (pr.lastPos.y - pr.prevPos.y) * k, (pr.lastPos.z - pr.prevPos.z) * k};
+                const float sp = std::sqrt(pr.vel.x * pr.vel.x + pr.vel.y * pr.vel.y + pr.vel.z * pr.vel.z);
+                if (sp > 15) pr.vel = {pr.vel.x * 15 / sp, pr.vel.y * 15 / sp, pr.vel.z * 15 / sp};
+            }
+            pr.falling = true;
+            pr.lastAt = pr.prevAt = -1;
+        }
+        pr.xf = xf;
+        pr.xf.scale = it->second.xf.scale;   // (moved, not resized)
+        pr.holder = held ? p.id : 0;
+        Writer w;
+        w.u32(id);
+        writeTransform(w, pr.xf);
+        w.u32(pr.holder);
+        toAll(Msg::PropMoved, w, owner ? owner : nullptr, &p);
+        break;
+    }
+    case Msg::PropRemove: {
+        const uint32_t id = r.u32();
+        auto it = props_.find(id);
+        if (!r.ok || it == props_.end()) break;
+        if (it->second.owner != p.id && p.uuid != adminUuid_) break;
+        removeProp(id);
+        break;
+    }
+    case Msg::AvatarParams: {
+        std::vector<uint8_t> b = r.bytes(256);
+        if (!r.ok) break;
+        p.params = b;
+        Writer w;
+        w.u32(p.id);
+        w.bytes(b);
+        toAll(Msg::PeerParams, w, &p, &p);
+        break;
+    }
+    case Msg::ScreenPlace: {
+        const uint32_t req = r.u32();
+        Screen sc;
+        if (!readScreen(r, sc)) break;
+        int mine = 0;
+        for (const auto& [id, x] : screens_) mine += x.owner == p.id;
+        std::string why;
+        if (!cfg_.policy.screens) why = "this host doesn't allow screens for everyone";
+        else if (uint32_t(mine) >= cfg_.policy.maxScreensPerPlayer) why = "you have as many screens up as this host allows";
+        if (!why.empty()) {
+            Writer w;
+            w.u32(req);
+            w.str(why);
+            p.conn->send(Msg::ScreenRejected, w);
+            break;
+        }
+        sc.id = nextScreen_++;
+        sc.owner = p.id;
+        sc.shared = true;
+        screens_[sc.id] = sc;
+        for (auto& q : peers_)
+            if (q->stage == Peer::Joined && !q->closing && sees(*q, p)) sendScreen(*q, sc);
+        break;
+    }
+    case Msg::ScreenUpdate: {
+        const uint32_t id = r.u32();
+        Screen sc;
+        auto it = screens_.find(id);
+        if (!readScreen(r, sc) || it == screens_.end()) break;
+        const bool mine = it->second.owner == p.id || p.uuid == adminUuid_;
+        // anyone may take a browser to another page (its address bar is everyone's); only its owner moves or sizes it
+        if (!mine && (it->second.kind != ScreenKind::Browser || sc.url == it->second.url)) break;
+        if (mine) sc.id = id, sc.owner = it->second.owner, sc.shared = true, it->second = sc;
+        else {
+            it->second.url = sc.url;
+            if (log) log(p.name + " took a screen to " + sc.url);
+        }
+        const Peer* owner = find(it->second.owner);
+        Writer w;
+        w.u32(id);
+        writeScreen(w, it->second);
+        toAll(Msg::ScreenMoved, w, owner, mine ? &p : nullptr);   // (not mine: back to its sender too, as it is now)
+        break;
+    }
+    case Msg::ScreenRemove: {
+        const uint32_t id = r.u32();
+        auto it = screens_.find(id);
+        if (!r.ok || it == screens_.end()) break;
+        if (it->second.owner != p.id && p.uuid != adminUuid_) break;
+        removeScreen(id);
+        break;
+    }
+    case Msg::AvatarHeight: {
+        const float cm = r.f32();
+        if (!r.ok || !std::isfinite(cm)) break;
+        p.wantCm = std::clamp(cm, 0.0f, 2000.0f);
+        sizeAvatar(p, false);
+        break;
+    }
+    case Msg::PropUse: {   // a .prop's button pressed
+        const uint32_t id = r.u32(), e = r.u32();
+        auto it = props_.find(id);
+        if (!r.ok || it == props_.end() || !it->second.scripts) break;
+        const Peer* owner = find(it->second.owner);
+        if (owner && !sees(p, *owner)) break;
+        if (int(e) < it->second.scripts->count()) it->second.scripts->use(int(e));
+        break;
+    }
+    case Msg::WorldUse: {
+        const uint32_t i = r.u32();
+        if (r.ok && world_) world_->use(int(i));
+        break;
+    }
+    case Msg::WorldTouch: {
+        const uint32_t i = r.u32();
+        const bool on = r.u8() != 0;
+        if (!r.ok || !world_ || int(i) >= world_->count()) break;
+        if (on != bool(p.touching.count(int(i)))) {
+            if (on) p.touching.insert(int(i));
+            else p.touching.erase(int(i));
+            world_->touch(int(i), on);
+        }
+        break;
+    }
+    case Msg::Block: {
+        const std::string uuid = r.str(64);
+        const bool on = r.u8() != 0;
+        if (!r.ok || uuid.empty() || uuid == p.uuid) break;
+        if (on == bool(p.blocks.count(uuid))) break;
+        Peer* other = findUuid(uuid);
+        const bool sawBefore = other && sees(p, *other);
+        if (on) p.blocks.insert(uuid);
+        else p.blocks.erase(uuid);
+        if (other) {
+            const bool seesNow = sees(p, *other);
+            if (sawBefore && !seesNow) hideFrom(p, *other), hideFrom(*other, p);
+            if (!sawBefore && seesNow) introduce(p, *other), introduce(*other, p);
+        }
+        if (log) log(p.name + (on ? " blocked " : " unblocked ") + uuid);
+        break;
+    }
+    default: break;
+    }
+}
+
+void Host::onHello(Peer& p, Reader& r) {
+    const uint32_t version = r.u32();
+    std::string name = r.str(256);
+    PublicKey key{};
+    r.fixed(key.data(), key.size());
+    if (!r.ok) return refuse(p, "a garbled hello");
+    if (version != PROTOCOL_VERSION)
+        return refuse(p, "this host runs Spatia protocol " + std::to_string(PROTOCOL_VERSION) + ", you " + std::to_string(version));
+    name = characters::cleanName(name);
+    if (name.empty()) return refuse(p, "a player needs a name");
+    p.name = name;
+    p.key = key;
+    p.uuid = uuidFromKey(key);
+    if (bans_.banned(p.uuid)) return refuse(p, "you are banned from this host");
+    p.nonce = randomBytes(32);
+    Writer w;
+    w.fixed(p.nonce.data(), p.nonce.size());
+    w.str(serverId_);
+    w.u8(!cfg_.password.empty());
+    p.conn->send(Msg::Challenge, w);
+    p.stage = Peer::Challenged;
+}
+
+void Host::onAuth(Peer& p, Reader& r, double now) {
+    Signature sig{};
+    std::array<uint8_t, 32> proof{};
+    r.fixed(sig.data(), sig.size());
+    r.fixed(proof.data(), proof.size());
+    if (!r.ok) return refuse(p, "a garbled signature");
+    if (!verifySignature(p.key, authMessage(serverId_, p.nonce, p.name, p.key), sig)) return refuse(p, "the signature does not match");
+    if (!cfg_.password.empty()) {
+        const auto want = passwordProof(p.nonce, cfg_.password);
+        uint8_t diff = 0;
+        for (size_t i = 0; i < want.size(); ++i) diff |= uint8_t(want[i] ^ proof[i]);
+        if (diff) return refuse(p, "wrong password");
+    }
+    if (Peer* same = findUuid(p.uuid)) drop(*same, Msg::Kicked, "you joined again from elsewhere");
+    int joined = 0;
+    for (auto& q : peers_) joined += q->stage == Peer::Joined && !q->closing;
+    if (uint32_t(joined) >= cfg_.policy.maxPlayers) return refuse(p, "the host is full");
+    p.stage = Peer::Joined;
+    p.since = now;
+    Writer w;
+    w.u32(p.id);
+    w.str(cfg_.policy.serverName);
+    cfg_.policy.write(w);
+    w.str(levelHash_);
+    w.u64(levelSize_);
+    p.conn->send(Msg::Welcome, w);
+    // who is here already, and them to everyone (blocks come after: the client sends its own straight away)
+    for (auto& q : peers_)
+        if (q.get() != &p && q->stage == Peer::Joined && !q->closing && sees(p, *q)) introduce(p, *q), introduce(*q, p);
+    for (const auto& [id, pr] : props_)
+        if (pr.owner == 0) sendProp(p, pr);
+    if (world_) {   // where the world's entities are now
+        std::set<int> all;
+        for (int i = 0; i < world_->count(); ++i) all.insert(i);
+        sendWorldPoses(&p, all);
+    }
+    sizeAvatar(p, true);   // (their height, to them and everyone)
+    if (log) log(p.name + " joined from " + p.address + " (" + p.uuid + ")");
+}
+
+void Host::introduce(Peer& to, const Peer& who) {
+    Writer j;
+    j.u32(who.id);
+    j.str(who.name);
+    j.str(who.uuid);
+    j.fixed(who.key.data(), who.key.size());
+    to.conn->send(Msg::PeerJoin, j);
+    Writer a;
+    a.u32(who.id);
+    a.str(who.avatarHash);
+    a.u64(who.avatarStats.bytes);
+    writeStats(a, who.avatarStats);
+    to.conn->send(Msg::AvatarSet, a);
+    {
+        Writer hw;
+        hw.u32(who.id);
+        hw.f32(who.heightCm > 0 ? who.heightCm : avatarHeightCm(cfg_.policy, madeCm(who), who.wantCm));
+        to.conn->send(Msg::PeerHeight, hw);
+    }
+    if (who.posed) {
+        Writer w;
+        w.u32(who.id);
+        writePose(w, who.pose);
+        to.conn->send(Msg::PeerPose, w);
+    }
+    if (!who.params.empty()) {
+        Writer w;
+        w.u32(who.id);
+        w.bytes(who.params);
+        to.conn->send(Msg::PeerParams, w);
+    }
+    for (const auto& [id, pr] : props_)
+        if (pr.owner == who.id) sendProp(to, pr);
+    for (const auto& [id, sc] : screens_)
+        if (sc.owner == who.id) sendScreen(to, sc);
+}
+
+void Host::sendScreen(Peer& to, const Screen& sc) {
+    Writer w;
+    w.u32(sc.id);
+    w.u32(sc.owner);
+    writeScreen(w, sc);
+    to.conn->send(Msg::ScreenSpawn, w);
+}
+
+void Host::sendWorldPoses(Peer* to, const std::set<int>& which) {
+    if (!world_ || which.empty()) return;
+    Writer w;
+    w.u32(uint32_t(which.size()));
+    for (int i : which) {
+        const EntityPose& e = world_->poses()[size_t(i)];
+        w.u32(uint32_t(i));
+        w.u16(uint16_t(e.a));
+        w.u16(uint16_t(e.b));
+        w.f32(e.t);
+    }
+    if (to) to->conn->send(Msg::WorldPoses, w);
+    else toAll(Msg::WorldPoses, w);
+}
+
+bool Host::removeScreen(uint32_t id) {
+    auto it = screens_.find(id);
+    if (it == screens_.end()) return false;
+    const Peer* owner = find(it->second.owner);
+    Writer w;
+    w.u32(id);
+    toAll(Msg::ScreenGone, w, owner);
+    screens_.erase(it);
+    return true;
+}
+
+std::vector<Screen> Host::screens() const {
+    std::vector<Screen> out;
+    for (const auto& [id, sc] : screens_) out.push_back(sc);
+    return out;
+}
+
+void Host::hideFrom(Peer& to, const Peer& who) {
+    for (const auto& [id, sc] : screens_)
+        if (sc.owner == who.id) {
+            Writer g;
+            g.u32(id);
+            to.conn->send(Msg::ScreenGone, g);
+        }
+    for (const auto& [id, pr] : props_)
+        if (pr.owner == who.id) {
+            Writer g;
+            g.u32(id);
+            to.conn->send(Msg::PropGone, g);
+        }
+    Writer w;
+    w.u32(who.id);
+    to.conn->send(Msg::PeerLeave, w);
+}
+
+void Host::sendProp(Peer& to, const Prop& pr) {
+    Writer w;
+    w.u32(pr.id);
+    w.u32(pr.owner);
+    w.str(pr.hash);
+    w.u64(pr.size);
+    writeTransform(w, pr.xf);
+    writeStats(w, pr.stats);
+    to.conn->send(Msg::PropSpawn, w);
+    if (pr.scripts && pr.scripts->count()) {   // (where its entities are now)
+        std::set<int> all;
+        for (int i = 0; i < pr.scripts->count(); ++i) all.insert(i);
+        sendPropPoses(&to, pr, all);
+    }
+    if (pr.holder) {
+        Writer m;
+        m.u32(pr.id);
+        writeTransform(m, pr.xf);
+        m.u32(pr.holder);
+        to.conn->send(Msg::PropMoved, m);
+    }
+}
+
+bool Host::statsOf(const std::string& hash, ModelStats& out, std::string& error) {
+    if (auto it = statsCache_.find(hash); it != statsCache_.end()) return out = it->second, true;
+    std::vector<uint8_t> bytes;
+    if (!assets::get(hash, bytes)) return error = "the model is not on the host", false;
+    if (!modelStats(bytes, out, error)) return false;
+    statsCache_[hash] = out;
+    return true;
+}
+
+void Host::setAvatar(Peer& p, const std::string& hash, const ModelStats& s) {
+    p.avatarHash = hash;
+    p.avatarStats = s;
+    Writer w;
+    w.u32(p.id);
+    w.str(hash);
+    w.u64(s.bytes);
+    writeStats(w, s);
+    toAll(Msg::AvatarSet, w, &p);
+    sizeAvatar(p, true);
+}
+
+float Host::madeCm(const Peer& p) const { return p.avatarHash.empty() ? defaultMadeCm_ : p.avatarStats.size.y * 100; }
+
+void Host::sizeAvatar(Peer& p, bool tell) {
+    const float h = avatarHeightCm(cfg_.policy, madeCm(p), p.wantCm);
+    if (!tell && std::fabs(h - p.heightCm) < 0.05f) return;
+    p.heightCm = h;
+    Writer w;
+    w.u32(p.id);
+    w.f32(h);
+    toAll(Msg::PeerHeight, w, &p);
+}
+
+void Host::onAvatarOffer(Peer& p, Reader& r) {
+    const std::string hash = r.str(64);
+    const uint64_t size = r.u64();
+    if (!r.ok) return;
+    auto reject = [&](const std::string& why) {
+        Writer w;
+        w.str(why);
+        p.conn->send(Msg::AvatarRejected, w);
+        p.wantedAvatar.clear();
+        if (!p.avatarHash.empty()) setAvatar(p, "", {});
+    };
+    if (hash.empty()) {
+        p.wantedAvatar.clear();
+        return setAvatar(p, "", {});
+    }
+    if (!assets::validHash(hash)) return reject("not a model's name");
+    ModelStats claimed;
+    claimed.bytes = size;
+    if (const std::string why = checkAvatar(cfg_.policy, claimed); !why.empty()) return reject(why);
+    p.wantedAvatar = hash;
+    if (assets::has(hash)) return assetArrived(p, hash);
+    if (p.uploads.size() >= MAX_UPLOADS && !p.uploads.count(hash)) return reject("too many models on their way at once");
+    p.uploads[hash].total = size;
+    Writer w;
+    w.str(hash);
+    p.conn->send(Msg::AssetWanted, w);
+}
+
+void Host::onPropPlace(Peer& p, Reader& r) {
+    PendingProp pp;
+    pp.request = r.u32();
+    pp.hash = r.str(64);
+    pp.size = r.u64();
+    pp.xf = readTransform(r);
+    if (!r.ok) return;
+    auto reject = [&](const std::string& why) {
+        Writer w;
+        w.u32(pp.request);
+        w.str(why);
+        p.conn->send(Msg::PropRejected, w);
+    };
+    if (!assets::validHash(pp.hash)) return reject("not a model's name");
+    ModelStats claimed;
+    claimed.bytes = pp.size;
+    if (const std::string why = checkProp(cfg_.policy, claimed, 0); !why.empty()) return reject(why);
+    int mine = 0;
+    for (const auto& [id, pr] : props_) mine += pr.owner == p.id;
+    if (uint32_t(mine) + uint32_t(p.pendingProps.size()) >= cfg_.policy.maxPropsPerPlayer)
+        return reject("you have placed as many models as this host allows (" + std::to_string(cfg_.policy.maxPropsPerPlayer) + ")");
+    if (assets::has(pp.hash)) {
+        p.pendingProps.push_back(pp);
+        return assetArrived(p, pp.hash);
+    }
+    if (p.uploads.size() >= MAX_UPLOADS && !p.uploads.count(pp.hash)) return reject("too many models on their way at once");
+    const bool asked = p.uploads.count(pp.hash) > 0;
+    p.uploads[pp.hash].total = pp.size;
+    p.pendingProps.push_back(pp);
+    if (!asked) {
+        Writer w;
+        w.str(pp.hash);
+        p.conn->send(Msg::AssetWanted, w);
+    }
+}
+
+void Host::onAssetChunk(Peer& p, Reader& r) {
+    const std::string hash = r.str(64);
+    const uint64_t total = r.u64(), offset = r.u64();
+    const std::vector<uint8_t> data = r.bytes(ASSET_CHUNK);
+    if (!r.ok) return;
+    auto it = p.uploads.find(hash);
+    if (it == p.uploads.end()) return;   // (not asked for)
+    Upload& u = it->second;
+    const uint64_t most = std::max(cfg_.policy.maxAvatarBytes, cfg_.policy.maxPropBytes);
+    if (total != u.total || offset != u.data.size() || u.data.size() + data.size() > total || total > most) {
+        p.uploads.erase(it);   // (not what was offered: forget it; what waited on it is turned down below)
+        std::erase_if(p.pendingProps, [&](const PendingProp& pp) {
+            if (pp.hash != hash) return false;
+            Writer w;
+            w.u32(pp.request);
+            w.str("the model came broken");
+            p.conn->send(Msg::PropRejected, w);
+            return true;
+        });
+        if (p.wantedAvatar == hash) {
+            Writer w;
+            w.str("the avatar came broken");
+            p.conn->send(Msg::AvatarRejected, w);
+            p.wantedAvatar.clear();
+        }
+        return;
+    }
+    u.data.insert(u.data.end(), data.begin(), data.end());
+    if (u.data.size() < total) return;
+    std::vector<uint8_t> bytes = std::move(u.data);
+    p.uploads.erase(it);
+    if (sha256Hex(bytes) != hash) {
+        Writer w;
+        w.str("the model is not what it was said to be");
+        p.conn->send(Msg::AvatarRejected, w);
+        p.wantedAvatar.clear();
+        std::erase_if(p.pendingProps, [&](const PendingProp& pp) { return pp.hash == hash; });
+        return;
+    }
+    assets::put(bytes);
+    assetArrived(p, hash);
+}
+
+void Host::assetArrived(Peer& p, const std::string& hash) {
+    ModelStats s;
+    std::string err;
+    const bool ok = statsOf(hash, s, err);
+    if (p.wantedAvatar == hash) {
+        p.wantedAvatar.clear();
+        const std::string why = ok ? checkAvatar(cfg_.policy, s) : "the avatar can't be read: " + err;
+        if (!why.empty()) {
+            Writer w;
+            w.str(why);
+            p.conn->send(Msg::AvatarRejected, w);
+            if (!p.avatarHash.empty()) setAvatar(p, "", {});
+        } else {
+            setAvatar(p, hash, s);
+        }
+    }
+    std::vector<PendingProp> ready;
+    std::erase_if(p.pendingProps, [&](const PendingProp& pp) {
+        if (pp.hash != hash) return false;
+        ready.push_back(pp);
+        return true;
+    });
+    for (const PendingProp& pp : ready) {
+        const std::string why = ok ? checkProp(cfg_.policy, s, pp.xf.scale) : "the model can't be read: " + err;
+        if (!why.empty()) {
+            Writer w;
+            w.u32(pp.request);
+            w.str(why);
+            p.conn->send(Msg::PropRejected, w);
+            continue;
+        }
+        spawnProp(p, pp, s);
+    }
+}
+
+void Host::spawnProp(Peer& p, const PendingProp& pp, const ModelStats& s) {
+    Prop pr;
+    pr.id = nextProp_++;
+    pr.owner = p.id;
+    pr.hash = pp.hash;
+    pr.size = s.bytes;
+    pr.xf = pp.xf;
+    pr.stats = s;
+    std::vector<uint8_t> bytes, forma;
+    std::vector<std::pair<std::string, std::string>> scripts;
+    if (assets::get(pp.hash, bytes) && readProp(bytes, pr.cfg, forma, scripts)) {
+        if (cfg_.policy.propScripts && (!forma.empty() || !scripts.empty())) {
+            auto ws = std::make_shared<WorldScripts>();
+            std::string err;
+            if (ws->load(forma, scripts, err)) {
+                pr.scripts = ws;
+                for (const std::string& e : ws->errors)
+                    if (log) log("prop script error: " + e);
+            } else if (!err.empty() && log) log("a prop's scripts: " + err);
+        }
+        pr.falling = pr.cfg.gravity;
+    }
+    props_[pr.id] = pr;
+    for (auto& q : peers_)
+        if (q->stage == Peer::Joined && !q->closing && sees(*q, p)) sendProp(*q, pr);
+}
+
+bool Host::inUse(const std::string& hash) const {
+    if (hash == levelHash_) return true;
+    for (auto& p : peers_)
+        if (p->avatarHash == hash) return true;
+    for (const auto& [id, pr] : props_)
+        if (pr.hash == hash) return true;
+    return false;
+}
+
+void Host::recheck() {
+    for (auto& pp : peers_)   // (heights: within the limits as they are now)
+        if (pp->stage == Peer::Joined && !pp->closing) sizeAvatar(*pp, false);
+    for (auto& pp : peers_) {
+        Peer& p = *pp;
+        if (p.stage != Peer::Joined || p.closing || p.avatarHash.empty()) continue;
+        const std::string why = checkAvatar(cfg_.policy, p.avatarStats);
+        if (why.empty()) continue;
+        Writer w;
+        w.str(why);
+        p.conn->send(Msg::AvatarRejected, w);
+        setAvatar(p, "", {});
+    }
+    std::vector<uint32_t> gone;
+    for (const auto& [id, pr] : props_)
+        if (!checkProp(cfg_.policy, pr.stats, pr.xf.scale).empty()) gone.push_back(id);
+    int over = 0;
+    for (uint32_t id : gone) removeProp(id), ++over;
+    // a player over the new count: their newest go
+    std::map<uint32_t, std::vector<uint32_t>> byOwner;
+    for (const auto& [id, pr] : props_)
+        if (pr.owner) byOwner[pr.owner].push_back(id);
+    for (auto& [owner, ids] : byOwner)
+        while (ids.size() > cfg_.policy.maxPropsPerPlayer) removeProp(ids.back()), ids.pop_back();
+    (void)over;
+    std::map<uint32_t, std::vector<uint32_t>> screensOf;
+    for (const auto& [id, sc] : screens_) screensOf[sc.owner].push_back(id);
+    for (auto& [owner, ids] : screensOf)
+        while (!ids.empty() && (!cfg_.policy.screens || ids.size() > cfg_.policy.maxScreensPerPlayer)) removeScreen(ids.back()), ids.pop_back();
+}
+
+void Host::setPolicy(const Policy& pol) {
+    cfg_.policy = pol;
+    Writer w;
+    cfg_.policy.write(w);
+    toAll(Msg::PolicyUpdate, w);
+    recheck();
+}
+
+void Host::setPassword(const std::string& pw) { cfg_.password = pw; }
+
+bool Host::kick(uint32_t id, const std::string& reason) {
+    Peer* p = find(id);
+    if (!p || p->stage != Peer::Joined) return false;
+    if (log) log("kicked " + p->name + (reason.empty() ? "" : ": " + reason));
+    drop(*p, Msg::Kicked, reason.empty() ? "kicked by the host" : "kicked: " + reason);
+    return true;
+}
+
+bool Host::ban(uint32_t id, const std::string& reason) {
+    Peer* p = find(id);
+    if (!p || p->stage != Peer::Joined) return false;
+    bans_.add({p->uuid, p->name, reason, nowText()});
+    if (log) log("banned " + p->name + " (" + p->uuid + ")" + (reason.empty() ? "" : ": " + reason));
+    drop(*p, Msg::Kicked, reason.empty() ? "banned by the host" : "banned: " + reason);
+    return true;
+}
+
+bool Host::unban(const std::string& uuid) { return bans_.remove(uuid); }
+
+bool Host::removeProp(uint32_t id) {
+    auto it = props_.find(id);
+    if (it == props_.end()) return false;
+    const Peer* owner = find(it->second.owner);
+    Writer w;
+    w.u32(id);
+    toAll(Msg::PropGone, w, owner);
+    props_.erase(it);
+    return true;
+}
+
+void Host::clearProps(uint32_t owner) {
+    std::vector<uint32_t> ids;
+    for (const auto& [id, pr] : props_)
+        if (!owner || pr.owner == owner) ids.push_back(id);
+    for (uint32_t id : ids) removeProp(id);
+}
+
+void Host::say(const std::string& text) {
+    Writer w;
+    w.u32(0);
+    w.str(text);
+    toAll(Msg::PeerChat, w);
+}
+
+std::vector<Host::PeerInfo> Host::peers() const {
+    std::vector<PeerInfo> out;
+    for (auto& p : peers_) {
+        if (p->stage != Peer::Joined || p->closing) continue;
+        PeerInfo i{p->id, p->name, p->uuid, p->address, p->avatarHash, p->avatarStats, 0, p->uuid == adminUuid_};
+        for (const auto& [id, pr] : props_) i.props += pr.owner == p->id;
+        out.push_back(i);
+    }
+    return out;
+}
+
+std::vector<Host::PropInfo> Host::props() const {
+    std::vector<PropInfo> out;
+    for (const auto& [id, pr] : props_) out.push_back({id, pr.owner, pr.hash, pr.stats, pr.xf});
+    return out;
+}
+
+} // namespace spatia
+
+namespace spatia {
+
+void Host::sendPropPoses(Peer* to, const Prop& pr, const std::set<int>& which) {
+    if (!pr.scripts || which.empty()) return;
+    Writer w;
+    w.u32(pr.id);
+    w.u32(uint32_t(which.size()));
+    for (int i : which) {
+        const EntityPose& e = pr.scripts->poses()[size_t(i)];
+        w.u32(uint32_t(i));
+        w.u16(uint16_t(e.a));
+        w.u16(uint16_t(e.b));
+        w.f32(e.t);
+    }
+    if (to) to->conn->send(Msg::PropPoses, w);
+    else toAll(Msg::PropPoses, w, find(pr.owner));
+}
+
+void Host::sendPropMoved(const Prop& pr) {
+    Writer w;
+    w.u32(pr.id);
+    writeTransform(w, pr.xf);
+    w.u32(pr.holder);
+    toAll(Msg::PropMoved, w, find(pr.owner));
+}
+
+void Host::stepProps(double now, double dt) {
+    for (auto& [id, pr] : props_) {
+        if (pr.scripts) {
+            const size_t errs = pr.scripts->errors.size();
+            pr.scripts->update(dt);
+            for (size_t k = errs; k < pr.scripts->errors.size(); ++k)
+                if (log) log("prop script error: " + pr.scripts->errors[k]);
+            const std::set<int> moved = pr.scripts->takeChanged();
+            if (!moved.empty()) sendPropPoses(nullptr, pr, moved);
+        }
+        if (!pr.falling || pr.holder || !pr.cfg.gravity || dt <= 0) continue;
+        // falling: gravity, then onto the ground, bouncing, sliding (common/prop: the creator's viewport does the same)
+        const bool rested = stepPropFall(pr.xf, pr.vel, pr.cfg, pr.stats, float(dt), [&](float x, float z, float fromY) {
+            return flat_ ? 0.0f : ground_.at(x, z, fromY, 0.3f);
+        });
+        if (rested) pr.falling = false;
+        if (rested || now - pr.sentAt > 0.05) pr.sentAt = now, sendPropMoved(pr);
+    }
+}
+
+} // namespace spatia

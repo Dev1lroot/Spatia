@@ -1,0 +1,124 @@
+#pragma once
+// Drawing the world: Forma models (levels, avatars, props) with their materials and textures, skinned by their bones
+// on the GPU; the flat world's floor and the sky; the windows' panels and the controllers' rays in VR.
+//
+// A material's own shader (Forma's custom surface shader: `void surface(inout Surface s)`, Forma/src/core/Material.h)
+// runs only where the host allows custom shaders, this player has them on, and has them on for the model's owner;
+// otherwise, or when it doesn't compile, the material is drawn plainly. In Spatia s.worldPos is Y up.
+// It is all GLSL 3.30 through OpenGL calls: on Vulkan by Strata's translation (engine/vk), as Strata draws.
+#include "common/model.hpp"
+#include "engine/gl.hpp"
+#include "engine/math.hpp"
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace spatia {
+
+constexpr int MAX_BONES = 1024;   // (bones go to the shader in a texture: as many as a model has, up to this)
+constexpr int MAX_MORPHS_DRAWN = 16;   // morph targets mixed in one draw (those weighing most)
+
+struct GpuModel {
+    struct Batch {
+        GLuint vao = 0, vbo = 0, ebo = 0;
+        GLsizei count = 0;
+        int material = -1, part = -1;
+        GLuint morphTex = 0;          // its morphs' offsets: a row block each, `morphWidth` vertices a row
+        int morphWidth = 1, morphRows = 0;
+        std::map<int, int> morphRow;  // morph -> its first row
+    };
+    std::vector<Batch> batches;
+    std::vector<GLuint> textures;      // by material (0: none)
+    std::vector<GLuint> emissionMaps;
+    mutable std::vector<GLuint> extraTextures; // what an avatar's choices swap in (Model::extraTextures: made when first shown)
+    Model model;                       // (its materials, bones, parts, morphs and box: the geometry itself is on the GPU)
+    bool ownsTextures = true;          // (false: another model's, shared)
+    std::shared_ptr<GpuModel> texOwner;   // (the model whose textures these are: kept while they are used here)
+    ~GpuModel();
+};
+
+// how one model is drawn this time: its bones posed, its morphs' weights, which of its parts show
+struct DrawState {
+    const std::vector<mat4>* bones = nullptr;   // world: rest -> posed (null: it stands as placed)
+    const std::vector<float>* morphs = nullptr; // by morph
+    const std::vector<uint8_t>* parts = nullptr;// by part (0: hidden); null: all shown
+    bool shaders = false;                       // its materials' own shaders may run
+    float alpha = 1;
+    const float* clip = nullptr;                // a plane (a, b, c, d: kept where ax+by+cz+d >= 0), for mirrors
+    const std::vector<int>* textures = nullptr; // by material: an extra texture instead of its own (-1: its own)
+    const std::vector<float>* hues = nullptr;   // by material: its hue turned (0 .. 1)
+};
+
+struct View {
+    mat4 view, proj;
+    vec3 eye;
+    int width = 0, height = 0;
+    bool flipped = false;   // its triangles' winding turned round (a mirror's view, a view drawn upside down): faces' sides swap
+};
+
+class Renderer {
+public:
+    bool init();
+    // sharing: a model of the same materials (the same avatar at another height): its textures used, not made again
+    std::shared_ptr<GpuModel> upload(Model&& m, std::shared_ptr<GpuModel> sharing = nullptr);
+    void beginScene(const View& v, float time);
+    void sky();
+    void floor(float size = 200);   // the flat world's
+    // a model placed (model -> world), as `st` says
+    void draw(const GpuModel& m, const mat4& xf, const DrawState& st = {});
+    // (as before: bones, shaders)
+    void draw(const GpuModel& m, const mat4& xf, const std::vector<mat4>* bones, bool shaders, float alpha = 1) {
+        DrawState st;
+        st.bones = bones, st.shaders = shaders, st.alpha = alpha;
+        draw(m, xf, st);
+    }
+    void setClip(const float* plane);   // every draw after it clipped by the plane (null: none), until changed
+    void box(const mat4& xf, const float color[4], float emission = 0);   // a unit box (-0.5 .. 0.5), for rays and handles
+    void panel(GLuint tex, const mat4& xf, float alpha = 1);              // a window's picture on a unit quad (-0.5 .. 0.5, facing +z)
+    // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
+    void mirror(GLuint tex, const mat4& xf);
+    const View& view() const { return v_; }
+    void setLights(const std::vector<ModelLight>& lights);
+    void addLights(const std::vector<ModelLight>& lights);   // (after the level's: avatars' own, this frame)
+    // the sun's shadows: what is drawn between begin and end is drawn into its shadow map (around focus, radius
+    // metres), not the view; then every draw after is shaded by it
+    void beginShadow(vec3 focus, float radius);
+    // what the player's computer can do and their taste (Settings > Video)
+    struct Look {
+        float exposure = 1, gamma = 1;
+        bool full = true, fog = true, soft = true;
+        int shadowSize = 2048;   // (0: no shadows)
+    } look;
+    void endShadow();
+    bool shadowPass() const { return shadowPass_; }
+    int shadersFailed() const { return failed_; }
+
+private:
+    GLuint program(const std::string& surface);   // the mesh program with this surface shader ("": the plain one)
+    std::map<std::string, GLuint> programs_;
+    std::map<std::string, bool> broken_;
+    GLuint boneTex_ = 0;
+    int boneTexRows_ = 0;
+    float clip_[4] = {0, 0, 0, 0};
+    bool clipOn_ = false;
+    GLuint mirrorProg_ = 0, skyProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
+    std::shared_ptr<GpuModel> cube_;
+    View v_;
+    float time_ = 0;
+    int failed_ = 0;
+    vec3 sun_ = normalize(vec3(0.35f, 0.85f, 0.4f));
+    std::vector<ModelLight> lights_, levelLights_;
+    GLuint shadowFbo_ = 0, shadowTex_ = 0, shadowDepth_ = 0, shadowProg_ = 0;
+    int shadowSize_ = 2048;
+    mat4 shadowVP_;
+    bool shadowPass_ = false, shadowReady_ = false;
+    View viewBeforeShadow_;
+    void bindShadow(GLuint prog, int unit);
+};
+
+GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat = true);   // (0: not a picture)
+// textures made from now on: at most this big (halved till they fit), filtered at an angle this much (1 .. 16)
+void setTextureQuality(int maxSize, int anisotropy);
+
+} // namespace spatia

@@ -1,0 +1,74 @@
+# Spatia: rules for working in this repository
+
+Spatia is one of the Dev1lroot Software projects that sit side by side in one folder: Strata (the voxel game),
+Forma (the modeller, formerly GNUSketch) and Chroma (the painter). Take what is there rather than writing it again,
+and keep their ways.
+
+## Models: Forma's first, any other too
+
+Levels, avatars and props are `.forma` files (Forma/src/io/NativeFormat.h), read without Qt
+(src/common/forma_model.cpp, Z up turned to Y up).
+
+FBX, OBJ, glTF and GLB are read too (src/common/model_import.cpp: ufbx, cgltf). They are packed with their textures
+and avatar.json into one asset. Never refuse a model for its format: the host checks the model itself.
+
+When Forma's format gains something (as it gained "skeleton" and bone physics), add it on both sides:
+
+- Forma's NativeFormat (save and load) and its test (Forma/tests/test_io.cpp);
+- Spatia's reader and tests/test_main.cpp.
+
+Never trust a model's bytes: they come from other players. Cap sizes, check indices, avoid recursion a file can
+deepen, and use `at()` rather than `operator[]` on const JSON.
+
+## Packages are checked
+
+`.avatar`, `.prop` and `.world` are zip archives (common/archive, common/pack_check, common/prop, tools:
+spatia-pack; spatia-creator, the Creator Companion, over common/creator_project). A package may be signed with a
+character's key (common/pack_sign: signature.json over every other file); a broken signature is an error. Whatever a package
+may hold or name gets a check in pack_check.cpp, with a test in tests/test_main.cpp; then the game and the packer
+both refuse what is wrong. World scripts are Forma's: keep world_scripts.cpp's prelude the same as Forma's
+(Forma/src/io/EntityScript.cpp) and change both together.
+
+## The host decides
+
+Everything a player brings is checked by the host, from the bytes, against its Policy: avatars, props, their
+sizes and shaders. A client may check first, to tell its player at once, but the host never trusts a client's
+count. A new limit is applied to what is already there (Host::recheck).
+
+## Engine code is Strata's
+
+These files came from Strata and should stay as close to it as they can (namespace `spatia`, macros `SPATIA_`),
+so that fixes can go either way:
+
+- src/engine/vk/ (Vulkan underneath GL 3.3 calls);
+- vr.cpp (OpenXR);
+- identity*, sockets.hpp, voice.cpp, image.cpp, threads.cpp.
+
+Write GL 3.3 core only, and only functions listed in engine/gl_functions.hpp. For a function not on that list,
+choose another way (as render.cpp does for glUniform4fv) rather than editing the loader.
+
+## Windows too
+
+Spatia ships for Windows as well as Linux: `./build.sh windows` cross-builds it with MinGW-w64, and
+`./build.sh windows test` runs the tests under Wine. Keep both building: guard what is POSIX-only (`_WIN32`;
+engine/sockets.hpp for sockets), give Windows its own way rather than a stub where players would miss it (files:
+replaceFile, not rename; dialogs; processes), and build both after a change to platform code.
+
+## Tests
+
+`./build.sh test` runs tests/test_main.cpp. It reads models, checks the policy, and runs whole sessions between a
+host and players over the loopback. A change to the wire or the host gets a session test.
+
+## Pointing
+
+What a ray points at goes by common/ray_pick (tested): moving parts by their triangles, never their boxes, and a
+press only when nothing solid is before it. The VR laser's colour, its trigger and the desktop's E all ask
+App::usableAt, so what shows as pressable is what is pressed; keep any new way of pressing on it.
+
+## Public repository: no user content
+
+The repository is public (github.com/Dev1lroot/Spatia). Avatars, props and worlds made by or for people (their
+own characters) are user content: never commit them, name them, or describe them in code, docs, tests or commit
+messages. Only `assets/avatars/default.forma` and `assets/avatars/sample` are tracked (`.gitignore` keeps the rest of
+`assets/avatars` out); tests of private content go in `tests/private/` (ignored, compiled in only where it is). Use
+the sample, or made-up names (Fox, Davy), in examples.

@@ -1,0 +1,132 @@
+#pragma once
+// A player's side of a session with a host (no drawing here: the game shows what this knows; the tests drive it as
+// a player). It joins (the character's signature, the password proved), says what avatar it brings, places props,
+// sends where its head and hands are and its voice; it keeps who else is here, their avatars and poses, the props,
+// and fetches the models it hasn't got (by hash, into the asset cache) and sends those the host asks for.
+#include "common/net.hpp"
+#include "common/store.hpp"
+#include "common/types.hpp"
+#include "common/world_scripts.hpp"
+#include "engine/identity.hpp"
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace spatia {
+
+class Session {
+public:
+    enum class State { Idle, Connecting, Joined, Closed };
+    struct Peer {
+        uint32_t id = 0;
+        std::string name, uuid;
+        std::string avatarHash;   // "" default
+        ModelStats avatarStats;
+        bool posed = false;
+        Pose pose, shown;         // the latest, and where it is drawn (eased towards the latest)
+        double heardAt = -1;      // (voice)
+        std::vector<uint8_t> params;   // their avatar's toggles and sliders (as they sent them)
+        float heightCm = 0;            // how tall their avatar is shown (the host's word; 0 not yet told)
+    };
+    struct Prop {
+        uint32_t id = 0, owner = 0;
+        std::string hash;
+        ModelStats stats;
+        Transform xf;
+        uint32_t holder = 0;
+    };
+    struct Event {
+        enum Kind { Chat, Info, Error } kind;
+        std::string text;
+        uint32_t from = 0;
+    };
+
+    Session();
+    ~Session();
+    // starts joining (connects now: a few seconds at most); false and why if it couldn't reach the host
+    bool connect(const std::string& host, uint16_t port, const std::string& name, const std::string& keyPath,
+                 const std::string& password, std::string& error);
+    void close();
+    void reset();   // closed, and everything about the last session forgotten
+    void tick(double now);
+    State state() const { return state_; }
+    std::string closedWhy;          // why it ended (refused, kicked, the host gone)
+
+    uint32_t myId = 0;
+    std::string myUuid;
+    std::string serverName;
+    Policy policy;
+    std::string levelHash;          // "" the flat world
+    uint64_t levelSize = 0;
+    std::map<uint32_t, Peer> peers;
+    std::map<uint32_t, Prop> props;
+    std::map<uint32_t, Screen> screens;   // the shared ones (everyone's)
+    std::vector<std::pair<uint32_t, EntityPose>> worldPoses;   // the world's entities moved (taken by the game)
+    struct PropPose {
+        uint32_t prop = 0, entity = 0;
+        EntityPose pose;
+    };
+    std::vector<PropPose> propPoses;                           // props' entities moved (taken by the game)
+    std::deque<Event> events;       // (taken by the game: chat, rejections)
+    std::string myAvatarHash;       // what we offered ("" default)
+    std::string avatarProblem;      // why the host turned our avatar down ("" it didn't)
+
+    // what we bring (the bytes kept, to send when the host asks)
+    void offerAvatar(const std::vector<uint8_t>& forma);    // (empty: the default)
+    uint32_t placeProp(const std::vector<uint8_t>& forma, const Transform& xf);   // the request's number
+    void moveProp(uint32_t id, const Transform& xf, int hand);   // hand 0: let go, 1 left, 2 right
+    void removeProp(uint32_t id);
+    void sendPose(const Pose& p);
+    void sendVoice(const std::vector<uint8_t>& opus);
+    void chat(const std::string& text);
+    void block(const std::string& uuid, bool on);           // (the PeerBook keeps it; this tells the host)
+    void sendParams(const std::vector<uint8_t>& params);    // our avatar's toggles and sliders
+    void placeScreen(const Screen& sc);                     // for everyone
+    void updateScreen(const Screen& sc);
+    void removeScreen(uint32_t id);
+    void worldUse(int entity);
+    void propUse(uint32_t prop, int entity);   // a .prop's button pressed
+    void setHeight(float cm);                  // how tall I want my avatar (0: as made); the host answers with myHeightCm
+    float myHeightCm = 0;                      // (the host's word on mine; 0 not yet told)
+    void worldTouch(int entity, bool on);
+
+    // models: have it (in the asset cache) or ask for it; how far along a download is (0..1, 1 had)
+    bool want(const std::string& hash);
+    float progress(const std::string& hash) const;
+    std::function<void(uint32_t from, const std::vector<uint8_t>& opus)> onVoice;
+    std::function<void(const std::string& hash)> onAsset;   // a model just arrived
+
+private:
+    void handle(const Packet& pk, double now);
+    void sendBlocks();
+
+    std::unique_ptr<Connection> conn_;
+    State state_ = State::Idle;
+    Identity id_;
+    std::string name_, password_;
+    std::map<std::string, std::vector<uint8_t>> mine_;      // our models, by hash: sent when asked
+    struct Upload {
+        std::string hash;
+        uint64_t offset = 0;
+    };
+    std::deque<Upload> uploads_;
+    struct Download {
+        uint64_t total = 0;
+        std::vector<uint8_t> data;
+        bool asked = false;
+    };
+    std::map<std::string, Download> downloads_;
+    std::set<std::string> missing_;                         // the host said it hasn't got them
+    uint32_t nextRequest_ = 1;
+    std::map<uint32_t, Transform> pendingProps_;
+    double lastHeard_ = 0, lastSent_ = 0, now_ = 0;
+    Pose lastPose_;
+public:
+    std::vector<std::string> blockList;                     // (set before connect: told to the host on joining)
+};
+
+} // namespace spatia

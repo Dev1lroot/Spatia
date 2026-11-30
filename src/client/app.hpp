@@ -1,0 +1,351 @@
+#pragma once
+// The game: the window (Vulkan underneath, or OpenGL), the Dev1lroot Software intro, the characters, hosting or
+// joining, and being in the world, on the desktop or in a headset.
+//
+//   intro -> the characters: a circle of them (Left / Right turn it), each standing in its avatar with its name over
+//     it, Play and Edit under it; one place in the circle is always "New Character" (Import Character, or Create new
+//     Character: a nickname, then an avatar from the avatar browser's grid)
+//   Play -> Create Instance (a name, a port, a password, then a world from the world browser) | Load Instance |
+//     Join Instance | Settings | Quit
+//   in the world: Esc (desktop) or the left controller's lower button (VR) opens the menu: Avatar (change it, its
+//     settings), Place (props, models, mirrors, browsers), World (about it; the admin's settings, another world, kick
+//     and ban), Settings, Quit
+//
+// Desktop: WASD and the mouse, Space jumps, E picks up (and lets go of) the model looked at, Delete takes away your
+// own (the host's: anyone's), T to chat, V to talk (push-to-talk), Esc the menu.
+// VR: the left stick walks where you look, the right one turns, a grip picks up a model by the hand, the trigger
+// clicks windows (pointed at by the controller's ray), the left lower button the menu.
+#include "client/avatar.hpp"
+#include "client/browser.hpp"
+#include "client/file_dialog.hpp"
+#include "client/lipsync.hpp"
+#include "client/recorder.hpp"
+#include "client/render.hpp"
+#include "client/session.hpp"
+#include "client/ui.hpp"
+#include "client/world.hpp"
+#include "common/store.hpp"
+#include "common/library.hpp"
+#include "common/api_server.hpp"
+#include <future>
+#include "server/host.hpp"
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+struct GLFWwindow;
+
+namespace spatia {
+
+class VR;
+class Voice;
+
+struct Config {
+    std::string assetsDir;
+    bool vr = false, vrSim = false, opengl = false, intro = true;
+    std::string character;      // a character's name to start as (else the list)
+    std::string avatar;         // (with character) give it this avatar first: any model
+    std::string join;           // host:port to join straight away
+    bool host = false;          // host straight away (the saved host settings)
+    bool single = false;        // a singleplayer game straight away
+    std::string level;          // (with host / single) a .forma level
+    std::string password;
+    std::string screenshot;     // dev aid: a picture of the first frames in the world, then quit
+};
+
+class App {
+public:
+    App(const Config& cfg);
+    ~App();
+    int run();
+
+    // ---- what the screens (screens.cpp) use ----
+    Config cfg;
+    Settings settings;
+    PeerBook peerBook;
+    HostConfig hostCfg;
+    std::vector<Character> chars;
+    std::optional<Character> me;
+    std::unique_ptr<Host> host;           // (we host: singleplayer too)
+    Session session;
+    std::string status;                   // the menu's message line
+    double now = 0;
+
+    enum class Page { Characters, Main, World };
+    Page screen = Page::Characters;
+    Window& window(const std::string& id, const std::string& title, float w, float h);   // made the first time
+    void openWindow(const std::string& id);
+    void closeWindow(const std::string& id);
+    void closeAll();
+    bool isOpen(const std::string& id) const;
+    void selectCharacter(const Character& c);   // (then the Play menu)
+    void goHome(const std::string& characterId = "");   // the characters' circle (turned to this one)
+    void loadMyAvatar();                        // me's avatar read again (and, in the world, offered to the host)
+    bool changeWorld(const std::string& path);  // (the host's: the world everyone is in)
+    void saveInstance();                        // what this instance is now (its limits, its world), kept
+    std::string instanceId;                     // (the instance we host, as it is kept)
+    // the circle: where it is turned to (counting on past its ends), and where it shows now (on its way there)
+    int ringPos = 0;
+    float ringShown = 0;
+    int ringIndex() const;
+    float nameAt() const { return nameAt_; }   // (how far down the screen the front one's head is: its name over it)                      // the character in front (chars.size(): "New Character")
+    void spin(int by);
+    // a file chosen: the system's dialog where there is one, else the game's own browser
+    void chooseFile(const std::string& title, const std::string& dir, std::vector<std::string> kinds, std::function<void(const std::string&)> done);
+    void chooseSave(const std::string& title, const std::string& dir, const std::string& name, std::vector<std::string> kinds,
+                    std::function<void(const std::string&)> done);
+    bool dialogOpen() const { return dialog_.busy(); }
+    // previews (previews.cpp): a model file's picture (0 while it is read, or if it can't be); turning: drawn each frame
+    GLuint preview(const std::string& path, bool turning = false);
+    std::string previewError(const std::string& path);
+    Avatar* previewAvatar(const std::string& path);   // ("" the default avatar) null while it comes
+    bool startHost(const HostConfig& hc, bool singleplayer);
+    bool join(const std::string& host, uint16_t port, const std::string& password);
+    void leave(const std::string& why = "");
+    void placeProp(const std::string& path, float scale);
+    // floating screens: a mirror or a browser, before you, just yours or for everyone
+    void placeScreen(ScreenKind kind, bool forAll);
+    void updateScreen(const Screen& sc);        // (moved, resized: told to the host if it is everyone's)
+    void removeScreen(const Screen& sc);
+    std::vector<Screen> allScreens() const;     // everyone's and our own
+    std::vector<Screen> localScreens;
+    uint32_t addressFor = 0;                    // (the "address" window's screen)
+    std::string addressText;
+    void navigate(uint32_t screen, const std::string& typed) { goToUrl(screen, typed); }
+    void applyPeerPrefs(const std::string& uuid);   // (after its prefs changed: blocks told to the host)
+    void quit();
+    void setFullscreen(bool on);
+    void stress();
+    // the local API (api.cpp): started and stopped as Settings > API says; its requests answered between frames
+    ApiServer api_;
+    std::string apiError;
+    void updateApi();
+    ApiResponse handleApi(const ApiRequest& r);
+    int lastKey_ = 0;                     // (the last key pressed: a binding being changed takes it)
+    int bindAct = -1, bindSlot = 0;       // (the binding being changed, -1 none)
+    bool bindMouseArmed = false;
+    std::vector<std::string> formaFiles() const;   // .forma files where models are usually kept
+    // the file browser window: picks a file of these kinds (".avatar", ".fbx" ...), then calls done with its path
+    void pickFile(const std::string& title, std::vector<std::string> kinds, std::function<void(const std::string&)> done);
+    struct Picker {
+        std::string title, dir, selected, report;
+        std::vector<std::string> kinds;
+        std::function<void(const std::string&)> done;
+        bool reportOk = true;
+        std::string saveName;      // (saving: the file's name, the folder chosen)
+    } picker;
+    std::vector<std::string> chatLog;
+    std::string chatLine;
+    bool inVr() const;
+    uint32_t pointedProp = 0;             // (the desktop's: the prop looked at)
+
+private:
+    struct Preview {
+        std::string path;
+        std::future<std::pair<std::string, std::shared_ptr<Model>>> loading;
+        std::shared_ptr<GpuModel> gpu;
+        Avatar avatar;
+        bool rigged = false, drawn = false, wanted = false, needed = false, turning = false;
+        GLuint fbo = 0, tex = 0, depth = 0;
+        double usedAt = 0;
+        std::string error;
+    };
+    std::map<std::string, std::unique_ptr<Preview>> previews_;
+    Preview* previewEntry(const std::string& path);
+    void updatePreviews();     // (each frame, before the windows: those asked for drawn)
+    void drawPreview(Preview& p);
+    void dropPreviews();
+    void drawCharacters(const View& v);   // the circle
+    float nameAt_ = 0.12f;
+    FileDialog dialog_;
+    std::function<void(const std::string&)> dialogDone_;
+    bool initWindow();
+    bool intro();
+    void frame(double dt);
+    void input(double dt);
+    void updateWorld(double dt);
+    void updateVoice();
+    void drawScene(const View& v, bool firstPerson, bool mirrorPass = false, bool shadow = false);
+    void castShadows(const View& v);   // the sun's shadow map for this frame (whatever the page shows)
+    DrawState avatarState(const Avatar& a, const std::vector<mat4>* bones, const std::vector<float>* morphs) const;
+    double paramsSavedAt_ = 0;
+    void renderMirrors(const View& v);
+    GLuint browserTexture(const Screen& sc);          // each mirror in sight: the view reflected in it, into its picture
+    struct Target {
+        GLuint fbo = 0, tex = 0, depth = 0;
+        int w = 0, h = 0;
+    };
+    std::map<uint64_t, Target> mirrorRT_;       // by mirror and eye
+    int eye_ = 0;
+    uint32_t nextLocalScreen_ = 0x80000000u, heldScreen_[2] = {0, 0};
+    mat4 heldScreenOffset_[2];
+    uint32_t pointedScreen_ = 0;
+    // a screen's frame, as a window's: its title bar (moves it; its X takes it down), its edges and corners (size it),
+    // its glass (moves a mirror; a browser's page takes the clicks). Pointers: 0, 1 VR's hands, 2 the desktop's aim
+    static constexpr float SCREEN_BAR = 0.12f, SCREEN_EDGE = 0.05f;
+    enum ScreenPart { SpNone, SpGlass, SpBar, SpClose, SpEdge, SpAddress };
+    // a browser's address bar being typed into (the desktop: in place; VR: the "address" window)
+    uint32_t editUrl_ = 0;
+    std::string urlText_;
+    void goToUrl(uint32_t screen, const std::string& typed);
+    std::set<uint32_t> blockedPages_;   // (browser screens on an unknown site: a notice shown instead)
+    std::map<uint32_t, std::unique_ptr<Window>> notices_;
+    struct ScreenAim { uint32_t id = 0; ScreenPart part = SpNone; int ex = 0, ey = 0; float t = 0, lx = 0, ly = 0; };
+    ScreenAim screenAt(vec3 o, vec3 d, float reach) const;
+    struct ScreenHold { uint32_t id = 0; ScreenPart part = SpNone; int ex = 0, ey = 0; mat4 offset; Screen start; float lx = 0, ly = 0; };
+    ScreenHold screenHold_[3];
+    ScreenAim screenAim_[3];
+    // a pointer's ray this frame (its frame: what a moved screen keeps to); true when it took the press
+    bool screenPointer(int slot, vec3 o, vec3 d, const mat4& frame, bool pressed, bool down);
+    bool canChange(const Screen& sc) const { return !sc.shared || sc.owner == session.myId || host; }
+    std::map<uint32_t, std::unique_ptr<Window>> screenBars_;   // (each one's title bar's picture)
+    void drawScreenBars();
+    int pointedEntity_ = -1;          // (the world's entity looked at, that can be pressed)
+    // .props with entities: each placed one's moving parts, posed as the host's scripts say (kept till it is built)
+    struct PropScene {
+        std::unique_ptr<World> world;
+        float scale = 1;
+    };
+    std::map<uint32_t, PropScene> propScenes_;
+    std::map<uint32_t, std::map<int, EntityPose>> propPoseState_;
+    int pointedPropEntity_ = -1;      // (the pointed prop's entity that can be pressed)
+    World* propScene(uint32_t id, const std::string& hash, mat4* xf = nullptr);
+    int propEntityAt(uint32_t id, vec3 o, vec3 d, float reach, float* at = nullptr);
+    // what a ray would press: the nearest button (the world's, or a prop's: prop set) that nothing solid is before,
+    // by the triangles drawn; how far (-1: none). The laser's colour, the trigger and E all ask this, so what shows
+    // as pressable is what is pressed
+    float usableAt(vec3 o, vec3 d, float reach, uint32_t& prop, int& entity);
+    uint32_t laserProp_[2] = {0, 0};
+    int laserEntity_[2] = {-1, -1};
+    std::set<int> touchingEntities_;
+    // browser screens: each one's Firefox, and its page's picture
+    std::map<uint32_t, std::unique_ptr<Browser>> browsers_;
+    std::map<uint32_t, GLuint> browserTex_;
+    uint32_t browsing_ = 0;          // (the desktop's: the browser whose page the mouse and keys are on)
+    View lastView_;                  // (the desktop's view: the mouse's ray through it)
+    bool pageAt(const Screen& sc, vec3 o, vec3 d, float& u, float& v, float* along = nullptr) const;   // where a ray meets a screen's page
+    void updateBrowsers();
+public:
+    std::string browserStatus(uint32_t screen) const;
+private:
+    // the floating keyboard: shown (VR; the desktop too when Settings says) while something takes typing: a window's
+    // field, or a text field on a browser screen's page (the page last clicked). Hidden by its player, it stays away
+    // till a field (or a page) is clicked again. Its keys go to that page, or (next frame) to the windows as typed keys
+    void updateKeyboard();                 // (before the windows are built: opened, closed for what has the focus)
+    void drawKeyboard(Gui& g);
+    void keyboardKey(const std::string& utf8, const char* pageKey = nullptr);   // (pageKey: WebDriver's, for a special key)
+    void placeKeyboard(Window& w);         // VR: before the eyes, low, turned up to them
+    std::string kbFor_;                    // (what it shows for: "window/field", "page#<screen>"; "" nothing)
+    uint32_t kbPage_ = 0;                  // (the browser screen whose page was clicked last)
+    int pageClicks_ = 0, kbHiddenAt_ = -1;
+    bool kbShift_ = false, kbCaps_ = false, kbOpened_ = false;
+    std::string vkTyped_;
+    bool vkBack_ = false, vkEnter_ = false, vkTab_ = false;
+    void drawWindows2D(int w, int h);
+    void drawWindows3D();
+    void buildWindows();
+    void holdWindow(Window& w, int sw, int sh);   // moved or sized while held (the desktop's mouse, a VR hand's ray)                  // screens.cpp: every open window's contents
+    void pointer(double dt);              // the mouse or the controllers over the windows
+    std::shared_ptr<GpuModel> modelFor(const std::string& hash);   // ("" the default avatar); null while it comes
+    Pose localPose() const;
+    mat4 playXf() const;                  // VR: the room in the world
+    mat4 trackXf() const;                 // VR: the tracked space in the world (the room, and the view levelled)
+public:
+    // VR: the view levelled from the head as it is now (lying down, reclining: upright, at standing height), or put back
+    void levelView();
+    void resetView();
+    double levelAt = 0;                   // (a levelling counted down to: it happens then, the head held as wanted)
+private:
+    mat4 horizon_;                        // (the levelling: tracked space -> levelled tracked space)
+    Quat horizonQ_{0, 0, 0, 1};
+    float vrRayHit_[2] = {-1, -1};        // (how far each hand's ray reaches a window, -1 none)
+    // each hand's laser: how far it reaches (-1: nothing it meets), and what it meets there
+    enum class Laser { None, Ui, Usable, Person, Surface };
+    float vrLaser_[2] = {-1, -1};
+    Laser vrLaserAt_[2] = {Laser::None, Laser::None};
+    float laserReach(vec3 o, vec3 d, Laser& what, int hand = -1);
+    double stickHeld_[2] = {-1, -1};
+    void drawPointers();
+    void shoot(int fw, int fh);
+    void grab(int hand);
+    void release(int hand);
+
+    GLFWwindow* win_ = nullptr;
+    std::unique_ptr<VR> vr_;
+    std::unique_ptr<Voice> voice_;
+    Painter painter_;
+    Gui gui_{painter_};
+    Renderer renderer_;
+    World world_;
+    std::string worldHash_ = "-";
+    std::vector<std::unique_ptr<Window>> windows_;
+    std::set<std::string> pendingOpen_;
+    std::vector<std::string> shotOpen_;
+    std::map<std::string, UiInput> uiIn_;
+    std::map<std::string, std::shared_ptr<GpuModel>> models_;
+    std::map<std::string, std::string> modelErrors_;
+    Avatar defaultAvatar_, myAvatar_;
+    // avatars' heights: each model kept as made, and a copy scaled to each height it is shown at (shared by all who
+    // are shown at that height)
+    std::map<std::string, Model> madeModels_;                     // by hash ("" the default, "me" mine)
+    std::map<std::string, std::shared_ptr<GpuModel>> scaledModels_;
+    std::shared_ptr<GpuModel> avatarAt(const std::string& key, float cm);   // (nullptr: not here yet)
+    float madeCm(const std::string& key) const;
+    float myShownCm_ = 0, heightSent_ = -1;
+    void sizeMyAvatar();                       // mine at the height it is to be shown (the host's word, or the limits')
+    std::map<uint32_t, Avatar> avatars_;  // by player
+    std::map<uint32_t, std::vector<mat4>> peerBones_;   // (posed once a frame: their passive bones swing once)
+    std::vector<mat4> myBones_;
+    std::vector<uint8_t> paramsSent_;
+    Lipsync lipsync_;
+    bool quit_ = false, captured_ = false;
+    // the local body: feet, view, falling
+    V3 feet_{0, 0, 2};
+    float yaw_ = 0, pitch_ = 0, vy_ = 0;
+    bool onGround_ = true;
+    double poseSent_ = 0, propSent_ = 0;
+    // what is held: by hand (0 left, 1 right) the prop and where it is in the hand
+    uint32_t held_[2] = {0, 0};
+    mat4 heldOffset_[2];
+    bool gripWas_[2] = {false, false}, triggerWas_[2] = {false, false}, menuWas_ = false;
+    // screenshots and recordings: the keys (desktop), and in VR the menu button held with the left trigger: each
+    // press a picture, held 1.5 s a recording, pressed again the recording stopped. The menu opens on a short press
+    // of its button alone (let go: menuTap_), never from holding it
+    Recorder rec_;
+    bool shotWanted_ = false, recWanted_ = false;
+    double shotFlash_ = -1;
+    double menuDownAt_ = -1, comboTrigAt_ = 0;
+    bool menuUsed_ = false, menuTap_ = false, comboTrigWas_ = false, comboTrigUsed_ = false;
+    bool trigBlocked_[2] = {false, false};   // (a trigger taken by the buttons above: no click till let go)
+    void captureButtons();
+    void toggleRecording();
+    void capture(int fw, int fh);             // (the window's picture, before the 2D windows: as wanted)
+    float turnWas_ = 0;
+    // input this frame
+    std::string typed_;
+    bool backspace_ = false, enter_ = false, escape_ = false, tab_ = false;
+    float wheel_ = 0;
+    double mouseX_ = 0, mouseY_ = 0;
+    bool mouseWas_ = false;
+    std::string dragging_;
+    // a window held (moved, or sized by its edges) since the press: where things were then
+    struct WinHold {
+        double mx = 0, my = 0;
+        float x = 0, y = 0, w = 0, h = 0, vrPos[3] = {0, 0, 0}, vrRot[4] = {0, 0, 0, 1}, t = 0, lx = 0, ly = 0;
+        int hand = -1;
+        mat4 offset;   // (VR, moved: the hand's frame -> the window's, kept as it was taken)
+    } winHold_;
+    static mat4 windowXf(const Window& w);   // VR: where a window hangs, turned (its middle; unscaled)
+    static void setWindowXf(Window& w, const mat4& m);
+    mat4 handXf(int hand) const;             // VR: a hand's frame now
+    vec3 vrRayO_[2], vrRayD_[2];   // (each hand's ray this frame)
+    int vrUiHand_ = -1;            // (the hand holding a window)
+    int shots_ = 0;
+    bool singleplayer_ = false, openMenuOnJoin_ = false, mirrorOnJoin_ = false, browserShot_ = false, pressed_ = false, picked_ = false;
+    friend struct Callbacks;
+};
+
+} // namespace spatia

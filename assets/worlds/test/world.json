@@ -1,0 +1,12 @@
+{
+  "name": "Test world",
+  "author": "Dev1lroot",
+  "description": "A room with a door that a button opens, a lift, two pillars: Forma's entities and scripts at work.",
+  "level": "world.forma",
+  "spawn": [0, -4, 0],
+  "objects": [
+    { "model": "meshes/pillar.forma", "position": [-2.5, -2, 0] },
+    { "model": "meshes/pillar.forma", "position": [2.5, -2, 0], "scale": 0.8 }
+  ],
+  "scripts": ["scripts/world.js"]
+}
