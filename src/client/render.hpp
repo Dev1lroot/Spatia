@@ -25,6 +25,7 @@ struct GpuModel {
         GLsizei count = 0;
         int material = -1, part = -1;
         bool layer = false;           // a painted layer: drawn over the surface under it (ModelBatch::layer)
+        int lightmap = -1;            // its baked shadows' page (GpuModel::lightmaps)
         GLuint morphTex = 0;          // its morphs' offsets: a row block each, `morphWidth` vertices a row
         int morphWidth = 1, morphRows = 0;
         std::map<int, int> morphRow;  // morph -> its first row
@@ -33,6 +34,7 @@ struct GpuModel {
     std::vector<GLuint> textures;      // by material (0: none)
     std::vector<GLuint> emissionMaps;
     std::vector<std::array<GLuint, 4>> pbrMaps;   // by material: normal, roughness, metallic, occlusion (0: none)
+    std::vector<GLuint> lightmaps;                // its baked shadows' pages (Model::lightmaps)
     mutable std::vector<GLuint> extraTextures; // what an avatar's choices swap in (Model::extraTextures: made when first shown)
     Model model;                       // (its materials, bones, parts, morphs and box: the geometry itself is on the GPU)
     bool ownsTextures = true;          // (false: another model's, shared)

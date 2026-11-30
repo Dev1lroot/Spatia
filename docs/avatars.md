@@ -2,7 +2,7 @@
 
 ## Any format
 
-Spatia reads Forma's `.forma`, FBX, OBJ, glTF and GLB.
+Spatia reads Forma's `.scena` and `.forma` ([FORMATS.md](FORMATS.md)), FBX, OBJ, glTF and GLB.
 
 - **Packing.** When you choose a model, the game packs it with what it names: its textures (found beside it, or in
   a `Textures` folder near it), an OBJ's `.mtl`, a glTF's `.bin`, and its `avatar.json` (`<model>.json` or

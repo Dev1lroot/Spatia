@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "common/pack_check.hpp"
 #include "common/pack_sign.hpp"
 #include "common/prop.hpp"
@@ -35,7 +36,7 @@ bool isImage(const std::string& n) {
 }
 bool isModel(const std::string& n) {
     const std::string l = lower(n);
-    for (const char* e : {".forma", ".fbx", ".obj", ".gltf", ".glb"})
+    for (const char* e : {".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"})
         if (l.ends_with(e)) return true;
     return false;
 }
@@ -367,7 +368,7 @@ void checkProp(const Files& f, PackReport& r) {
             if (!checkEntityScript(code, true, se)) r.errors.push_back(s.get<std::string>() + ": " + se);
             scripts.push_back({s.get<std::string>(), code});
         }
-    const bool forma = lower(mp).ends_with(".forma");
+    const bool forma = isFormaName(mp);
     WorldScripts ws;
     std::string se;
     const bool any = ws.load(forma ? f.at(mp) : std::vector<uint8_t>{}, scripts, se);
@@ -410,10 +411,10 @@ void checkWorld(const Files& f, PackReport& r) {
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("world.json isn't valid JSON (an object)");
     keys(j, "world.json", {"name", "author", "description", "level", "spawn", "objects", "scripts"}, r);
-    if (!want(j, "level", &json::is_string, "the level's .forma", "world.json", r)) return r.errors.push_back("world.json: no \"level\"");
+    if (!want(j, "level", &json::is_string, "the level's .scena or .forma", "world.json", r)) return r.errors.push_back("world.json: no \"level\"");
     const std::string lp = cleanPath(j["level"].get<std::string>());
     if (!f.count(lp)) return r.errors.push_back("world.json: the level \"" + lp + "\" isn't in it");
-    if (!lower(lp).ends_with(".forma")) r.errors.push_back("world.json: the level must be a .forma (its entities and scripts are Forma's)");
+    if (!isFormaName(lp)) r.errors.push_back("world.json: the level must be a .scena or .forma (its entities and scripts are Forma's)");
     used.insert(lp);
     if (j.contains("spawn") && !vec3(j["spawn"])) r.errors.push_back("world.json: \"spawn\" must be [x, y, z] (metres, Forma's: Z up)");
     if (want(j, "objects", &json::is_array, "an array", "world.json", r))

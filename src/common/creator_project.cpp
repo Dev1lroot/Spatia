@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "common/creator_project.hpp"
 #include "common/model.hpp"
 #include <filesystem>
@@ -52,7 +53,7 @@ bool Project::create(PackKind kind, const std::string& modelPath, Project& out, 
     out.modelSource = modelPath;
     out.dirty = true;
     if (kind == PackKind::World) {   // a world: its level, as it is (more models, scripts and a spawn are added after)
-        if (fs::path(modelPath).extension() != ".forma") return error = "a world's level is a .forma (save it from Forma)", false;
+        if (!isFormaName(modelPath)) return error = "a world's level is a .scena or .forma (save it from Forma)", false;
         std::vector<uint8_t> level;
         if (!readFileBytes(modelPath, level, 256u << 20)) return error = "can't read " + modelPath, false;
         const std::string name = fs::path(modelPath).filename().string();

@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "common/model.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <set>
+#include <optional>
 #include <tuple>
 #include <climits>
 #include <unordered_map>
@@ -151,6 +153,7 @@ struct Face {
     D3 normal;
     bool hidden = false;
     Side front, back;
+    int file = -1;   // (its number in the file: what the bake's charts name)
 };
 struct MeshData {
     std::vector<D3> verts;
@@ -244,9 +247,12 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
         }
         return true;
     };
+    int fileFace = -1;
     for (const json& fj : *fs) {
+        ++fileFace;
         if (!fj.is_object()) continue;
         Face f;
+        f.file = fileFace;
         if (!loop(at(fj, "outer"), f.outer)) continue;
         if (auto h = fj.find("holes"); h != fj.end() && h->is_array())
             for (const json& hj : *h) {
@@ -435,7 +441,9 @@ int Model::bone(const std::string& name) const {
 bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error, const ModelLimits& lim, bool statsOnly) {
     out = Model();
     if (bytes.size() > lim.maxBytes) return error = "the file is too big", false;
-    json root = json::parse(bytes.begin(), bytes.end(), nullptr, false);
+    std::vector<uint8_t> unwrapped;   // (a zipped .forma: its JSON, its files in it)
+    if (!formaJson(bytes, unwrapped, error)) return false;
+    json root = json::parse(unwrapped.begin(), unwrapped.end(), nullptr, false);
     if (root.is_discarded() || !root.is_object()) return error = "not a Forma model (unreadable JSON)", false;
     const std::string format = text(root, "format");
     if (format != "Forma" && format != "GNUSketch") return error = "not a Forma model", false;
@@ -593,15 +601,45 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         const std::vector<std::array<std::pair<int, float>, 4>>* weights = nullptr;   // its vertices skinned (by a rig)
         int boneOffset = 0;                                                            // ...whose bones start here
         bool solid = true;                                                             // (it and all it is in collide)
+        int root = -1, inst = -1;                                                      // (its top-level instance, and its own: the bake's charts' keys)
     };
     std::vector<Placed> placed;
+    // the baked shadows (Forma's Bake Shadows): each page's picture, and each face's chart, by (top-level instance,
+    // instance, face) as numbered in the file (-1, -1: the loose geometry); its sun, the level's sun
+    struct Chart { int page; D3 o, u, v; };
+    std::optional<ModelLight> bakedSun;
+    std::map<std::tuple<int, int, int>, Chart> charts;
+    if (const json& bj = at(root, "bake"); bj.is_object() && !statsOnly) {
+        const json& pages = at(bj, "pages");
+        for (size_t i = 0; pages.is_array() && i < pages.size() && i < 64; ++i) {
+            const std::string data = pages[i].is_object() ? text(pages[i], "data") : std::string();
+            out.lightmaps.push_back(base64(data));
+        }
+        const json& cs = at(bj, "charts");
+        for (size_t i = 0; cs.is_array() && i < cs.size() && i < 4000000; ++i) {
+            const json& c = cs[i];
+            if (!c.is_array() || c.size() != 13) continue;
+            double v[13];
+            bool ok = true;
+            for (size_t k = 0; k < 13; ++k) ok = ok && num(c[k], v[k]);
+            if (!ok || v[3] < 0 || v[3] >= double(out.lightmaps.size())) continue;
+            charts[{int(v[0]), int(v[1]), int(v[2])}] = {int(v[3]), {v[4], v[5], v[6]}, {v[7], v[8], v[9]}, {v[10], v[11], v[12]}};
+        }
+        if (const D3 sun = vec(at(bj, "sun")); sun.len() > 0.1 && !out.lightmaps.empty()) {   // (lit by the sun it was baked for)
+            ModelLight l;
+            l.kind = ModelLight::Directional;
+            const D3 d = toSpatia(sun.norm());
+            l.pos = v3(d * 100.0), l.target = {0, 0, 0};
+            bakedSun = l;
+        }
+    }
     placed.push_back({&loose, M4(), -1, -1, &looseWeights, 0});
     std::vector<std::string> defNames(defs.size());
     if (auto cs = root.find("components"); cs != root.end() && cs->is_array())
         for (size_t i = 0; i < cs->size() && i < defs.size(); ++i) defNames[i] = text((*cs)[i], "name").substr(0, 64);
     size_t expanded = 0;
     std::vector<int> bindingOf = instBone;   // (an instance inside a rigged component: bound to that copy's bones)
-    std::function<bool(int, const M4&, int, int, int, bool)> place = [&](int inst, const M4& outer, int bone, int part, int depth, bool solid) {
+    std::function<bool(int, const M4&, int, int, int, bool, int)> place = [&](int inst, const M4& outer, int bone, int part, int depth, bool solid, int top) {
         if (depth > 16 || ++expanded > lim.maxInstances) return error = "components nested too deep or too many", false;
         const Inst& in = insts[size_t(inst)];
         if (in.hidden || in.def < 0) return true;
@@ -620,18 +658,19 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             if (out.bones.size() + rig.bones.size() > lim.maxBones) return error = "too many bones (at most " + std::to_string(lim.maxBones) + ")", false;
             offset = addRig(rig, xf, b);
         }
-        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid});
+        if (top < 0) top = inst;
+        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst});
         for (int k : kids[size_t(in.def)]) {
             bindingOf[size_t(k)] = offset >= 0 && rig.instBone[size_t(k)] >= 0 ? offset + rig.instBone[size_t(k)] : -1;
-            if (!place(k, xf, b, part, depth + 1, solid)) return false;
+            if (!place(k, xf, b, part, depth + 1, solid, top)) return false;
         }
         return true;
     };
     for (size_t i = 0; i < insts.size(); ++i)
-        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true)) return false;
+        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true, -1)) return false;
 
     // triangles, batched by material; the box
-    std::map<std::tuple<int, int, bool, bool>, size_t> batchOf;   // (material, part, solid, a painted layer)
+    std::map<std::tuple<int, int, bool, bool, int>, size_t> batchOf;   // (material, part, solid, a painted layer, lightmap page)
     bool any = false;
     D3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
     size_t tris = 0;
@@ -658,6 +697,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 any = true;
             }
             if (statsOnly) continue;
+            // its baked shadows' chart (both sides show it)
+            const Chart* chart = nullptr;
+            if (!charts.empty())
+                if (auto ci = charts.find({p.root, p.inst, f.file}); ci != charts.end()) chart = &ci->second;
+            const int page = chart ? chart->page : -1;
             // a corner's vertex, on a side (0 front, 1 back), with its material's mapping; a layer's cover (else 1)
             auto vertex = [&](int vi, int s, const Side& sd, const ModelMaterial* mat, float cover) {
                 const D3 local = p.mesh->verts[size_t(vi)];
@@ -669,8 +713,12 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 mv.pos[0] = float(w.x), mv.pos[1] = float(w.y), mv.pos[2] = float(w.z);
                 mv.normal[0] = float(n.x), mv.normal[1] = float(n.y), mv.normal[2] = float(n.z);
                 const D3 fn = p.xf.dir(f.normal).norm();
-                uvOf(sd, p.xf.point(local), s == 0 ? fn : fn * -1.0, mat, mv.uv);
+                uvOf(sd, local, s == 0 ? f.normal : f.normal * -1.0, mat, mv.uv);   // (in its mesh's own coordinates, as Forma lays it)
                 mv.paint = cover;
+                if (chart) {   // (where it is on its lightmap: in Forma's coordinates, as baked)
+                    const D3 pf = p.xf.point(local) - chart->o;
+                    mv.uv2[0] = float(pf.dot(chart->u)), mv.uv2[1] = float(pf.dot(chart->v));
+                }
                 bool skinned = false;
                 if (p.weights && size_t(vi) < p.weights->size())
                     for (int q = 0; q < 4; ++q) {
@@ -681,11 +729,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 return mv;
             };
             auto batchFor = [&](int material, bool layer) -> ModelBatch& {
-                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer}, out.batches.size());
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
-                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer;
+                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page;
                 }
                 return out.batches[it->second];
             };
@@ -757,6 +805,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             l.cone = float(dbl(oj, "coneAngle", 50));
             out.lights.push_back(l);
         }
+    if (bakedSun) out.lights.push_back(*bakedSun);   // (last: the sun the shadows were baked for is the level's)
     // an avatar's menu and wiring, kept in the file (the same keys as a package's avatar.json)
     if (const json& av = at(root, "avatar"); av.is_object() && !statsOnly) applyAvatarJson(av.dump(), {}, out);
     if (!statsOnly) findVisemes(out);

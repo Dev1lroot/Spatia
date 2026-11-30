@@ -1,5 +1,6 @@
 // Models that aren't Forma's: FBX and OBJ by ufbx, glTF and GLB by cgltf; packages (a model and what lies beside it);
 // avatar.json (an avatar's menu and wiring). See model.hpp.
+#include "common/forma_pack.hpp"
 #include "common/model.hpp"
 #include "common/archive.hpp"
 #include "engine/identity.hpp"
@@ -533,6 +534,7 @@ bool isGltf(const std::vector<uint8_t>& b) {
 }
 
 bool isForma(const std::vector<uint8_t>& b) {
+    if (isFormaPack(b)) return true;   // (Forma's own zip: format version 2)
     size_t i = 0;
     while (i < b.size() && std::isspace(b[i])) ++i;
     if (i >= b.size() || b[i] != '{') return false;
@@ -550,7 +552,7 @@ bool loadForeign(const std::vector<uint8_t>& bytes, const std::string& name, con
     const std::string ln = lower(name);
     bool ok;
     // (the geometry is always built: what a model costs is counted from it; statsOnly drops it after)
-    if (ln.ends_with(".forma") || ln.ends_with(".gsketch")) ok = loadForma(bytes, out, error, lim, false);
+    if (isFormaName(ln)) ok = loadForma(bytes, out, error, lim, false);
     else if (ln.ends_with(".gltf") || ln.ends_with(".glb") || isGltf(bytes)) ok = loadGltf(bytes, files, out, error, lim);
     else if (ln.ends_with(".fbx") || ln.ends_with(".obj") || (bytes.size() > 18 && std::memcmp(bytes.data(), "Kaydara FBX Binary", 18) == 0))
         ok = loadUfbx(bytes, name, files, out, error, lim);
@@ -714,11 +716,11 @@ bool modelStats(const std::vector<uint8_t>& bytes, ModelStats& out, std::string&
 }
 
 // ---------------------------------------------------------------- packages: zip archives (.avatar, .world)
-bool isPackage(const std::vector<uint8_t>& b) { return isZip(b); }
+bool isPackage(const std::vector<uint8_t>& b) { return isZip(b) && !isFormaPack(b); }   // (a zipped .forma is a model)
 
 static bool isModelName(const std::string& n) {
     const std::string l = lower(n);
-    for (const char* e : {".forma", ".fbx", ".obj", ".gltf", ".glb"})
+    for (const char* e : {".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"})
         if (l.ends_with(e)) return true;
     return false;
 }
@@ -813,7 +815,7 @@ bool packModelFile(const std::string& path, std::vector<uint8_t>& out, std::stri
             if (readFileBytes(c.string(), j, 1u << 20)) cfgText.assign(j.begin(), j.end());
             break;
         }
-    if (ext == ".forma" && cfgText.empty()) return out = std::move(bytes), true;   // (as it is)
+    if ((ext == ".forma" || ext == ".scena") && cfgText.empty()) return out = std::move(bytes), true;   // (as it is)
     // what it names: textures, its .mtl, its .bin; looked for beside it, in its folder's Textures, and the avatar.json's
     std::set<std::string> want;
     if (!cfgText.empty()) {

@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "common/prop.hpp"
 #include <algorithm>
 #include <cmath>
@@ -38,7 +39,7 @@ bool readProp(const std::vector<uint8_t>& bytes, PropConfig& cfg, std::vector<ui
         const std::string m = cleanPath(j.at("model").get<std::string>());
         std::string low = m;
         std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        if (low.ends_with(".forma") && f.count(m)) forma = f.at(m);
+        if (isFormaName(low) && f.count(m)) forma = f.at(m);
     }
     if (j.contains("scripts") && j.at("scripts").is_array())
         for (const json& s : j.at("scripts"))

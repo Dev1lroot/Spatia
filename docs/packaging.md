@@ -6,7 +6,7 @@ Spatia takes three kinds of package:
 |---|---|---|
 | **`.avatar`** | a zip: `avatar.json`, the model, its textures, its scripts | a folder with `avatar.json`, or a model alone |
 | **`.prop`** | a zip: `prop.json` (its physics), the model, its textures, its scripts | a folder with `prop.json`, or a model alone |
-| **`.world`** | a zip: `world.json`, the level (`.forma`), more models, textures, scripts | a folder with `world.json` |
+| **`.world`** | a zip: `world.json`, the level (`.scena` or `.forma`), more models, textures, scripts | a folder with `world.json` |
 
 They are ordinary zip files: any zip tool opens them. Make them with **`spatia-pack`**, though. It finds what the
 model and the JSON name, puts them in, and checks everything:
@@ -41,7 +41,7 @@ already made (`.avatar`, `.prop`, `.world`) to change it, sign it or try it out.
   manifest kept. The usual manifest fields are there: an avatar's scale; a prop's scale, mass, friction, bounce,
   gravity and who may pick it up; a world's spawn. **Edit … .json** opens the whole manifest (toggles, visemes,
   objects, scripts …) in your text editor, and it is read back when you save it there. Files can be added (a `.js`
-  goes into `scripts/` and into the manifest's `"scripts"`) and taken out. **Double-click a `.forma`** in it (or
+  goes into `scripts/` and into the manifest's `"scripts"`) and taken out. **Double-click a `.scena` or `.forma`** in it (or
   select it and press **Open in Forma**) and, where Forma is installed, that very file opens in Forma; each time you
   save it there it is put back in the package (save the package to keep it). Forma is looked for beside the companion,
   on the PATH, in `~/.local/bin` (where Forma installs itself), or where `FORMA_PROGRAM` says. The check is the game's own, and you see
@@ -111,7 +111,7 @@ fox/
 
 | key | what |
 |---|---|
-| `model` | **required**: the model file (`.fbx` `.obj` `.gltf` `.glb` `.forma`) |
+| `model` | **required**: the model file (`.scena` `.forma` `.fbx` `.obj` `.gltf` `.glb`) |
 | `name`, `author`, `description` | shown in the game |
 | `scale`, `rotate` | as Unity's import settings: `0.19` for a model made five times too big; `[x, y, z]` degrees |
 | `materials` | by the model's material names: `texture`, `emission` (files), `color` `[r,g,b,a]`, `cutout`, `blend` |
@@ -195,11 +195,18 @@ test/
 
 | key | what |
 |---|---|
-| `level` | **required**: the `.forma` the world is |
+| `level` | **required**: the `.scena` (or `.forma`) the world is |
 | `name`, `author`, `description` | shown in the game |
 | `spawn` | where players start: `[x, y, z]` in Forma's coordinates (metres, Z up). Without it, the level's **spawn points** (placed in Forma: Draw → Spawn Point) are used, one at random for each player, facing the way each points; without those, the middle |
 | `objects` | more models (any format) placed in it: `model`, `position` `[x, y, z]` (Forma's), `turn` (degrees about up), `scale` |
 | `scripts` | world scripts (below) |
+
+A level is what Forma saves, a `.scena` (a zip of its scene, body, bones, materials and lightmaps: see
+[FORMATS.md](FORMATS.md)); the older `.forma` (plain JSON, or the zip of format 2) is read too. Spatia goes by what a
+file holds, so a package's model may keep a `.forma` name with a scene in it (the Creator puts Forma's saves back
+under the name they had). A level baked in Forma (Tools → Bake Shadows, or `forma --bake`) brings
+its baked shadows: the static world's shadows and creases come from them (soft, and free each frame), lit by the sun
+they were baked for; what moves (players, props, doors) still casts the live shadow. The Lobby comes baked.
 
 What a world's level is made of comes as Forma shows it: its PBR materials (normal, roughness, metallic and occlusion
 maps), smooth shading across soft and smooth edges, and textures painted with the Texture Brush (each a layer over the

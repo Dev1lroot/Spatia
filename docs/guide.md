@@ -57,7 +57,7 @@ Avatars, props and worlds travel as zip packages:
 - an `.avatar` holds the model, its textures, `avatar.json` and its scripts;
 - a `.prop` holds a model to place, `prop.json` (its mass, friction, bounce: it falls and can be thrown) and its
   scripts. A Forma prop's buttons and moving parts work as a world's (`assets/props/buttonbox`);
-- a `.world` holds the level `.forma`, more models, `world.json` and scripts.
+- a `.world` holds the level (`.scena` or `.forma`), more models, `world.json` and scripts.
 
 `spatia-pack` makes them and checks everything first: missing textures, JSON that names what isn't there, scripts
 with errors. **Spatia Creator Companion** (`spatia-creator`) does the same in a window: a model saved from Forma is
@@ -73,7 +73,7 @@ Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the a
 **Place** (a grid of mirrors, browsers, props and models), **World** (about it; for its admin, the one hosting:
 World settings, Change the world, and kick and ban in People), **Settings**, **Quit**.
 
-- **Bring models.** Place a model (`.prop`, `.forma`, `.fbx`, `.obj`, `.gltf`, `.glb`) before you. Its bytes go to
+- **Bring models.** Place a model (`.prop`, `.scena`, `.forma`, `.fbx`, `.obj`, `.gltf`, `.glb`) before you. Its bytes go to
   the host, which checks them against its limits and passes them to everyone. Pick it up with a hand (VR: grip;
   desktop: E) and carry it. A `.prop` with physics falls when let go and can be thrown; its buttons are pressed
   with E or the trigger.

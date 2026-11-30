@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "creator/creator.hpp"
 #include "common/library.hpp"
 #include "common/model.hpp"
@@ -455,8 +456,8 @@ void Creator::newFrom(PackKind k) {
         pathField_.clear();
         return make(m);
     }
-    const std::vector<std::string> kinds = k == PackKind::World ? std::vector<std::string>{".forma"}
-                                                                : std::vector<std::string>{".forma", ".fbx", ".obj", ".gltf", ".glb"};
+    const std::vector<std::string> kinds = k == PackKind::World ? std::vector<std::string>{".scena", ".forma"}
+                                                                : std::vector<std::string>{".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"};
     ask(false, k == PackKind::World ? "The world's level (.forma)" : "The model", "", kinds, make);
 }
 
@@ -571,7 +572,8 @@ void Creator::editInForma(const std::string& name) {
     // a copy of it to work on (its name kept: Forma shows it), read back whenever Forma saves it
     const std::string dir = cacheDir() + "/creator/forma";
     ensureDir(dir);
-    const std::string temp = dir + "/" + fs::path(name).filename().string();
+    // (as a .scena, what Forma saves: its Save then writes it back here, not asking where)
+    const std::string temp = dir + "/" + fs::path(name).stem().string() + ".scena";
     if (!writeFileBytes(temp, it->second)) return void((status_ = "can't write " + temp, statusBad_ = true));
     formaEdits_[name] = {temp, stampOf(temp)};
     std::string err;
@@ -698,7 +700,7 @@ void Creator::packagePanel(Gui& g) {
         else status_ = err, statusBad_ = true;
     }
     if (g.button("Other Model...")) {
-        ask(false, "The model", "", proj_.kind == PackKind::World ? std::vector<std::string>{".forma"} : std::vector<std::string>{".forma", ".fbx", ".obj", ".gltf", ".glb"},
+        ask(false, "The model", "", proj_.kind == PackKind::World ? std::vector<std::string>{".scena", ".forma"} : std::vector<std::string>{".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"},
             [this](const std::string& p) {
                 std::string err;
                 if (proj_.reloadModel(err, p)) modelStamp_ = stampOf(p), loaded("model now " + fs::path(p).filename().string());
@@ -771,13 +773,13 @@ void Creator::packagePanel(Gui& g) {
     g.label("Files (" + std::to_string(rows.size()) + ")");
     const int k = g.list("files", rows, fileSel_, 7);
     if (k >= 0) {   // (a .forma double-clicked: opened in Forma)
-        if (k == lastListRow_ && now_ - lastListClick_ < 0.45 && lower(fs::path(names[size_t(k)]).extension().string()) == ".forma")
+        if (k == lastListRow_ && now_ - lastListClick_ < 0.45 && isFormaName(names[size_t(k)]))
             editInForma(names[size_t(k)]), lastListClick_ = -1;
         else lastListClick_ = now_, lastListRow_ = k;
         fileSel_ = k;
     }
     {
-        const bool isForma = fileSel_ >= 0 && fileSel_ < int(names.size()) && lower(fs::path(names[size_t(fileSel_)]).extension().string()) == ".forma";
+        const bool isForma = fileSel_ >= 0 && fileSel_ < int(names.size()) && isFormaName(names[size_t(fileSel_)]);
         if (g.button("Open in Forma", isForma)) editInForma(names[size_t(fileSel_)]);
         g.note(isForma ? "Or double-click it. Save in Forma: it is put back in the package (save the package to keep it)."
                        : "A .forma in it: double-click it to edit it in Forma.", theme::dim);

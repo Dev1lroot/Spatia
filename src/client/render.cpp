@@ -15,6 +15,7 @@ layout(location = 2) in vec2 aUv;
 layout(location = 3) in uvec4 aBones;
 layout(location = 4) in vec4 aWeights;
 layout(location = 5) in float aPaint;
+layout(location = 6) in vec2 aUv2;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform sampler2D uBoneTex;     // a bone a row: its matrix's four columns
@@ -29,6 +30,7 @@ out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUv;
 out float vPaint;
+out vec2 vUv2;
 mat4 bone(uint b) {
     int r = int(b);
     return mat4(texelFetch(uBoneTex, ivec2(0, r), 0), texelFetch(uBoneTex, ivec2(1, r), 0),
@@ -51,6 +53,7 @@ void main() {
     vNormal = mat3(m) * aNormal;
     vUv = aUv;
     vPaint = aPaint;
+    vUv2 = aUv2;
     gl_ClipDistance[0] = dot(vec4(wp.xyz, 1.0), uClip);
     gl_Position = uViewProj * wp;
 }
@@ -62,6 +65,9 @@ in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
 in float vPaint;
+in vec2 vUv2;
+uniform sampler2D uLightmap;   // (baked shadows: red the sun's share, green the sky's)
+uniform float uHasLightmap;
 uniform vec4 uColor;
 uniform vec4 uEmission;
 uniform vec4 uHasMaps;         // normal, roughness, metallic, occlusion maps: there (1) or not
@@ -160,13 +166,19 @@ void main() {
     vec3 albedo = pow(max(s.albedo, vec3(0.0)), vec3(2.2));   // (lit in linear light)
     // the sun (softly wrapped round, as fur and skin take it), in shadow where something is between
     float sh = sunShadow(vWorld, n);
+    float bakedSky = 1.0;
+    if (uHasLightmap > 0.5) {   // (Forma's baked shadows: the sun's, with what moves still shadowing it now; the creases')
+        vec2 lm = texture(uLightmap, vUv2).rg;
+        sh = min(sh, lm.r);
+        bakedSky = mix(0.25, 1.0, lm.g);
+    }
     float ndl = dot(n, uSun);
     float wrap = clamp((ndl + 0.3) / 1.3, 0.0, 1.0);
     vec3 sunC = vec3(1.0, 0.93, 0.82) * 2.0;
     vec3 diffuse = sunC * wrap * mix(0.12, 1.0, sh);
     // the sky above and the ground's bounce; a cool fill from the other side; the sky's rim round the edges
     vec3 sky = mix(vec3(0.16, 0.14, 0.13), vec3(0.32, 0.40, 0.56), n.y * 0.5 + 0.5);
-    diffuse += sky * s.ao;
+    diffuse += sky * s.ao * bakedSky;
     vec3 fillDir = normalize(vec3(-uSun.x, 0.35, -uSun.z));
     diffuse += vec3(0.22, 0.26, 0.34) * max(dot(n, fillDir), 0.0) * uFull;   // (simple lighting: no fill, rim nor highlights)
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * uFull;
@@ -466,6 +478,8 @@ GpuModel::~GpuModel() {
         for (const auto& a : pbrMaps)
             for (GLuint t : a)
                 if (t) glDeleteTextures(1, &t);
+        for (GLuint t : lightmaps)
+            if (t) glDeleteTextures(1, &t);
     }
 }
 
@@ -547,7 +561,7 @@ GLuint Renderer::program(const std::string& surface) {
 std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> sharing) {
     auto g = std::make_shared<GpuModel>();
     if (sharing && sharing->textures.size() == m.materials.size()) {   // (its textures: the other's)
-        g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->ownsTextures = false;
+        g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->lightmaps = sharing->lightmaps, g->ownsTextures = false;
         g->texOwner = sharing->texOwner ? sharing->texOwner : sharing;
         m.extraTextures.clear();   // (the owner keeps those, and makes them)
     } else {
@@ -560,6 +574,17 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
             g->pbrMaps.push_back(pm);
         }
         g->extraTextures.assign(m.extraTextures.size(), 0);   // (their bytes kept in the model: each made when first shown)
+        for (const std::vector<uint8_t>& lm : m.lightmaps) {   // (no mipmaps: they would blur neighbouring charts into each other)
+            const GLuint t = lm.empty() ? 0 : textureFromBytes(lm);
+            if (t) {
+                glBindTexture(GL_TEXTURE_2D, t);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            g->lightmaps.push_back(t);
+        }
     }
     for (ModelBatch& b : m.batches) {
         if (b.verts.empty() || b.indices.empty()) continue;
@@ -588,7 +613,9 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, weight));
         glEnableVertexAttribArray(5);
         glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, paint));
-        gb.layer = b.layer;
+        glEnableVertexAttribArray(6);
+        glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, uv2));
+        gb.layer = b.layer, gb.lightmap = b.lightmap;
         glBindVertexArray(0);
         // its morphs' offsets: one texture, a block of rows each
         if (!b.morphs.empty()) {
@@ -617,6 +644,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
     }
     m.batches.clear();
     for (ModelMaterial& mt : m.materials) dropPictures(mt);
+    std::vector<std::vector<uint8_t>>().swap(m.lightmaps);
     g->model = std::move(m);
     return g;
 }
@@ -852,6 +880,11 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                     glBindTexture(GL_TEXTURE_2D, pm[size_t(k)] ? pm[size_t(k)] : white_);
                     glUniform1i(glGetUniformLocation(p, names[k]), 6 + k);
                 }
+                const GLuint lmTex = b.lightmap >= 0 && b.lightmap < int(g.lightmaps.size()) ? g.lightmaps[size_t(b.lightmap)] : 0;
+                glActiveTexture(GL_TEXTURE10);
+                glBindTexture(GL_TEXTURE_2D, lmTex ? lmTex : white_);
+                glUniform1i(glGetUniformLocation(p, "uLightmap"), 10);
+                glUniform1f(glGetUniformLocation(p, "uHasLightmap"), lmTex ? 1.0f : 0.0f);
                 glUniform4f(glGetUniformLocation(p, "uHasMaps"), pm[0] ? 1.0f : 0.0f, pm[1] ? 1.0f : 0.0f, pm[2] ? 1.0f : 0.0f, pm[3] ? 1.0f : 0.0f);
                 glUniform4f(glGetUniformLocation(p, "uPbr"), m ? m->metallic : 0.0f, m ? m->roughness : 0.7f, m ? m->normalStrength : 1.0f,
                             m ? m->occlusionStrength : 1.0f);

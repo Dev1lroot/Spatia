@@ -23,6 +23,7 @@ struct ModelVertex {
     float normal[3];
     float uv[2];
     float paint = 1;                   // a painted layer's cover here (0 .. 1: ModelBatch::layer), else 1
+    float uv2[2] = {0, 0};             // where it is on its batch's lightmap (Forma's baked shadows)
     uint16_t bone[4] = {0, 0, 0, 0};   // into Model::bones (weight 0: none)
     float weight[4] = {0, 0, 0, 0};    // summing to 1, or all 0: follows no bone (stays as the model is placed)
 };
@@ -63,6 +64,7 @@ struct ModelBatch {
     int part = -1;                     // into Model::parts (-1: the model itself)
     bool solid = true;                 // walked on and into (a Forma component's "collision" off: only seen)
     bool layer = false;                // a painted layer (Forma's Texture Brush): drawn over what is under it, by each vertex's paint
+    int lightmap = -1;                 // its baked shadows' page (Model::lightmaps), -1 none
     std::vector<ModelVertex> verts;
     std::vector<uint32_t> indices;     // three a triangle
     std::vector<ModelMorphDelta> morphs;
@@ -226,6 +228,8 @@ struct Model {
     std::vector<std::vector<uint8_t>> extraTextures;   // pictures its avatar's choices swap in (image files' bytes)
     std::vector<ModelLight> lights;
     std::vector<ModelSpawn> spawns;                  // (a level's: Forma's spawn points)
+    // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's
+    std::vector<std::vector<uint8_t>> lightmaps;
     AvatarConfig avatar;
     V3 min, max;                       // its box
     ModelStats stats;                  // (bytes: of what it was read from)

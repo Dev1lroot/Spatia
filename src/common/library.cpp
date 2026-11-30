@@ -1,3 +1,4 @@
+#include "common/forma_pack.hpp"
 #include "common/library.hpp"
 #include "common/model.hpp"
 #include "common/pack_check.hpp"
@@ -25,8 +26,8 @@ std::string folder(LibKind k) {
 }
 std::string extension(LibKind k) { return k == LibKind::Avatar ? ".avatar" : k == LibKind::World ? ".world" : ".prop"; }
 std::vector<std::string> importable(LibKind k) {
-    if (k == LibKind::World) return {".world", ".forma"};
-    return {extension(k), ".fbx", ".obj", ".gltf", ".glb", ".forma"};
+    if (k == LibKind::World) return {".world", ".scena", ".forma"};
+    return {extension(k), ".scena", ".fbx", ".obj", ".gltf", ".glb", ".forma"};
 }
 
 std::vector<LibItem> list(LibKind k, const std::string& assetsDir, const std::string& query) {
@@ -37,7 +38,7 @@ std::vector<LibItem> list(LibKind k, const std::string& assetsDir, const std::st
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
             const std::string ext = lower(e.path().extension().string());
-            if (!e.is_regular_file(ec) || (ext != extension(k) && !(k == LibKind::World && ext == ".forma"))) continue;
+            if (!e.is_regular_file(ec) || (ext != extension(k) && !(k == LibKind::World && isFormaName(ext)))) continue;
             LibItem it{e.path().string(), e.path().stem().string(), builtIn};
             if (!q.empty() && lower(it.name).find(q) == std::string::npos) continue;
             found.push_back(it);
@@ -63,10 +64,10 @@ bool importFile(LibKind k, const std::string& path, std::string& outPath, std::s
         const PackReport r = checkPackage(bytes);
         if (!r.ok()) return error = r.errors.front(), false;
     } else if (k == LibKind::World) {   // a level made in Forma: kept as it is
-        if (ext != ".forma") return error = "a world is a .world (spatia-pack world) or a .forma level", false;
+        if (!isFormaName(ext)) return error = "a world is a .world (spatia-pack world) or a .scena or .forma level", false;
         Model m;
         if (!readFileBytes(path, bytes) || !loadModel(bytes, m, error, {}, true)) return error = "that level: " + error, false;
-        outExt = ".forma";
+        outExt = ext;
     } else {   // any model, packed into a package of its own (its textures, its .json beside it)
         const PackReport r = k == LibKind::Avatar ? buildAvatar(path, bytes) : buildProp(path, bytes);
         if (!r.ok()) return error = r.errors.front(), false;

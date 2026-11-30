@@ -13,7 +13,7 @@ early development: expect rough edges, and changes to the wire protocol between 
 - **Hosting and joining.** Create an instance (a name, a port, a password, a world), join one by address or from
   the LAN list, or play alone. Each player is an Ed25519 key, never sent anywhere, so bans and per-player settings
   hold whatever name someone uses.
-- **Avatars from any rigged model.** It reads Forma (`.forma`), FBX, OBJ, glTF and GLB, including VRChat-style
+- **Avatars from any rigged model.** It reads Forma (`.scena`, `.forma`), FBX, OBJ, glTF and GLB, including VRChat-style
   avatars:
   - the head, hands and fingers follow the headset and controllers (IK), with finger tracking where the runtime
     has it;
@@ -98,10 +98,10 @@ is:
 ```sh
 spatia                                    # the intro, then your characters
 spatia --vr                               # in a headset (--vr-sim: VR's drawing without one)
-spatia --character Alice --single --level hall.forma
+spatia --character Alice --single --level hall.scena
 spatia --character Bob --join 192.168.1.5:27770 --password secret
-spatia-server --port 27770 --password secret --level hall.forma   # a dedicated host; its console: players, kick, ban, set ...
-spatia-creator fox.forma                  # Spatia Creator Companion (see below)
+spatia-server --port 27770 --password secret --level hall.scena   # a dedicated host; its console: players, kick, ban, set ...
+spatia-creator fox.scena                  # Spatia Creator Companion (see below)
 spatia-pack avatar my-avatar/ -o my.avatar   # make (and check) a package
 ```
 
@@ -174,13 +174,14 @@ are ignored by git; keep tests of your own content in `tests/private/`, which is
 - [docs/avatars.md](docs/avatars.md): making an avatar (`avatar.json`, bones, menus, scripts);
 - [docs/packaging.md](docs/packaging.md): packages, `spatia-pack`, the Creator Companion, signing;
 - [docs/api.md](docs/api.md): the local API;
-- [docs/protocol.md](docs/protocol.md): the wire protocol.
+- [docs/protocol.md](docs/protocol.md): the wire protocol;
+- [docs/FORMATS.md](docs/FORMATS.md): the file formats Spatia shares with Forma (`.scena`, `.forma`, `.materia`, `.spina`).
 
 ## The Dev1lroot Software family
 
 Spatia shares code and conventions with its siblings:
-- [Forma](https://github.com/Dev1lroot/Forma): the modeller. Its `.forma` format, skeleton and entity scripting
-  are Spatia's.
+- [Forma](https://github.com/Dev1lroot/Forma): the modeller. Its formats (`.scena`, `.forma`, `.materia`, `.spina`),
+  skeleton and entity scripting are Spatia's.
 - [Chroma](https://github.com/Dev1lroot/Chroma): the painter.
 - Strata: the voxel game. Spatia's engine layer comes from it.
 

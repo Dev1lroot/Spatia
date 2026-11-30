@@ -22,7 +22,7 @@ using namespace spatia;
 static std::atomic<bool> quitting{false};
 
 static void usage() {
-    std::puts("spatia-server [--port N] [--password PW] [--level file.forma] [--name NAME] [--max-players N] [--no-lan]");
+    std::puts("spatia-server [--port N] [--password PW] [--level file.scena] [--name NAME] [--max-players N] [--no-lan]");
 }
 
 static void printPolicy(const Policy& p) {

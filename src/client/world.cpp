@@ -111,18 +111,32 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
         for (const forma::AnimEntity& e : ents_.entities)
             for (const forma::AnimPart& ap : e.parts) partInstances.insert(ap.instance);
         const forma::ModelState& st = ents_.state;
-        appendFormaMesh(st.mesh, forma::Mat4(), -1, shown);
-        std::function<void(forma::Id, const forma::Mat4&, int, bool)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth, bool solid) {
+        // (its baked shadows: each face's chart, by its top-level instance, its instance and the face; their pages)
+        std::map<std::tuple<forma::Id, forma::Id, forma::Id>, const forma::BakeChart*> chartAt;
+        if (st.bake)
+            for (const forma::BakeChart& c : st.bake->charts) chartAt[{c.root, c.instance, c.face}] = &c;
+        shown.lightmaps = full.lightmaps;
+        auto chartsOf = [&](forma::Id root, forma::Id inst) -> std::function<const forma::BakeChart*(forma::Id)> {
+            if (chartAt.empty()) return {};
+            return [&chartAt, root, inst](forma::Id f) -> const forma::BakeChart* {
+                auto it = chartAt.find({root, inst, f});
+                return it == chartAt.end() ? nullptr : it->second;
+            };
+        };
+        appendFormaMesh(st.mesh, forma::Mat4(), -1, shown, true, chartsOf(forma::kNone, forma::kNone));
+        std::function<void(forma::Id, const forma::Mat4&, int, bool, forma::Id)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth, bool solid,
+                                                                                              forma::Id root) {
             const forma::Instance& in = st.instances[size_t(inst)];
             if (depth > 16 || !in.alive || in.hidden || partInstances.count(inst) || in.def < 0) return;
             const forma::Mat4 xf = outer * in.xf;
             solid = solid && in.collides;
-            appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown, solid);
+            if (root == forma::kNone) root = inst;
+            appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown, solid, chartsOf(root, inst));
             for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-                if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1, solid);
+                if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1, solid, root);
         };
         for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-            if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0, true);
+            if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0, true, forma::kNone);
         if (files.count("world.json") && !placeWorldObjects(files, shown, error)) return false;
     } else {
         shown = std::move(full);

@@ -15,6 +15,8 @@
 #include "common/api_server.hpp"
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
+#include "engine/image.hpp"
+#include "common/forma_pack.hpp"
 #include "common/ground.hpp"
 #include "engine/sockets.hpp"
 #include <array>
@@ -1071,6 +1073,69 @@ static void testCollisionAndSpawns() {
     CHECK(std::fabs(m.spawns[0].pos.x - 5.5f) < 1e-5f && std::fabs(m.spawns[0].pos.y - 1) < 1e-5f && std::fabs(m.spawns[0].pos.z + 0.5f) < 1e-5f);
     CHECK(std::fabs(m.spawns[0].yaw) < 1e-5f);                    // (Forma's +Y, north: Spatia's -Z, yaw 0)
     std::printf("[ ok ] collision and spawn points from Forma\n");
+    {   // a .forma of format 2: a zip, model.json naming its picture's file; a model (not a package), its picture with it
+        nlohmann::json lv = level;
+        lv["version"] = 2;
+        lv["materials"] = {{{"name", "Painted"}, {"color", {1, 1, 1, 1}}, {"texture", {{"file", "textures/a.png"}, {"mime", "image/png"}, {"width", 1}, {"height", 1}}}}};
+        Image px;
+        px.w = px.h = 2, px.rgba.assign(16, 200);
+        const std::string pngPath = (fs::temp_directory_path() / "spatia-forma-pack.png").string();
+        CHECK(savePng(pngPath, px));
+        std::vector<uint8_t> png;
+        CHECK(readFileBytes(pngPath, png));
+        const std::string mj = lv.dump();
+        Files fz;
+        fz["model.json"].assign(mj.begin(), mj.end());
+        fz["textures/a.png"] = png;
+        const std::vector<uint8_t> zipped = writeZip(fz);
+        CHECK(isFormaPack(zipped) && !isPackage(zipped));
+        Model zm;
+        CHECK(loadModel(zipped, zm, err));
+        CHECK(zm.materials.size() == 1 && zm.materials[0].texture == png && zm.spawns.size() == 1);
+        fz["avatar.json"] = {'{', '}'};
+        CHECK(!isFormaPack(writeZip(fz)));   // (a package's manifest: a package, not a .forma)
+    }
+    {   // a .scena (FORMATS.md): scene.json, the body (.forma), a material as a .materia (a zip of its own, its picture in
+        // it), an entity by its instance's number; read as one model, the same as the level above
+        nlohmann::json body = level, scene = {{"format", "Scena"}, {"version", 1}, {"body", "body.forma"}};
+        for (const char* k : {"materials", "objects"}) body.erase(k);
+        body["version"] = 3;
+        scene["objects"] = level["objects"];
+        scene["materials"] = {"materials/00-Painted.materia"};
+        scene["entities"] = {{"1", {{"classname", "func_door"}, {"targetname", "door"}}}};
+        Image px;
+        px.w = px.h = 2, px.rgba.assign(16, 90);
+        const std::string pngPath = (fs::temp_directory_path() / "spatia-scena.png").string();
+        CHECK(savePng(pngPath, px));
+        std::vector<uint8_t> png;
+        CHECK(readFileBytes(pngPath, png));
+        const std::string matj = nlohmann::json{{"format", "Materia"}, {"version", 1}, {"name", "Painted"}, {"color", {1, 1, 1, 1}},
+                                                {"texture", {{"file", "textures/a.png"}, {"mime", "image/png"}, {"width", 1}, {"height", 1}}}}.dump();
+        Files mz;
+        mz["material.json"].assign(matj.begin(), matj.end());
+        mz["textures/a.png"] = png;
+        Files sz;
+        const std::string sj = scene.dump(), bj = body.dump();
+        sz["scene.json"].assign(sj.begin(), sj.end());
+        sz["body.forma"].assign(bj.begin(), bj.end());
+        sz["materials/00-Painted.materia"] = writeZip(mz);
+        const std::vector<uint8_t> scena = writeZip(sz);
+        CHECK(isFormaPack(scena) && !isPackage(scena) && isFormaName("Hall.SCENA") && isFormaName("a.forma") && !isFormaName("a.fbx"));
+        Model sm;
+        CHECK(loadModel(scena, sm, err));
+        CHECK(sm.materials.size() == 1 && sm.materials[0].name == "Painted" && sm.materials[0].texture == png);
+        CHECK(sm.spawns.size() == 1 && sm.lights.size() == 1);
+        size_t tris = 0;
+        for (const ModelBatch& b : sm.batches) tris += b.indices.size() / 3;
+        CHECK(tris == 24);
+        std::vector<uint8_t> js;
+        CHECK(formaJson(scena, js, err));
+        const nlohmann::json back = nlohmann::json::parse(js.begin(), js.end(), nullptr, false);
+        CHECK(back.is_object() && back["instances"][1]["entity"]["classname"] == "func_door" && back["materials"].size() == 1);
+        // the body alone: its shape, no materials (white)
+        Model bm;
+        CHECK(loadModel(std::vector<uint8_t>(bj.begin(), bj.end()), bm, err) && bm.materials.empty());
+    }
     // poses: the built-in ones; one of an avatar's own, through its JSON; a posture carried in a pose on the wire
     CHECK(builtinPoses().size() == 6 && builtinPoses()[0].name == "Crouch" && builtinPoses()[0].feet && builtinPoses()[3].pitch == -90);
     AvatarPose mine;

@@ -1,4 +1,5 @@
 #include <ctime>
+#include "common/forma_pack.hpp"
 #include "client/app.hpp"
 #include "common/prop.hpp"
 #include "common/pack_check.hpp"
@@ -282,7 +283,7 @@ std::vector<std::string> App::formaFiles() const {
     std::error_code ec;
     for (const std::string& d : dirs)
         for (const auto& e : fs::directory_iterator(d, ec)) {
-            if (e.path().extension() == ".forma" && out.size() < 400) out.push_back(fs::weakly_canonical(e.path(), ec).string());
+            if (isFormaName(e.path().string()) && out.size() < 400) out.push_back(fs::weakly_canonical(e.path(), ec).string());
         }
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
@@ -831,7 +832,7 @@ void App::updateWorld(double dt) {
     }
     if (const char* f = std::getenv("SPATIA_SHOT_PICK"); f && !cfg.screenshot.empty() && !picked_) {   // (dev aid: the file browser, a file chosen)
         picked_ = true;
-        pickFile("Choose an avatar", {".avatar", ".fbx", ".obj", ".gltf", ".glb", ".forma"}, nullptr);
+        pickFile("Choose an avatar", {".avatar", ".scena", ".fbx", ".obj", ".gltf", ".glb", ".forma"}, nullptr);
         picker.dir = std::filesystem::path(f).parent_path().string();
         picker.selected = f;
         std::vector<uint8_t> bytes;

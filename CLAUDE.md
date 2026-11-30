@@ -12,6 +12,14 @@ Levels, avatars and props are `.forma` files (Forma/src/io/NativeFormat.h), read
 FBX, OBJ, glTF and GLB are read too (src/common/model_import.cpp: ufbx, cgltf). They are packed with their textures
 and avatar.json into one asset. Never refuse a model for its format: the host checks the model itself.
 
+The formats are declared once, in the ecosystem's root FORMATS.md (a copy in docs/FORMATS.md: keep the copies the
+same). Forma saves a `.scena` (a zip: scene.json, body.forma, skeleton.spina, materials/*.materia, lightmaps/);
+`.forma` is now a body alone, and the older whole-model `.forma` (plain JSON, or format 2's zip of model.json) is still
+read. Spatia reads all of them through common/forma_pack, which puts a scene back together into the one JSON model, so
+every reader parses JSON only; go by content (isFormaPack) or isFormaName, never by `.forma` alone. Baked shadows (Forma's
+core/Bake.h, built into Spatia with the rest of Forma's core) come as charts per (top-level instance, instance, face) by
+their numbers in the file, and pages; both readers (forma_model.cpp, forma_state.cpp's appendFormaMesh) apply them.
+
 When Forma's format gains something (as it gained "skeleton" and bone physics), add it on both sides:
 
 - Forma's NativeFormat (save and load) and its test (Forma/tests/test_io.cpp);

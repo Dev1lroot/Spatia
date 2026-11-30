@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         else if (a == "--screenshot") cfg.screenshot = next(), cfg.intro = false;
         else {
             std::puts("spatia [--vr | --vr-sim] [--opengl] [--no-intro] [--character NAME] [--single | --host | --join HOST[:PORT]]\n"
-                      "       [--level FILE.forma] [--password PW] [--assets DIR]");
+                      "       [--level FILE.scena] [--password PW] [--assets DIR]");
             return a == "-h" || a == "--help" ? 0 : 1;
         }
     }
