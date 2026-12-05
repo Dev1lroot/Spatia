@@ -530,6 +530,7 @@ void Settings::load() {
     bloomStrength = std::isfinite(bloomStrength) ? std::clamp(bloomStrength, 0.0f, 2.0f) : 0.6f;
     take(j, "horizon", horizon);
     take(j, "apiOn", apiOn), take(j, "apiLan", apiLan), take(j, "apiPort", apiPort), take(j, "apiToken", apiToken);
+    take(j, "oscOn", oscOn), take(j, "oscLan", oscLan), take(j, "oscPort", oscPort);
     if (horizon.size() != 16 || !std::all_of(horizon.begin(), horizon.end(), [](float f) { return std::isfinite(f) && std::fabs(f) < 100; }))
         horizon.clear();
     if (auto it = j.find("controls"); it != j.end() && it->is_object())
@@ -574,7 +575,7 @@ void Settings::save() const {
                {"unknownSources", unknownSources}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
                {"gamma", gamma}, {"shadows", shadows}, {"shadowDistance", shadowDistance}, {"softShadows", softShadows}, {"lighting", lighting},
                {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
-               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken},
+               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
                {"controls", [&] {
                     json c = json::object();
                     for (const auto& [k, v] : binds) c[k] = {v[0], v[1]};

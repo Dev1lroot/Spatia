@@ -59,6 +59,10 @@ Models are named by the SHA-256 of their bytes, and kept by each player in `~/.c
   for it: thumb .. little, each three joints' bends (0 .. 255) and its spread (128 none). Protocol 7 added them.
 - A pose ends with its **posture** (u8): 0 standing, 1 .. 6 the built-in poses (crouch, sit in the air, sit on the
   floor, lie face up, lie face down, crawl), 64 + k the avatar's own k-th (avatar.json "poses"). Protocol 9 added it.
+- **Body trackers** (Spatia OSC, docs/osc.md): with the flag POSE_BODY (64), the pose ends with the hips' height (u8,
+  of their height standing x 200; 255: as the game holds them), a count (u8, at most 64), then each tracked bone: its
+  number in the avatar's model (u16) and its turn from the T-pose in the body's frame (four i16: x y z w, x 32767).
+  A turn that isn't one (near zero) is left out. Protocol 10 added it.
 
 ## Avatars' heights
 

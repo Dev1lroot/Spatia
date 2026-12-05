@@ -9,7 +9,7 @@
 
 namespace spatia {
 
-constexpr uint32_t PROTOCOL_VERSION = 9;   // (2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures)
+constexpr uint32_t PROTOCOL_VERSION = 10;   // (2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
 constexpr uint16_t DEFAULT_PORT = 27770;
 constexpr uint16_t LAN_DISCOVERY_PORT = 27771;
 constexpr size_t ASSET_CHUNK = 256 * 1024;   // an asset (an avatar, a prop, the level) goes in pieces this big

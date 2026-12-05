@@ -150,6 +150,9 @@ struct Settings {
     bool apiOn = false, apiLan = false;
     uint16_t apiPort = 27790;
     std::string apiToken;
+    // Spatia OSC (docs/osc.md): body trackers turning the avatar's bones; off unless turned on
+    bool oscOn = false, oscLan = false;
+    uint16_t oscPort = 9100;
     bool unknownSources = false;  // browser screens may open any site (else only well-known ones: client/browser.hpp)
     void load();
     void save() const;

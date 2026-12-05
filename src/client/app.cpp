@@ -557,6 +557,7 @@ Pose App::localPose() const {
         Pose p = desktopPose(myAvatar_, feet_, yaw_, pitch_, held_[1] != 0, posture);
         // a pose that tips the body (lying, crawling): the view where its eyes are now (posed last frame)
         if (const AvatarPose* ap = myAvatar_.posture(posture); ap && ap->pitch != 0 && posedEyeSet_ && myAvatar_.humanoidBody()) p.headPos = posedEye_;
+        addBody(p);
         return p;
     }
     Pose p;
@@ -589,6 +590,7 @@ Pose App::localPose() const {
             p.digits[h][f][3] = uint8_t(std::lround(std::clamp(hd.splay[f], -1.0f, 1.0f) * 127 + 128));
         }
     }
+    addBody(p);
     return p;
 }
 
@@ -1782,6 +1784,7 @@ void App::frame(double dt) {
     }
     if (levelAt > 0 && now >= levelAt) levelAt = 0, levelView();
     updateApi();
+    updateOsc();
     {   // (dev aid: the view levelled at this frame)
         static const int levelShot = std::getenv("SPATIA_SHOT_LEVEL") ? std::atoi(std::getenv("SPATIA_SHOT_LEVEL")) : -1;
         static int frames = 0;

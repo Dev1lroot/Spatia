@@ -174,6 +174,7 @@ are ignored by git; keep tests of your own content in `tests/private/`, which is
 - [docs/avatars.md](docs/avatars.md): making an avatar (`avatar.json`, bones, menus, scripts);
 - [docs/packaging.md](docs/packaging.md): packages, `spatia-pack`, the Creator Companion, signing;
 - [docs/api.md](docs/api.md): the local API;
+- [docs/osc.md](docs/osc.md): Spatia OSC, body trackers turning the avatar's bones;
 - [docs/protocol.md](docs/protocol.md): the wire protocol;
 - [docs/FORMATS.md](docs/FORMATS.md): the file formats Spatia shares with Forma (`.scena`, `.forma`, `.materia`, `.spina`).
 
@@ -187,6 +188,8 @@ Spatia shares code and conventions with its siblings:
 
 ## License
 
-Spatia is free software under the GNU General Public License v3 (see [LICENSE](LICENSE)). The bundled Fusion
-Pixel font is under its own license (`assets/fonts/LICENSE-fusion-pixel-font.txt`). Content made by players
-(avatars, props, worlds) belongs to its makers.
+Copyright (c) 2026 David Eichendorf (Dev1lroot). Spatia is source-available under the Reciprocal Public & Humanitarian License, Version 1.0 (see [LICENSE](LICENSE)):
+free to use, change and share, never to be sold or made into a paid service without the author's consent, and never
+to be used to surveil, harm or persecute anyone. The third-party libraries it uses and the bundled Fusion Pixel font
+keep their own licenses (`assets/fonts/LICENSE-fusion-pixel-font.txt`). Content made by players (avatars, props,
+worlds) belongs to its makers.

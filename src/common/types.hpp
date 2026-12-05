@@ -5,6 +5,8 @@
 #include "common/net.hpp"
 #include <array>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace spatia {
 
@@ -40,8 +42,15 @@ struct Pose {
     // how the body is held: 0 standing (as tracked); 1 .. the built-in poses (builtinPoses()[n - 1]); 64 + k the
     // avatar's own k-th (avatar.json "poses")
     uint8_t posture = 0;
+    // body trackers (Spatia OSC, common/osc.hpp; POSE_BODY): bones turned as tracked, each by its number in the
+    // avatar's model, its turn from the T-pose in the body's frame (x right, y up, z back), at most MAX_BODY_BONES;
+    // and how high the hips are, of their height standing (255: as the game holds them)
+    std::vector<std::pair<uint16_t, Quat>> body;
+    uint8_t bodyHips = 255;
+    static constexpr size_t MAX_BODY_BONES = 64;
 };
-enum : uint8_t { POSE_VR = 1, POSE_LEFT_TRACKED = 2, POSE_RIGHT_TRACKED = 4, POSE_TALKING = 8, POSE_FINGERS_L = 16, POSE_FINGERS_R = 32 };
+enum : uint8_t { POSE_VR = 1, POSE_LEFT_TRACKED = 2, POSE_RIGHT_TRACKED = 4, POSE_TALKING = 8, POSE_FINGERS_L = 16, POSE_FINGERS_R = 32,
+                 POSE_BODY = 64 };
 
 // what a model costs: counted by whoever has its bytes (the host counts every model itself before it lets it in)
 struct ModelStats {

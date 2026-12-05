@@ -28,6 +28,7 @@
 #include "common/store.hpp"
 #include "common/library.hpp"
 #include "common/api_server.hpp"
+#include "common/osc.hpp"
 #include <future>
 #include "server/host.hpp"
 #include <map>
@@ -125,6 +126,12 @@ public:
     std::string apiError;
     void updateApi();
     ApiResponse handleApi(const ApiRequest& r);
+    // Spatia OSC (api.cpp): body trackers heard as Settings > OSC says; their bones put into the player's pose
+    OscReceiver osc_;
+    std::string oscError;
+    BodyTracking body_;
+    void updateOsc();
+    void addBody(Pose& p) const;
     int lastKey_ = 0;                     // (the last key pressed: a binding being changed takes it)
     int bindAct = -1, bindSlot = 0;       // (the binding being changed, -1 none)
     bool bindMouseArmed = false;

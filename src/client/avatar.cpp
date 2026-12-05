@@ -273,6 +273,33 @@ void Avatar::bind(std::shared_ptr<GpuModel> g) {
             handFix_[s] = fromTo(f, {0, 0, -1});
         }
     }
+    // body trackers (Spatia OSC) give each bone's turn from the T-pose (legs straight down, arms straight out to the
+    // sides): how each bone turns from its rest to there (an A-pose's arms raised, a leg's slight bend straightened)
+    tposeFix_.assign(n, mat4());
+    {
+        static const int next[H_FINGERS] = {H_SPINE, H_CHEST, H_UPPER_CHEST, H_NECK, H_HEAD, -1, -1, -1, -1,
+                                            H_UPPER_ARM_L, H_LOWER_ARM_L, H_HAND_L, -1, H_UPPER_ARM_R, H_LOWER_ARM_R, H_HAND_R, -1,
+                                            H_LOWER_LEG_L, H_FOOT_L, H_TOES_L, -1, H_LOWER_LEG_R, H_FOOT_R, H_TOES_R, -1};
+        std::vector<int> hOf(n, -1);
+        for (int h = 0; h < H_COUNT; ++h)
+            if (hb[h] >= 0 && size_t(hb[h]) < n) hOf[size_t(hb[h])] = h;
+        for (size_t b = 0; b < n; ++b) {
+            const int par = m.bones[b].parent;
+            tposeFix_[b] = par >= 0 && size_t(par) < b ? tposeFix_[size_t(par)] : mat4();
+            const int h = hOf[b];
+            vec3 to;
+            if (h == H_UPPER_LEG_L || h == H_LOWER_LEG_L || h == H_UPPER_LEG_R || h == H_LOWER_LEG_R) to = {0, -1, 0};
+            else if (h == H_UPPER_ARM_L || h == H_LOWER_ARM_L || h == H_HAND_L) to = {-1, 0, 0};
+            else if (h == H_UPPER_ARM_R || h == H_LOWER_ARM_R || h == H_HAND_R) to = {1, 0, 0};
+            else continue;
+            const int c = next[h] >= 0 ? hb[next[h]] : -1;
+            vec3 d = c >= 0 && size_t(c) < n && m.bones[size_t(c)].parent == int(b) ? at(c) - at(int(b))
+                                                                                     : v(m.bones[b].tail) - v(m.bones[b].head);
+            if (dot(d, d) < 1e-10f) continue;
+            d = normalize(tposeFix_[b].transformPoint(d));
+            tposeFix_[b] = fromTo(d, to) * tposeFix_[b];
+        }
+    }
     tip_.clear(), tipPrev_.clear(), physInit_ = false;
     script.reset();
     if (!m.avatar.scripts.empty()) {
@@ -312,8 +339,22 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     const bool full = humanoidBody();
     bool tracked[2] = {(p.flags & POSE_LEFT_TRACKED) != 0, (p.flags & POSE_RIGHT_TRACKED) != 0};
     mat4 headTurn = quatMat(p.headRot);
+    // body trackers (Spatia OSC): those bones turned as tracked; the limbs they move no longer reached by IK
+    std::vector<int> bodyAt(n, -1);
+    const bool body = (p.flags & POSE_BODY) && !p.body.empty();
+    if (body)
+        for (size_t k = 0; k < p.body.size(); ++k)
+            if (p.body[k].first < n) bodyAt[p.body[k].first] = int(k);
+    auto bodyHas = [&](std::initializer_list<int> hs) {
+        for (int h : hs)
+            if (hb[h] >= 0 && size_t(hb[h]) < n && bodyAt[size_t(hb[h])] >= 0) return true;
+        return false;
+    };
+    const bool bodyLegs = body && bodyHas({H_HIPS, H_UPPER_LEG_L, H_LOWER_LEG_L, H_FOOT_L, H_UPPER_LEG_R, H_LOWER_LEG_R, H_FOOT_R});
+    if (body && bodyHas({H_UPPER_ARM_L, H_LOWER_ARM_L})) tracked[0] = false;
+    if (body && bodyHas({H_UPPER_ARM_R, H_LOWER_ARM_R})) tracked[1] = false;
     // a posture: the hips where it holds them, the body tipped about them, its limbs aimed (in the body's frame)
-    const AvatarPose* post = full && hb[H_HIPS] >= 0 ? posture(p.posture) : nullptr;
+    const AvatarPose* post = full && hb[H_HIPS] >= 0 && !bodyLegs ? posture(p.posture) : nullptr;
     std::map<int, vec3> aimOf;   // (by humanoid: the way it points, in the world)
     mat4 tip;                    // (the body tipped: about its side, forward)
     if (post) {
@@ -350,7 +391,9 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
         walkPhase_ = std::fmod(walkPhase_ + dt * sp / stride * 3.14159265f, 6.2831853f);
     }
     if (post) hipsShift = vec3(0, -(1 - post->hips) * hipsHeight, 0);   // (as the pose holds them, not as the head leads)
-    const float walk = full && (!post || post->feet) ? walkAmt_ : 0;
+    // (the body trackers' hips height: on the desktop, where no headset says how low the body is)
+    if (body && p.bodyHips != 255 && !(p.flags & POSE_VR)) hipsShift = vec3(0, -(1 - p.bodyHips / 200.0f) * hipsHeight, 0);
+    const float walk = full && (!post || post->feet) && !bodyLegs ? walkAmt_ : 0;
     const float spNow = length(walkVel_), strideNow = hipsHeight * (0.7f + 0.12f * std::min(spNow, 6.0f));
     const vec3 walkDir = spNow > 0.05f ? walkVel_ * (1 / spNow) : vec3();
     if (walk > 0.01f) {   // (the hips: a little lower while walking, bobbing twice a stride)
@@ -386,7 +429,8 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     const vec3 fwd = mat4::rotateY(p.yaw).transformPoint({0, 0, -1}), side = mat4::rotateY(p.yaw).transformPoint({1, 0, 0});
     vec3 elbow[2], knee[2], footAt[2];
     bool legIk = full && hb[H_UPPER_LEG_L] >= 0 && hb[H_LOWER_LEG_L] >= 0 && hb[H_FOOT_L] >= 0 && hb[H_UPPER_LEG_R] >= 0 &&
-                 hb[H_LOWER_LEG_R] >= 0 && hb[H_FOOT_R] >= 0 && (length(hipsShift) > 1e-4f || walk > 0.01f) && (!post || post->feet);
+                 hb[H_LOWER_LEG_R] >= 0 && hb[H_FOOT_R] >= 0 && (length(hipsShift) > 1e-4f || walk > 0.01f) && (!post || post->feet) &&
+                 !bodyLegs;
     for (int s = 0; s < 2; ++s) {
         const int f = hb[s ? H_FOOT_R : H_FOOT_L];
         if (f < 0) continue;
@@ -525,12 +569,16 @@ std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
                 world[b] = placed(pos(world[b]), axisAngle(normalize(axis), ang) * axisAngle(palm, spread) * linear(world[b]));
             }
         }
+        if (bodyAt[b] >= 0) {   // tracked: turned from the T-pose as the tracker says, in the body's frame (turned by its yaw)
+            const mat4 lin = linear(rootXf) * quatMat(p.body[size_t(bodyAt[b])].second) * tposeFix_[b] * linear(rest_[b]);
+            world[b] = placed(pos(world[b]), lin);
+        }
         if (auto it = turns.find(int(b)); it != turns.end()) world[b] = world[b] * it->second;   // (the menu's: an ear bent)
         if (scripted)   // (a script's turn, in the bone's own frame)
             if (auto it = script->turns.find(int(b)); it != script->turns.end()) world[b] = world[b] * it->second;
         // a passive bone: its tip swings after where its parent takes it, back towards its rest, under gravity
         const BonePhysics& ph = m.bones[b].physics;
-        if (ph.on) {
+        if (ph.on && bodyAt[b] < 0) {
             const vec3 o = pos(world[b]);
             vec3 restTip = (world[b] * inverseMat(rest_[b])).transformPoint(v(m.bones[b].tail));
             float len = length(v(m.bones[b].tail) - v(m.bones[b].head));

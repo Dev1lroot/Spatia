@@ -44,6 +44,16 @@ void writePose(Writer& w, const Pose& p) {
     for (int h = 0; h < 2; ++h)   // (each tracked hand's fingers: only those)
         if (p.flags & (h ? POSE_FINGERS_R : POSE_FINGERS_L)) w.fixed(&p.digits[h][0][0], 20);
     w.u8(p.posture);
+    if (p.flags & POSE_BODY) {   // (body trackers: the hips, then each bone, its turn as four signed 16-bit numbers)
+        const size_t n = std::min(p.body.size(), Pose::MAX_BODY_BONES);
+        w.u8(p.bodyHips);
+        w.u8(uint8_t(n));
+        for (size_t k = 0; k < n; ++k) {
+            w.u16(p.body[k].first);
+            const Quat& q = p.body[k].second;
+            for (float c : {q.x, q.y, q.z, q.w}) w.u16(uint16_t(int16_t(std::lround(std::clamp(c, -1.0f, 1.0f) * 32767))));
+        }
+    }
 }
 Pose readPose(Reader& r) {
     Pose p;
@@ -58,6 +68,18 @@ Pose readPose(Reader& r) {
     for (int h = 0; h < 2; ++h)
         if (p.flags & (h ? POSE_FINGERS_R : POSE_FINGERS_L)) r.fixed(&p.digits[h][0][0], 20);
     p.posture = r.u8();
+    if (p.flags & POSE_BODY) {
+        p.bodyHips = r.u8();
+        const size_t n = std::min<size_t>(r.u8(), Pose::MAX_BODY_BONES);
+        for (size_t k = 0; k < n && r.ok; ++k) {
+            const uint16_t bone = r.u16();
+            float c[4];
+            for (float& x : c) x = float(int16_t(r.u16())) / 32767.0f;
+            const float l = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2] + c[3] * c[3]);
+            if (!(l > 0.5f)) continue;   // (not a turn: left out)
+            p.body.push_back({bone, Quat{c[0] / l, c[1] / l, c[2] / l, c[3] / l}});
+        }
+    }
     return p;
 }
 void writeStats(Writer& w, const ModelStats& s) {

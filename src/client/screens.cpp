@@ -640,15 +640,17 @@ void App::buildWindows() {
     // ---- settings: one page for each, opened from here ----
     draw("settings", "Settings", 520, 420, [&](Gui& g) {
         const int k = g.tiles({{Icon::Screen, "Video"}, {Icon::Link, "Controls"}, {Icon::Speaker, "Sound"}, {Icon::Shapes, "Models"},
-                               {Icon::Browser, "Browser"}, {Icon::Sparkle, "API"}, {Icon::Mirror, "UI"}, {Icon::Back, "Done"}});
+                               {Icon::Browser, "Browser"}, {Icon::Sparkle, "API"}, {Icon::People, "OSC"}, {Icon::Mirror, "UI"},
+                               {Icon::Back, "Done"}});
         if (k == 0) openWindow("video");
         if (k == 1) openWindow("controls");
         if (k == 2) openWindow("sound");
         if (k == 3) openWindow("models");
         if (k == 4) openWindow("browsing");
         if (k == 5) openWindow("api");
-        if (k == 6) openWindow("uiset");
-        if (k == 7) settings.save(), closeWindow("settings");
+        if (k == 6) openWindow("osc");
+        if (k == 7) openWindow("uiset");
+        if (k == 8) settings.save(), closeWindow("settings");
     });
     // how windows and screens look: the screens' title bars above or below them, everyone's corners
     draw("uiset", "UI", 560, 420, [&](Gui& g) {
@@ -693,6 +695,32 @@ void App::buildWindows() {
             } else if (!apiError.empty()) g.label("Can't start it: " + apiError, theme::bad);
         }
         if (g.bigButton("Done")) settings.save(), closeWindow("api");
+    });
+    // Spatia OSC (docs/osc.md): body trackers turning the avatar's bones
+    draw("osc", "OSC", 600, 560, [&](Gui& g) {
+        g.note("Body trackers (CustomBodyTracking, or any program that speaks Spatia OSC) turn your avatar's bones: hips, legs, "
+               "feet, chest, head, arms, even a tail or the ears. Each bone they send follows its tracker; the rest move as "
+               "usual. See docs/osc.md.",
+               theme::dim);
+        if (g.check("Hear body trackers (Spatia OSC)", settings.oscOn)) settings.save();
+        int who = settings.oscLan ? 1 : 0;
+        if (g.stepper("From", {"This computer only", "This computer and the local network"}, who)) settings.oscLan = who == 1, settings.save();
+        if (settings.oscLan) g.note("Only private addresses (your home network) are heard, never the internet.", theme::dim);
+        double port = settings.oscPort;
+        g.row(2);
+        g.label("UDP port", theme::dim);
+        if (g.number("oscport", port, 1024, 65535)) settings.oscPort = uint16_t(port), settings.save();
+        g.endRow();
+        if (osc_.running()) {
+            g.label("Listening on " + std::string(settings.oscLan ? "this computer's addresses" : "127.0.0.1") + ":" + std::to_string(osc_.port()), theme::ok);
+            if (body_.bones.empty()) g.note("No tracker heard yet.", theme::dim);
+            else {
+                std::string names;
+                for (const auto& [name, b] : body_.bones) names += (names.empty() ? "" : ", ") + name;
+                g.note(std::to_string(body_.bones.size()) + " bone(s) tracked: " + names, theme::text);
+            }
+        } else if (!oscError.empty()) g.label("Can't listen: " + oscError, theme::bad);
+        if (g.bigButton("Done")) settings.save(), closeWindow("osc");
     });
     // the browser screens: which sites they may open
     draw("browsing", "Browser", 560, 460, [&](Gui& g) {

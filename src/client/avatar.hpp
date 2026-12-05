@@ -79,6 +79,7 @@ public:
 private:
     std::vector<mat4> rest_, restLocal_;
     mat4 handFix_[2];                           // the rest hand turned to a controller held at rest
+    std::vector<mat4> tposeFix_;                // each bone's turn from its rest to the T-pose (body trackers)
     V3 palmLocal_[2];                           // the palm in the hand's own frame
     V3 eyeLocal_;                               // the eyes in the head's own frame
     mutable std::vector<vec3> tip_, tipPrev_;   // passive bones' tips

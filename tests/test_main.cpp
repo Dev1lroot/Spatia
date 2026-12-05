@@ -15,6 +15,7 @@
 #include "common/api_server.hpp"
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
+#include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
 #include "common/ground.hpp"
@@ -285,6 +286,20 @@ static void testSessions() {
         const Pose& got = b.peers[a.myId].pose;
         CHECK((got.flags & POSE_FINGERS_R) && !(got.flags & POSE_FINGERS_L) && got.digits[1][0][3] == 100 && got.digits[1][3][2] == 250 && got.digits[0][2][0] == 0);
         CHECK(pump(host, {&a, &b}, [&] { const Pose& sh = b.peers[a.myId].shown; return sh.visemes[V_AA] == 200 && sh.digits[1][4][0] == 170; }));
+    }
+    {   // body trackers (Spatia OSC): the bones and the hips' height pass through the host as sent
+        Pose t = p;
+        t.flags = POSE_BODY;
+        t.body = {{3, Quat{0, 0, 0.70710678f, 0.70710678f}}, {17, Quat{0.5f, 0.5f, 0.5f, 0.5f}}};
+        t.bodyHips = 100;
+        a.sendPose(t);
+        CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].pose.body.size() == 2; }));
+        const Pose& got = b.peers[a.myId].pose;
+        CHECK((got.flags & POSE_BODY) && got.bodyHips == 100 && got.body[0].first == 3 && got.body[1].first == 17 &&
+              std::fabs(got.body[0].second.z - 0.70710678f) < 1e-3f && std::fabs(got.body[1].second.w - 0.5f) < 1e-3f);
+        CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].shown.body.size() == 2; }));
+        a.sendPose(p);   // (trackers gone: the pose without them)
+        CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].pose.body.empty() && !(b.peers[a.myId].pose.flags & POSE_BODY); }));
     }
 
     // Bob blocks Alice: neither sees the other, nor her props; her voice no longer reaches him
@@ -1152,6 +1167,96 @@ static void testCollisionAndSpawns() {
     writePose(pw, ps);
     Reader pr(pw.buf);
     CHECK(readPose(pr).posture == 66 && pr.ok);
+    {   // body trackers on the wire: at most MAX_BODY_BONES, turns kept to 1e-4, a broken one (not a turn) left out
+        Pose pb;
+        pb.flags = POSE_BODY, pb.bodyHips = 150, pb.posture = 3;
+        for (uint16_t k = 0; k < 70; ++k) pb.body.push_back({k, Quat{0, std::sin(0.01f * k), 0, std::cos(0.01f * k)}});
+        Writer bw;
+        writePose(bw, pb);
+        Reader br(bw.buf);
+        const Pose got = readPose(br);
+        CHECK(br.ok && got.posture == 3 && got.bodyHips == 150 && got.body.size() == Pose::MAX_BODY_BONES &&
+              got.body[63].first == 63 && std::fabs(got.body[63].second.y - std::sin(0.63f)) < 1e-4f);
+        Writer zw;   // (a zero quaternion sent by hand)
+        Pose pz;
+        pz.flags = POSE_BODY;
+        writePose(zw, pz);
+        std::vector<uint8_t> zb = zw.buf;
+        zb.back() = 1;   // (the count: one bone, then its number and a turn of zeros)
+        zb.insert(zb.end(), 10, 0);
+        Reader zr(zb);
+        CHECK(readPose(zr).body.empty() && zr.ok);
+        Reader cut(std::vector<uint8_t>(bw.buf.begin(), bw.buf.begin() + long(bw.buf.size() - 5)));
+        readPose(cut);
+        CHECK(!cut.ok);   // (cut short: refused)
+    }
+}
+
+// Spatia OSC (docs/osc.md): messages and bundles read, what isn't OSC refused, the body's bones taken from them
+static void testOsc() {
+    std::vector<OscMessage> got;
+    const std::vector<uint8_t> m = oscMessage("/spatia/body/bone", "LeftUpperLeg", {0, 0, 0.5f, 0.8660254f});
+    CHECK(parseOsc(m.data(), m.size(), got) && got.size() == 1 && got[0].address == "/spatia/body/bone" && got[0].args.size() == 5 &&
+          got[0].args[0].s == "LeftUpperLeg" && std::fabs(got[0].args[3].f - 0.5f) < 1e-6f);
+    // a bundle of two (one nested)
+    const std::vector<uint8_t> h = oscMessage("/spatia/body/hips", "", {0.5f});
+    std::vector<uint8_t> inner = {'#', 'b', 'u', 'n', 'd', 'l', 'e', 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    auto put = [](std::vector<uint8_t>& b, const std::vector<uint8_t>& e) {
+        const uint32_t n = uint32_t(e.size());
+        for (int k = 3; k >= 0; --k) b.push_back(uint8_t(n >> (8 * k)));
+        b.insert(b.end(), e.begin(), e.end());
+    };
+    put(inner, h);
+    std::vector<uint8_t> bundle = {'#', 'b', 'u', 'n', 'd', 'l', 'e', 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    put(bundle, m), put(bundle, inner);
+    got.clear();
+    CHECK(parseOsc(bundle.data(), bundle.size(), got) && got.size() == 2 && got[1].address == "/spatia/body/hips");
+    // refused: not padded, a size that runs past the end, an unknown type, no address
+    got.clear();
+    std::vector<uint8_t> bad = bundle;
+    bad[19] = 200;   // (the first element's size: past the end)
+    CHECK(!parseOsc(bad.data(), bad.size(), got) && got.empty());
+    CHECK(!parseOsc(m.data(), m.size() - 1, got));
+    const std::vector<uint8_t> blob = oscMessage("/x", "", {}), notOsc = {'h', 'i', 0, 0};
+    std::vector<uint8_t> typed = blob;
+    typed[4 + 1] = 'b';   // (",b": a blob)
+    CHECK(!parseOsc(typed.data(), typed.size(), got) && !parseOsc(notOsc.data(), notOsc.size(), got));
+    // the body: bones by name (either form), the hips, a stale bone dropped, clear
+    BodyTracking bt;
+    got.clear();
+    parseOsc(bundle.data(), bundle.size(), got);
+    for (const auto& msg : got) CHECK(bt.apply(msg, 10.0));
+    OscMessage named;
+    named.address = "/spatia/body/bone/Tail.003";
+    for (float f : {0.0f, 0.0f, 0.0f, 2.0f}) named.args.push_back(OscArg{'f', f});
+    CHECK(bt.apply(named, 10.5) && bt.bones.size() == 2 && std::fabs(bt.bones["Tail.003"].rot.w - 1) < 1e-6f &&
+          std::fabs(bt.hips - 0.5f) < 1e-6f);
+    OscMessage shortOne = named;
+    shortOne.args.pop_back();
+    OscMessage other;
+    other.address = "/avatar/parameters/x";
+    CHECK(!bt.apply(shortOne, 10.5) && !bt.apply(other, 10.5));
+    bt.dropStale(11.2);   // (the leg and the hips heard at 10: gone; the tail at 10.5: kept)
+    CHECK(bt.bones.size() == 1 && bt.bones.count("Tail.003") && bt.hips < 0);
+    OscMessage clear;
+    clear.address = "/spatia/body/clear";
+    CHECK(bt.apply(clear, 11.3) && bt.empty());
+    // the receiver: on this computer, a packet sent to it heard
+    OscReceiver rx;
+    std::string err;
+    CHECK(rx.start(0, false, err) && rx.port() != 0);
+    sock::startup();
+    const int fd = int(::socket(AF_INET, SOCK_DGRAM, 0));
+    sockaddr_in to{};
+    to.sin_family = AF_INET, to.sin_port = htons(rx.port()), to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::sendto(fd, reinterpret_cast<const char*>(m.data()), int(m.size()), 0, reinterpret_cast<sockaddr*>(&to), sizeof to);
+    std::vector<OscMessage> heard;
+    for (int k = 0; k < 100 && heard.empty(); ++k) {
+        heard = rx.poll();
+        if (heard.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    sock::closeSocket(fd);
+    CHECK(heard.size() == 1 && heard[0].args.size() == 5 && rx.packets() == 1);
 }
 
 static void testFreshClientGetsAssets() {
@@ -1229,6 +1334,7 @@ int main() {
     testHostileJson();
     testHandJoints();
     testApi();
+    testOsc();
     testScreenAddress();
     testCharacters();
     testLevelChange();

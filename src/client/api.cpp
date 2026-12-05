@@ -2,6 +2,7 @@
 // their character wears. Everything here runs on the game's thread, between frames.
 #include "client/app.hpp"
 #include "engine/identity.hpp"
+#include <GLFW/glfw3.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,37 @@ void App::updateApi() {
     }
     if (!want) port = 0, apiError.clear();
     if (api_.running()) api_.serve([this](const ApiRequest& r) { return handleApi(r); });
+}
+
+void App::updateOsc() {
+    static uint16_t port = 0;
+    static bool lan = false;
+    const bool want = settings.oscOn;
+    const bool changed = port != settings.oscPort || lan != settings.oscLan;
+    if (osc_.running() && (!want || changed)) osc_.stop();
+    if (want && !osc_.running() && (changed || oscError.empty())) {
+        port = settings.oscPort, lan = settings.oscLan;
+        oscError.clear();
+        if (!osc_.start(port, lan, oscError)) std::fprintf(stderr, "Spatia OSC: %s\n", oscError.c_str());
+    }
+    if (!want) port = 0, oscError.clear(), body_ = {};
+    const double now = glfwGetTime();
+    for (const OscMessage& m : osc_.poll()) body_.apply(m, now);
+    body_.dropStale(now);
+}
+
+void App::addBody(Pose& p) const {
+    if (body_.empty() || !myAvatar_.gpu) return;
+    const Model& m = myAvatar_.gpu->model;
+    for (const auto& [name, b] : body_.bones) {   // (by the avatar's own name, else its humanoid name: Hips, LeftUpperLeg ...)
+        int i = m.bone(name);
+        if (i < 0)
+            if (const int h = humanoidOf(name); h >= 0) i = myAvatar_.hb[h];
+        if (i < 0 || i > 0xFFFF || p.body.size() >= Pose::MAX_BODY_BONES) continue;
+        p.body.push_back({uint16_t(i), b.rot});
+    }
+    if (body_.hips >= 0) p.bodyHips = uint8_t(std::lround(std::clamp(body_.hips, 0.0f, 1.25f) * 200));
+    if (!p.body.empty() || p.bodyHips != 255) p.flags |= POSE_BODY;
 }
 
 namespace {

@@ -185,6 +185,9 @@ opens the menu: only a short press does.
 network (a script, a stream deck, an ESP32 with buttons) switch your avatar's emotions, toggles, choices, sliders,
 puppets and its own `params` (which its scripts react to), with a token. See [docs/api.md](api.md).
 
+**Body trackers** (Settings > OSC, off unless turned on): a tracker program (CustomBodyTracking, or any that speaks
+Spatia OSC) turns your avatar's bones: hips, legs, feet, chest, head, arms, a tail. See [docs/osc.md](osc.md).
+
 Avatars walk: without trackers on the feet (on the desktop, or in VR moving by the stick), their legs step as they move
 and the hips bob; on the desktop the arms swing too.
 
