@@ -1,104 +1,75 @@
-Copyright (c) 2026 David Eichendorf (Dev1lroot, admin@dev1lroot.com). Spatia is licensed under the
-Reciprocal Public & Humanitarian License, Version 1.0, below.
+Required Notice: Copyright (c) 2026 David Eichendorf (Dev1lroot, admin@dev1lroot.com) (https://github.com/Dev1lroot/Spatia)
 
--------------------------------------------------------------------------------
+# PolyForm Noncommercial License 1.0.0
 
-Reciprocal Public & Humanitarian License
-Version 1.0
-License author: David Eichendorf (admin@dev1lroot.com)
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
 
-This license may be applied by anyone to any software or related work. Each work under it names its own Author in its copyright notice (see Section 15). The text of this license may be copied and distributed, but not changed; a modified version must be given a different name.
+## Acceptance
 
-PURPOSE AND PRINCIPLES
-This software is created and shared freely for the general public good. Its purpose is to keep technology accessible to everyone while ensuring two fundamental protections:
-1. Developers who share their work freely must not be exploited by third parties who privatize, enclose, or monetize that labor without consent.
-2. Free software must never be used as a tool to harm, surveil, persecute, or kill human beings, regardless of what local laws or governments permit.
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
 
-These principles guide how every term below is read: where a term could be read in more than one way, the reading that better serves them applies.
+## Copyright License
 
-By copying, modifying, distributing, or using this software, you agree to the following terms:
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose.  However, you may only distribute the software according to [Distribution License](#distribution-license) and make changes or new works based on the software according to [Changes and New Works License](#changes-and-new-works-license).
 
-0. DEFINITIONS
-"The software" is the work released under this license, in any form: its source code, programs, libraries, firmware, documentation, and bundled assets.
-"The Author" is the person or persons, or the organization, named as the copyright holder in the software's copyright notice, together with their successors and anyone they authorize in writing to act for them. Where the software has several authors, each of them is "the Author" for their part, and each may enforce this license.
-"Derivative work" is any work based on the software, in whole or in part: a modified version, a translation, a port, a fork, or a work that includes or links the software's code.
-"Distribute" means to make the software or a derivative work available to anyone else, by any means, including over a network.
-"You" is any person or organization exercising rights under this license, or using the software in any way.
-"Operator" is any third party through which the software, a derivative work, or access to them is offered, hosted, listed, sold, or paid for: for example a code-hosting service, app store, marketplace, website host, cloud provider, content-delivery network, advertising network, bank, card network, or payment processor.
+## Distribution License
 
-1. NO WARRANTY
-The software and any accompanying materials are provided "as is," without warranty of any kind, express or implied, including but not limited to warranties of merchantability, fitness for a particular purpose, or non-infringement.
+The licensor grants you an additional copyright license to distribute copies of the software.  Your license to distribute covers distributing the software with changes and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
 
-2. USE, MODIFICATION, AND DERIVATIVE WORKS
-You may use, copy, and modify the software, provided that:
-(a) Any modified or derivative versions remain free and source-available under these same terms, and are not sold; and
-(b) If the software is used to create content, assets, or works (for example, as an editor or tool), those outputs may be monetized only if they do not include or bundle code, user interface elements, or assets from this software.
+## Notices
 
-3. BUNDLED ASSETS
-Textures, models, audio, and other assets included with the software follow Section 2. You may not sell them or include them inside paid products without the author's explicit written permission.
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
 
-4. PROHIBITED USES AND UNIVERSAL HUMAN RIGHTS
-These restrictions apply universally, regardless of whether an act is permitted, authorized, or mandated by any local, national, or governmental authority. You may not use the software, directly or indirectly, to:
-(a) Conduct surveillance, tracking, profiling, or data collection on any individual without that individual's explicit, informed, and revocable consent (governmental, judicial, or law-enforcement authorization does not constitute consent);
-(b) Research, develop, manufacture, or operate military weapons, defense systems, or military intelligence tools;
-(c) Manufacture or distribute narcotics or controlled substances;
-(d) Create, store, or distribute any content depicting the sexual exploitation or abuse of minors or animals;
-(e) Facilitate, incite, or carry out murder, physical violence, torture, execution or persecution against any person;
-(f) Discriminate against, persecute, or deny rights or services to any individual based on race, ethnicity, nationality, religion, sex, gender identity, sexual orientation, disability, or political belief, even where such discrimination or persecution is permitted or required by local law; or
-(g) Develop, bundle, or distribute malware, spyware, or adware.
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
 
-5. MONETIZATION RESTRICTIONS
-Without the author's explicit prior consent, you may not monetize the software or derivative works, including by:
-(a) Selling, licensing, or charging fees for copies of the software or any extensions, plug-ins, or add-ons;
-(b) Including advertisements, paywalls, or paid tiers within the software; or
-(c) Operating a hosted service, Software-as-a-Service (SaaS), API, or network-accessible platform that charges users or third parties for access to the software or its functionality.
+## Changes and New Works License
 
-6. CLARIFICATIONS OF SECTION 4
-These clarifications only explain Section 4; they never narrow it or Section 5.
-(a) Processing data about yourself (for example your own body, voice, location, or activity), or about a person who has given the explicit, informed, and revocable consent required by Section 4(a), is not surveillance. That consent can be withdrawn at any time, and the processing must then stop. Consent obtained by pressure, by deception, or as a condition of employment, education, housing, benefits, or any service is not consent.
-(b) Section 4 applies to every part of the software and of every derivative work, and to any use of them, including use on behalf of, or under the instruction of, another person, an organization, or a government.
-(c) Section 4(b) includes use by, for, or under contract with any military, defense ministry, defense contractor, or intelligence service, including "dual-use" research and testing.
+The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
 
-7. DISTRIBUTION
-When you distribute the software or a derivative work, in source or in compiled form:
-(a) Include a complete copy of this license, and keep every copyright notice, author attribution, and license notice intact;
-(b) Make the complete corresponding source code available, at no charge, to everyone who receives it, under these same terms; for compiled programs, this includes what is needed to build them;
-(c) State clearly that a derivative work is modified, what was changed, and when, so that it is not mistaken for the original; and
-(d) Impose no further restrictions on anyone's exercise of the rights granted here, and remove none of the restrictions in Sections 4 and 5.
+## Patent License
 
-8. OTHER PEOPLE'S WORK
-(a) Third-party components included with or used by the software (libraries, fonts, and similar) remain under their own licenses, which apply to those components alone. This license does not change them, and they do not grant any right in the rest of the software.
-(b) Content that users create with the software (for example documents, images, models, worlds, recordings, data, or settings) belongs to them. This license claims no right in it, subject to Section 2(b) where such content includes parts of the software.
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
 
-9. CONTRIBUTIONS
-Anyone who submits a contribution to the software (code, documentation, assets, or otherwise) licenses it under these same terms. The contributor also allows the Author to grant, for that contribution, the permissions and consents described in Sections 3 and 5, so that the software can remain one coherent work. Contributors keep their copyright and their right to be credited.
+## Noncommercial Purposes
 
-10. PATENTS
-The Author, and every contributor for their contribution, grant you a free, worldwide, non-exclusive license to any patent claims they hold that the software necessarily infringes, solely to use, modify, and distribute the software as this license permits. If you start a patent claim against anyone alleging that the software infringes a patent, every right this license gives you ends on the date that claim is filed.
+Any noncommercial purpose is a permitted purpose.
 
-11. TERMINATION
-(a) Your rights under this license end automatically if you violate it.
-(b) For a violation of Sections 2, 3, 7, or 9 only, your rights are restored if you stop the violation and correct it within 30 days of first learning of it, unless you have violated this license before.
-(c) A violation of Section 4 or 5 ends your rights permanently, unless the Author restores them in writing.
-(d) Termination does not affect the rights of people who received copies from you in compliance with this license, as long as they themselves comply.
-(e) Once your rights have ended, any further copying, modification, distribution, or use of the software by you infringes the Author's copyright.
+## Personal Uses
 
-12. ENFORCEMENT, JURISDICTION, AND OPERATORS
-(a) Choice of forum. The Author may seek legal resolution of any violation of this license, or of the copyright in the software, in the courts or other competent authorities of the Author's jurisdiction, of your jurisdiction (where you live, are established, or have assets), or of any jurisdiction where the violation takes place or has effect, at the Author's choice. By exercising any right under this license, you accept the jurisdiction of each of these forums, and you waive, as far as the law allows, any objection to them based on venue, inconvenient forum, or the location of the Author. Nothing here prevents you from relying on the mandatory protections of the law of your own jurisdiction.
-(b) Remedies. The Author may seek every remedy available in any of these forums, including injunctions and other urgent measures, damages, and the surrender of all revenue and other benefit obtained through a violation of Section 5. Such revenue is obtained without right, and you must account for it to the Author on request.
-(c) Operators. The Author may address any Operator directly, without first going to court, to report a violation and to ask it to remove, disable, delist, or block access to the software or a derivative work, to suspend or end services used for the violation, or to withhold, freeze, or refuse payments connected with it. You agree that Operators may act on such a report, that you will not hold them or the Author liable for doing so in good faith, and that you will give the Author and the Operator, on request, the information needed to identify the violation and the accounts, listings, and payments involved.
-(d) No waiver. A delay or failure by the Author in enforcing any term is not a waiver of it, and does not prevent enforcement later, against you or anyone else.
-(e) Costs. Where the law of the forum allows, a party that violated this license bears the reasonable costs of enforcing it, including legal fees.
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
 
-13. LIMITATION OF LIABILITY
-To the fullest extent permitted by law, the Author and contributors are not liable for any damages of any kind, direct, indirect, incidental, special, or consequential, arising from the software or from its use, even if they were advised of the possibility of such damages.
+## Noncommercial Organizations
 
-14. NATURE OF THIS LICENSE, SEVERABILITY, AND INTERPRETATION
-(a) This is a source-available license. Because of Sections 4 and 5, it is not an "open source" license in the sense of the Open Source Definition, nor a "free software" license in the sense of the Free Software Foundation, and the software must not be presented as either.
-(b) This license grants no right to the software's names or the Author's name as trademarks. A derivative work must not be presented as made, approved, or endorsed by the Author.
-(c) If any provision of this license is held unenforceable in some jurisdiction, it is limited there only as far as necessary, and the rest of the license remains in effect there and everywhere else. Section headings are for convenience. Nothing in this license is to be read as permitting what Sections 4 and 5 forbid.
-(d) This license is the whole agreement between you and the Author about the software, unless the Author grants you more in writing. Any permission or consent the Author gives under Sections 3 or 5 must be explicit, and covers only what it names.
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
 
-15. HOW TO APPLY THIS LICENSE
-To release any software or other work under this license, put a copy of this license, unchanged, in a file named LICENSE at the top of the work, and a copyright notice naming the Author and how to reach them, in the work and in its documentation, for example:
-"Copyright (c) <year> <name> (<contact>). Licensed under the Reciprocal Public & Humanitarian License, Version 1.0. See LICENSE."
+## Fair Use
+
+You may have "fair use" rights for the software under the law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
+
+## No Liability
+
+***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
+
+## Definitions
+
+The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
+
+**You** refers to the individual or entity agreeing to these terms.
+
+**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization.  **Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the software under these terms.
+
+**Use** means anything you do with the software requiring one of your licenses.

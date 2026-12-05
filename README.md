@@ -188,8 +188,10 @@ Spatia shares code and conventions with its siblings:
 
 ## License
 
-Copyright (c) 2026 David Eichendorf (Dev1lroot). Spatia is source-available under the Reciprocal Public & Humanitarian License, Version 1.0 (see [LICENSE](LICENSE)):
-free to use, change and share, never to be sold or made into a paid service without the author's consent, and never
-to be used to surveil, harm or persecute anyone. The third-party libraries it uses and the bundled Fusion Pixel font
-keep their own licenses (`assets/fonts/LICENSE-fusion-pixel-font.txt`). Content made by players (avatars, props,
-worlds) belongs to its makers.
+Copyright (c) 2026 David Eichendorf (Dev1lroot). Spatia is licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE) (<https://polyformproject.org/licenses/noncommercial/1.0.0>): free for
+any noncommercial purpose (personal use, study, hobby projects, and use by charities, schools, public research and
+government institutions); commercial use needs the author's permission. It builds in Forma's core
+([Forma](https://github.com/Dev1lroot/Forma), GNU GPL v3). The third-party libraries it uses and the bundled Fusion
+Pixel font keep their own licenses (`assets/fonts/LICENSE-fusion-pixel-font.txt`). Content made by players (avatars,
+props, worlds) belongs to its makers.
