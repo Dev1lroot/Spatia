@@ -5,7 +5,7 @@
 //
 // Immediate mode: each frame a window says what is in it, top down, and is told what was done with it:
 //   if (ui.button("Host")) ...;  ui.slider("Volume", v, 0, 2);  ui.field("name", text);
-// Text comes from a TrueType font (assets/fonts) by stb_truetype, its glyphs packed into one texture at the start.
+// Text comes from a TrueType font (assets/fonts: Lato) by stb_truetype, its glyphs packed into one texture at the start.
 #include "engine/gl.hpp"
 #include <functional>
 #include <array>
@@ -24,6 +24,7 @@ namespace theme {
 inline constexpr Rgba window{0.09f, 0.10f, 0.13f, 1.0f}, title{0.13f, 0.15f, 0.20f, 1}, text{0.92f, 0.94f, 0.98f, 1},
     dim{0.58f, 0.62f, 0.70f, 1}, accent{0.25f, 0.55f, 0.95f, 1}, button{0.18f, 0.20f, 0.26f, 1}, hover{0.25f, 0.28f, 0.36f, 1},
     field{0.05f, 0.06f, 0.08f, 1}, bad{0.95f, 0.35f, 0.32f, 1}, ok{0.35f, 0.85f, 0.5f, 1}, line{0.24f, 0.27f, 0.34f, 1};
+inline constexpr float corner = 6;   // (buttons' corners: slightly rounded, pixels)
 }
 
 class Font {
@@ -51,6 +52,13 @@ public:
     void begin(int w, int h);
     void rect(float x, float y, float w, float h, Rgba c);
     void frame(float x, float y, float w, float h, Rgba c, float t = 1);
+    // rounded: what is drawn next is clipped to this rectangle with rounded corners (ring > 0: only an outline that
+    // thick inside its edge), smoothly, till unrounded()
+    void rounded(float x, float y, float w, float h, float radius, float ring = 0);
+    void unrounded();
+    void roundRect(float x, float y, float w, float h, Rgba c, float radius);
+    void roundFrame(float x, float y, float w, float h, Rgba c, float t, float radius);
+    void triangle(float x0, float y0, float x1, float y1, float x2, float y2, Rgba c);   // (filled: a 3D shape's faces)
     void text(float x, float y, const std::string& s, Rgba c = theme::text);
     void image(float x, float y, float w, float h, GLuint tex, bool flipY = false, float radius = 0);   // (radius: its corners rounded)
     void clip(float x, float y, float w, float h);   // (within the clip already set: clips nest)
@@ -174,6 +182,8 @@ public:
     void at(float x, float y, float w);
     void flow();
     float cursorY() const { return y_; }
+    float cursorX() const { return cx(); }   // (where the next widget's column starts: drawing beside it)
+    void reserveRight(float w) { reserve_ = w; }   // the next bigButton keeps its text out of w pixels at its right
     void separator();
     void space(float h = 6);
     void row(int columns);      // the next widgets side by side, `columns` of them in equal parts
@@ -195,7 +205,7 @@ private:
     Painter& p_;
     UiInput in_;
     Window* win_ = nullptr;
-    float y_ = 0, pad_ = 10;
+    float y_ = 0, pad_ = 10, reserve_ = 0;
     int cols_ = 0, col_ = 0;
     float colW_ = 0, rowH_ = 0, rowY_ = 0, atX_ = -1, flowY_ = 0, rowWhole_ = 0;
     void stroke(float x0, float y0, float x1, float y1, float t, Rgba c);

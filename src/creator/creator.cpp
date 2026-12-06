@@ -311,7 +311,7 @@ void Creator::frame() {
         painter_.text(float(vx) + 10, float(sh) - painter_.lineH() - 4, status_, statusBad_ ? theme::bad : theme::text);
     }
     if (!haveProject_) {
-        const std::string s = "Drop a model (.forma, .fbx, .obj, .gltf, .glb) or a package (.avatar, .prop, .world) here";
+        const std::string s = "Drop a model (.scena, .forma, .fbx, .obj, .glb) or a package here";
         painter_.text(float(vx) + (float(vw) - painter_.font().width(s)) / 2, float(sh) / 2, s, theme::dim);
     } else if (!modelError_.empty()) {
         painter_.text(float(vx) + 16, 16, "Can't show it: " + modelError_, theme::bad);
@@ -458,7 +458,7 @@ void Creator::newFrom(PackKind k) {
     }
     const std::vector<std::string> kinds = k == PackKind::World ? std::vector<std::string>{".scena", ".forma"}
                                                                 : std::vector<std::string>{".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"};
-    ask(false, k == PackKind::World ? "The world's level (.forma)" : "The model", "", kinds, make);
+    ask(false, k == PackKind::World ? "The world's level (.scena or .forma)" : "The model", "", kinds, make);
 }
 
 void Creator::openPackage() {
@@ -772,7 +772,7 @@ void Creator::packagePanel(Gui& g) {
     for (const auto& [n, d] : proj_.files) rows.push_back(n + "   " + humanBytes(d.size())), names.push_back(n);
     g.label("Files (" + std::to_string(rows.size()) + ")");
     const int k = g.list("files", rows, fileSel_, 7);
-    if (k >= 0) {   // (a .forma double-clicked: opened in Forma)
+    if (k >= 0) {   // (a .scena or .forma double-clicked: opened in Forma)
         if (k == lastListRow_ && now_ - lastListClick_ < 0.45 && isFormaName(names[size_t(k)]))
             editInForma(names[size_t(k)]), lastListClick_ = -1;
         else lastListClick_ = now_, lastListRow_ = k;
@@ -782,7 +782,7 @@ void Creator::packagePanel(Gui& g) {
         const bool isForma = fileSel_ >= 0 && fileSel_ < int(names.size()) && isFormaName(names[size_t(fileSel_)]);
         if (g.button("Open in Forma", isForma)) editInForma(names[size_t(fileSel_)]);
         g.note(isForma ? "Or double-click it. Save in Forma: it is put back in the package (save the package to keep it)."
-                       : "A .forma in it: double-click it to edit it in Forma.", theme::dim);
+                       : "A .scena or .forma in it: double-click it to edit it in Forma.", theme::dim);
     }
     g.row(3);
     if (g.button("Add File...")) {

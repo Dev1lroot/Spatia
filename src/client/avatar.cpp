@@ -322,6 +322,27 @@ const AvatarPose* Avatar::posture(uint8_t id) const {
     return gpu && k < gpu->model.avatar.poses.size() ? &gpu->model.avatar.poses[k] : nullptr;
 }
 
+std::vector<OscAvatarBone> Avatar::tposeBones() const {
+    std::vector<OscAvatarBone> out;
+    if (!gpu) return out;
+    const Model& m = gpu->model;
+    const size_t n = std::min(tposeFix_.size(), m.bones.size());
+    std::vector<int> hOf(n, -1);
+    for (int h = 0; h < H_COUNT; ++h)
+        if (hb[h] >= 0 && size_t(hb[h]) < n) hOf[size_t(hb[h])] = h;
+    std::vector<vec3> headT(n);
+    out.reserve(n);
+    for (size_t b = 0; b < n; ++b) {   // (parents come first: each head carried by its parent's turn into the T-pose)
+        const int p = m.bones[b].parent;
+        const vec3 h = v(m.bones[b].head);
+        headT[b] = p >= 0 && size_t(p) < b ? headT[size_t(p)] + tposeFix_[size_t(p)].transformPoint(h - v(m.bones[size_t(p)].head)) : h;
+        const vec3 t = headT[b] + tposeFix_[b].transformPoint(v(m.bones[b].tail) - h);
+        out.push_back({m.bones[b].name, p >= 0 && size_t(p) < n ? m.bones[size_t(p)].name : "", hOf[b] >= 0 ? humanoidName(hOf[b]) : "",
+                       V(headT[b]), V(t)});
+    }
+    return out;
+}
+
 V3 Avatar::posedEye(const std::vector<mat4>& bs) const {
     if (head < 0 || size_t(head) >= bs.size()) return restEye;
     const vec3 e = bs[size_t(head)].transformPoint(v(restEye));   // (a skin matrix: rest, in the model, to posed, in the world)

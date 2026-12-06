@@ -14,6 +14,7 @@
 // A Forma avatar with only head, hand.L and hand.R moves those rigidly, as before.
 #include "client/avatar_script.hpp"
 #include "client/render.hpp"
+#include "common/osc.hpp"
 #include "common/types.hpp"
 #include <functional>
 #include <memory>
@@ -54,6 +55,8 @@ public:
     static constexpr uint8_t PREVIEW_POSE = 255;   // (posture 255: previewPose, being made in the Creator Companion)
     AvatarPose previewPose;
     V3 posedEye(const std::vector<mat4>& bones) const;   // where its eyes are, posed (bones() of this frame)
+    // its bones in the T-pose the body trackers turn them from (Spatia OSC's answer to /spatia/avatar/query)
+    std::vector<OscAvatarBone> tposeBones() const;
     mat4 root(const Pose& p) const;
     // its morphs' weights (visemes from the pose, blinking, the menu's) and its parts shown, now
     const std::vector<float>& morphs(const Pose& p, double now) const;

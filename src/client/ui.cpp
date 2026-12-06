@@ -49,18 +49,26 @@ in vec4 vColor;
 in float vTex;
 in vec2 vPx;
 uniform sampler2D uTex;
-uniform vec4 uRect;     // (a picture with rounded corners: its rectangle, pixels)
+uniform vec4 uRect;     // (drawing clipped to a rounded rectangle: its rectangle, pixels; uRadius 0: none)
 uniform float uRadius;
+uniform float uRing;    // (> 0: only a ring this thick inside its edge: an outline)
 out vec4 fragColor;
+float outside(vec2 p, vec4 r, float rad) {   // how far p is outside the rounded rectangle (< 0 inside)
+    vec2 c = clamp(p, r.xy + rad, r.xy + r.zw - rad);
+    return length(p - c) - rad;
+}
 void main() {
+    float cover = 1.0;
     if (uRadius > 0.0) {
-        vec2 c = clamp(vPx, uRect.xy + uRadius, uRect.xy + uRect.zw - uRadius);
-        if (length(vPx - c) > uRadius) discard;
+        cover = clamp(0.5 - outside(vPx, uRect, uRadius), 0.0, 1.0);
+        if (uRing > 0.0)
+            cover *= clamp(0.5 + outside(vPx, vec4(uRect.xy + uRing, uRect.zw - 2.0 * uRing), max(uRadius - uRing, 0.5)), 0.0, 1.0);
+        if (cover <= 0.0) discard;
     }
     vec4 t = texture(uTex, vUv);
     // 0: a flat colour; 1: a glyph (its coverage in red); 2: a picture
     vec4 c = vTex < 0.5 ? vColor : vTex < 1.5 ? vec4(vColor.rgb, vColor.a * t.r) : t * vColor;
-    fragColor = c;
+    fragColor = vec4(c.rgb, c.a * cover);
 }
 )";
 } // namespace
@@ -76,6 +84,8 @@ bool Font::load(const std::string& ttf, float px) {
     std::vector<unsigned char> atlas(size_t(A) * A);
     stbtt_pack_context pc;
     if (!stbtt_PackBegin(&pc, atlas.data(), A, A, 0, 1, nullptr)) return false;
+    const bool pixel = ttf.find("pixel") != std::string::npos;   // (a pixel font stays sharp; others are smoothed)
+    if (!pixel) stbtt_PackSetOversampling(&pc, 2, 2);
     struct R { int first, count; };
     const R ranges[] = {{32, 95}, {160, 96}, {0x100, 0x80}, {0x370, 0x90}, {0x400, 0x100}, {0x2010, 0x30}, {0x2190, 0x10}, {0x25A0, 0x20}};
     for (const R& r : ranges) {
@@ -99,8 +109,8 @@ bool Font::load(const std::string& ttf, float px) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, A, A, 0, GL_RED, GL_UNSIGNED_BYTE, atlas.data());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, pixel ? GL_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, pixel ? GL_NEAREST : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return true;
@@ -159,10 +169,11 @@ bool Painter::init(const std::string& assetsDir) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     // the game's pixel font at twice its size (each of its pixels 2x2), else the system's
-    const std::string fonts[] = {assetsDir + "/fonts/fusion-pixel-12px-proportional-latin.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                                 "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "C:/Windows/Fonts/segoeui.ttf"};
+    const std::string fonts[] = {assetsDir + "/fonts/Lato-Regular.ttf", "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                                 "C:/Windows/Fonts/segoeui.ttf"};
     for (const std::string& f : fonts)
-        if (font_.load(f, f.find("fusion-pixel") != std::string::npos ? 24.0f : 18.0f)) return true;
+        if (font_.load(f, 20.0f)) return true;
     std::fprintf(stderr, "no font found (assets/fonts)\n");
     return false;
 }
@@ -201,6 +212,38 @@ void Painter::rect(float x, float y, float w, float h, Rgba c) {
     verts_.insert(verts_.end(), {a, b, d, b, e, d});
 }
 
+void Painter::rounded(float x, float y, float w, float h, float radius, float ring) {
+    flush();
+    glUseProgram(prog_);
+    glUniform4f(glGetUniformLocation(prog_, "uRect"), x, y, w, h);
+    glUniform1f(glGetUniformLocation(prog_, "uRadius"), std::max(0.5f, std::min(radius, std::min(w, h) / 2)));
+    glUniform1f(glGetUniformLocation(prog_, "uRing"), ring);
+}
+
+void Painter::unrounded() {
+    flush();
+    glUseProgram(prog_);
+    glUniform1f(glGetUniformLocation(prog_, "uRadius"), 0);
+    glUniform1f(glGetUniformLocation(prog_, "uRing"), 0);
+}
+
+void Painter::roundRect(float x, float y, float w, float h, Rgba c, float radius) {
+    rounded(x, y, w, h, radius);
+    rect(x, y, w, h, c);
+    unrounded();
+}
+
+void Painter::roundFrame(float x, float y, float w, float h, Rgba c, float t, float radius) {
+    rounded(x, y, w, h, radius, t);
+    rect(x, y, w, h, c);
+    unrounded();
+}
+
+void Painter::triangle(float x0, float y0, float x1, float y1, float x2, float y2, Rgba c) {
+    if (boundTex_ && boundTex_ != font_.texture()) flush(), boundTex_ = 0;
+    verts_.insert(verts_.end(), {V{x0, y0, 0, 0, c.r, c.g, c.b, c.a, 0}, V{x1, y1, 0, 0, c.r, c.g, c.b, c.a, 0}, V{x2, y2, 0, 0, c.r, c.g, c.b, c.a, 0}});
+}
+
 void Painter::frame(float x, float y, float w, float h, Rgba c, float t) {
     rect(x, y, w, t, c), rect(x, y + h - t, w, t, c), rect(x, y, t, h, c), rect(x + w - t, y, t, h, c);
 }
@@ -221,14 +264,14 @@ void Painter::image(float x, float y, float w, float h, GLuint tex, bool flipY, 
     boundTex_ = tex;
     const float v0 = flipY ? 1.0f : 0.0f, v1 = flipY ? 0.0f : 1.0f;
     const V a{x, y, 0, v0, 1, 1, 1, 1, 2}, b{x + w, y, 1, v0, 1, 1, 1, 1, 2}, d{x, y + h, 0, v1, 1, 1, 1, 1, 2}, e{x + w, y + h, 1, v1, 1, 1, 1, 1, 2};
-    verts_.insert(verts_.end(), {a, b, d, b, e, d});
     if (radius > 0) {
-        glUseProgram(prog_);
-        glUniform4f(glGetUniformLocation(prog_, "uRect"), x, y, w, h);
-        glUniform1f(glGetUniformLocation(prog_, "uRadius"), std::min(radius, std::min(w, h) / 2));
+        boundTex_ = 0;
+        rounded(x, y, w, h, radius);
+        boundTex_ = tex;
     }
+    verts_.insert(verts_.end(), {a, b, d, b, e, d});
     flush();
-    if (radius > 0) glUniform1f(glGetUniformLocation(prog_, "uRadius"), 0);
+    if (radius > 0) unrounded();
     boundTex_ = 0;
 }
 
@@ -498,9 +541,9 @@ bool Gui::button(const std::string& s, bool enabled, Rgba face) {
     Rgba c = hot ? theme::hover : face;
     if (!enabled) c.a = 0.4f;
     if (hot && in_.down) c = theme::accent;
-    p_.rect(x, y, colW_, h, c);
+    p_.roundRect(x, y, colW_, h, c, theme::corner);
     p_.clip(x + 2, y, colW_ - 4, h);
-    p_.text(x + std::max(4.0f, (colW_ - p_.font().width(s)) / 2), y + 6, s, enabled ? theme::text : theme::dim);
+    p_.text(x + std::max(4.0f, (colW_ - p_.font().width(s)) / 2), y + (h - p_.font().height()) / 2, s, enabled ? theme::text : theme::dim);
     p_.unclip();
     advance(h);
     return hot && in_.released;
@@ -513,8 +556,8 @@ bool Gui::keyCap(const std::string& id, float x, float y, float w, float h, cons
     const bool down = hot && in_.down;
     Rgba c = lit ? theme::accent : hot ? theme::hover : theme::button;
     if (down) c = {0.35f, 0.65f, 1, 1};
-    p_.rect(x, y, w, h, c);
-    p_.frame(x, y, w, h, hot ? theme::text : theme::line);
+    p_.roundRect(x, y, w, h, c, theme::corner);
+    p_.roundFrame(x, y, w, h, hot ? theme::text : theme::line, 1, theme::corner);
     p_.text(x + (w - p_.font().width(label)) / 2, y + (h - p_.font().height()) / 2, label, theme::text);
     bool fire = hot && in_.pressed;   // (on the press: typing is quick)
     if (fire) keyHeld_ = key, keyHeldAt_ = keyRepeatAt_ = in_.time;
@@ -529,10 +572,13 @@ bool Gui::bigButton(const std::string& s, const std::string& what, bool enabled,
     Rgba c = hot ? theme::hover : face;
     if (!enabled) c.a = 0.4f;
     if (hot && in_.down) c = theme::accent;
+    p_.rounded(x, y, colW_, h, theme::corner);
     p_.rect(x, y, colW_, h, c);
     p_.rect(x, y, 6, h, hot ? theme::text : theme::accent);   // (a bar down its side: where it is, at a glance)
-    if (hot) p_.frame(x, y, colW_, h, theme::text, 2);
-    p_.clip(x + 2, y, colW_ - 4, h);
+    p_.unrounded();
+    if (hot) p_.roundFrame(x, y, colW_, h, theme::text, 2, theme::corner);
+    p_.clip(x + 2, y, colW_ - 4 - reserve_, h);
+    reserve_ = 0;
     const float ty = what.empty() ? y + (h - p_.font().height()) / 2 : y + 10;
     p_.text(x + 22, ty, s, enabled ? theme::text : theme::dim);
     if (!what.empty()) p_.text(x + 22, ty + p_.font().height() + 4, what, enabled ? theme::dim : Rgba{0.4f, 0.4f, 0.45f, 1});
@@ -896,8 +942,8 @@ bool Gui::iconButton(Icon ic, const std::string& s, float w, float h, bool enabl
     Rgba c = hot ? theme::hover : face;
     if (!enabled) c.a = 0.4f;
     if (hot && in_.down) c = theme::accent;
-    p_.rect(x, y, w, h, c);
-    if (hot) p_.frame(x, y, w, h, theme::text, 2);
+    p_.roundRect(x, y, w, h, c, theme::corner);
+    if (hot) p_.roundFrame(x, y, w, h, theme::text, 2, theme::corner);
     const Rgba fg = enabled ? theme::text : theme::dim;
     const float lh = p_.font().height();
     if (s.empty()) {   // the icon alone, in the middle
@@ -1018,7 +1064,7 @@ bool Gui::stepper(const std::string& label, const std::vector<std::string>& opti
     const int n = int(options.size());
     auto arrow = [&](float ax, Icon ic, int step) {
         const bool hot = hit(ax, y, bw, h);
-        p_.rect(ax, y, bw, h, hot ? (in_.down ? theme::accent : theme::hover) : theme::button);
+        p_.roundRect(ax, y, bw, h, hot ? (in_.down ? theme::accent : theme::hover) : theme::button, theme::corner);
         icon(ic, ax + (bw - h * 0.7f) / 2, y + h * 0.15f, h * 0.7f, theme::text);
         if (hot && in_.released) value = ((value + step) % n + n) % n, changed = true;
     };
@@ -1047,9 +1093,11 @@ int Gui::tiles(const std::vector<Tile>& t, float tileW, float tileH) {
         Rgba c = tl.on ? Rgba{0.16f, 0.34f, 0.58f, 1} : tl.face;
         if (hot) c = in_.down ? theme::accent : tl.on ? Rgba{0.22f, 0.42f, 0.68f, 1} : theme::hover;
         if (!tl.enabled) c.a = 0.4f;
+        p_.rounded(x, y, w, tileH, theme::corner);
         p_.rect(x, y, w, tileH, c);
         if (tl.on) p_.rect(x, y + tileH - 4, w, 4, theme::accent);
-        if (hot) p_.frame(x, y, w, tileH, theme::text, 2);
+        p_.unrounded();
+        if (hot) p_.roundFrame(x, y, w, tileH, theme::text, 2, theme::corner);
         const float S = std::min(w * 0.6f, tileH - lh - 26);
         icon(tl.icon, x + (w - S) / 2, y + 8, S, tl.enabled ? theme::text : theme::dim);
         p_.clip(x + 2, y, w - 4, tileH);

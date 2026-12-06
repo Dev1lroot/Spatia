@@ -45,7 +45,17 @@ void App::updateOsc() {
     }
     if (!want) port = 0, oscError.clear(), body_ = {};
     const double now = glfwGetTime();
-    for (const OscMessage& m : osc_.poll()) body_.apply(m, now);
+    static double lastReply = -10;
+    for (const OscMessage& m : osc_.poll()) {
+        if (m.address == "/spatia/avatar/query") {   // (a tracker program asks what is worn: once a second at most)
+            if (now - lastReply < 1.0) continue;
+            lastReply = now;
+            const std::vector<OscAvatarBone> bones = myAvatar_.gpu ? myAvatar_.tposeBones() : std::vector<OscAvatarBone>{};
+            osc_.send(m.fromIp, m.fromPort, oscAvatarReply(me && myAvatar_.gpu ? me->avatarName : "", myAvatar_.restEye, bones));
+            continue;
+        }
+        body_.apply(m, now);
+    }
     body_.dropStale(now);
 }
 

@@ -1,12 +1,12 @@
 # Dev1lroot Software: file formats
 
-The formats Forma (the modeller), Spatia (the VR platform), its Creator Companion and the other tools share. This is
-the one declaration of them; each repository keeps a copy in `docs/FORMATS.md`.
+The formats Forma (the modeller), Materia (the material editor), Spatia (the VR platform), its Creator Companion and the
+other tools share. This is the one declaration of them; each repository keeps a copy in `docs/FORMATS.md`.
 
 | Format | What it is | Container | Status |
 |---|---|---|---|
 | `.forma` | a **body**: the physical shape alone | JSON | in use |
-| `.materia` | a **material**: its settings, its pictures, its shaders | zip | in use |
+| `.materia` | a **material**: its settings, its pictures, its shaders (and the node graph they were made from) | zip | in use: what Materia saves |
 | `.textura` | a **texture** | (planned) | reserved: any image file (PNG, JPEG) stands in |
 | `.spina` | the **bones** of a body: skeletons and their weights | JSON | in use |
 | `.scena` | a **scene**: a body with its materials and bones, its lights, cameras, spawn points, animation and baked shadows | zip | in use: what Forma saves |
@@ -56,10 +56,24 @@ shaders/*.glsl    its custom surface shader, if it has one
   "maps": { "normal": { "strength": 1, "texture": {...} }, "roughness": {...}, "metallic": {...},
             "occlusion": {...}, "height": {...}, "emission": {...}, "opacity": {...} },
   "emission": [r, g, b, a], "baseStrength": 1, "blend": false,
-  "shaderOn": true, "shaderFile": "shaders/a1b2.glsl", "shaderProps": { "name": [x, y, z, w] } }
+  "shaderOn": true, "shaderFile": "shaders/a1b2.glsl", "shaderProps": { "name": [x, y, z, w] },
+  "graph": { "nodes": [{ "id": 1, "type": "output", "x": 120, "y": 0, "values": [[r, g, b, a], ...], "options": {...} }, ...],
+             "links": [[from node, its output, to node, its input], ...] } }
 ```
 
 `width` and `height`: one tile's size in metres, for Forma's default projection.
+
+The shader is a **surface shader**: GLSL 3.30 defining `void surface(inout Surface s)`, which sets the surface's fields
+(`albedo`, `metallic`, `roughness`, `normal`, `emission`, `ao`, `alpha`, colours in linear light; `uv`, `worldPos`,
+`viewDir` to read) and may sample the material's maps (`_BaseMap`, `_NormalMap`, `_MetallicMap`, `_RoughnessMap`,
+`_OcclusionMap`, `_HeightMap`, `_EmissionMap`, `_OpacityMap`) and `_Time`. A `uniform float _Speed; // range(0, 10)
+default(2)` (or `uniform vec3 _Tint; // color default(1, 1, 1)`) is a property: its value per material is in
+`shaderProps`. Forma and Spatia both run it.
+
+`graph`: the node graph Materia made the shader from (Forma's core/MaterialGraph: the node types, and the compiler
+from a graph to the shader). Only editors read it: whatever draws needs `shaderFile` alone, which is always written
+with it. A shader edited by hand drops the graph. Readers check it as any file: unknown node types, links to nodes that
+are not there and loops are dropped.
 
 ## `.textura`: a texture (planned)
 

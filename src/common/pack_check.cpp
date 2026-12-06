@@ -574,7 +574,7 @@ PackReport buildModelPackage(const std::string& source, const std::string& J, st
             return r;
         }
     } else if (fs::is_regular_file(source, ec) && isModel(source)) {   // a model alone: its manifest beside it, if it has one
-        dir = fs::path(source).parent_path();
+        dir = fs::absolute(source, ec).parent_path();   // (absolute: "model.scena" alone has no folder to be relative to)
         for (const fs::path& c : {fs::path(source + ".json"), dir / (fs::path(source).stem().string() + ".json"), dir / J}) {
             std::vector<uint8_t> d;
             if (fs::is_regular_file(c, ec) && readFileBytes(c.string(), d, 1u << 20)) {
@@ -583,7 +583,7 @@ PackReport buildModelPackage(const std::string& source, const std::string& J, st
             }
         }
         if (!cfg.is_object()) cfg = json::object();
-        if (!cfg.contains("model")) cfg["model"] = fs::relative(source, dir, ec).generic_string();
+        if (!cfg.contains("model")) cfg["model"] = fs::relative(fs::absolute(source, ec), dir, ec).generic_string();
         if (cfg.size() == 1) r.warnings.push_back("no " + J + " beside the model: only the model (and what is found by name)");
     } else {
         r.errors.push_back(source + " is neither a folder with " + J + " nor a model");

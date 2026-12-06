@@ -1,6 +1,7 @@
 #include "common/osc.hpp"
 #include "common/api_server.hpp"
 #include "engine/sockets.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -103,6 +104,54 @@ std::vector<uint8_t> oscMessage(const std::string& address, const std::string& f
     return b;
 }
 
+namespace {
+// a message of strings, integers and floats (its arguments' types as given)
+struct OscOut {
+    std::vector<uint8_t> b;
+    std::string tags = ",";
+    std::vector<uint8_t> args;
+    void str(std::vector<uint8_t>& to, const std::string& s) {
+        to.insert(to.end(), s.begin(), s.end());
+        do to.push_back(0);
+        while (to.size() % 4);
+    }
+    void u32(uint32_t v) {
+        for (int k = 3; k >= 0; --k) args.push_back(uint8_t(v >> (8 * k)));
+    }
+    OscOut& s(const std::string& v) { return tags += 's', str(args, v.substr(0, 48)), *this; }
+    OscOut& i(int32_t v) { return tags += 'i', u32(uint32_t(v)), *this; }
+    OscOut& f(float v) {
+        uint32_t u;
+        std::memcpy(&u, &v, 4);
+        return tags += 'f', u32(u), *this;
+    }
+    std::vector<uint8_t> done(const std::string& address) {
+        std::vector<uint8_t> out;
+        str(out, address);
+        str(out, tags);
+        out.insert(out.end(), args.begin(), args.end());
+        return out;
+    }
+};
+} // namespace
+
+std::vector<uint8_t> oscAvatarReply(const std::string& avatar, V3 eyes, const std::vector<OscAvatarBone>& bones) {
+    std::vector<uint8_t> bundle = {'#', 'b', 'u', 'n', 'd', 'l', 'e', 0, 0, 0, 0, 0, 0, 0, 0, 1};   // (time tag: now)
+    auto add = [&](const std::vector<uint8_t>& m) {
+        const uint32_t n = uint32_t(m.size());
+        for (int k = 3; k >= 0; --k) bundle.push_back(uint8_t(n >> (8 * k)));
+        bundle.insert(bundle.end(), m.begin(), m.end());
+    };
+    const size_t n = std::min(bones.size(), MAX_REPLY_BONES);
+    add(OscOut().s(avatar).i(int32_t(n)).f(eyes.x).f(eyes.y).f(eyes.z).done("/spatia/avatar"));
+    for (size_t k = 0; k < n; ++k) {
+        const OscAvatarBone& b = bones[k];
+        add(OscOut().s(b.name).s(b.parent).s(b.humanoid).f(b.head.x).f(b.head.y).f(b.head.z).f(b.tail.x).f(b.tail.y).f(b.tail.z)
+                .done("/spatia/avatar/bone"));
+    }
+    return bundle;
+}
+
 bool BodyTracking::apply(const OscMessage& m, double now) {
     static const std::string BONE = "/spatia/body/bone";
     if (m.address == "/spatia/body/clear") {
@@ -161,6 +210,14 @@ bool OscReceiver::start(uint16_t port, bool lan, std::string& error) {
     return true;
 }
 
+bool OscReceiver::send(uint32_t ip, uint16_t port, const std::vector<uint8_t>& packet) {
+    if (fd_ < 0 || !ip || !port || packet.empty()) return false;
+    sockaddr_in to{};
+    to.sin_family = AF_INET, to.sin_addr.s_addr = ip, to.sin_port = port;
+    return ::sendto(fd_, reinterpret_cast<const char*>(packet.data()), int(packet.size()), 0, reinterpret_cast<sockaddr*>(&to),
+                    sizeof to) == int(packet.size());
+}
+
 void OscReceiver::stop() {
     if (fd_ >= 0) sock::closeSocket(fd_);
     fd_ = -1, port_ = 0;
@@ -179,7 +236,9 @@ std::vector<OscMessage> OscReceiver::poll() {
         inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
         if (lan_ && !privateAddress(ip)) continue;   // (never the internet, whatever a router lets through)
         ++packets_;
+        const size_t before = out.size();
         parseOsc(buf, size_t(n), out);
+        for (size_t k = before; k < out.size(); ++k) out[k].fromIp = from.sin_addr.s_addr, out[k].fromPort = from.sin_port;
     }
     return out;
 }

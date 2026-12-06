@@ -27,6 +27,7 @@ The window shows the bones being tracked.
 | `/spatia/body/bone/<bone>` | `f f f f`: x y z w | the same, the bone's name in the address |
 | `/spatia/body/hips` | `f` | how high the hips are, of their height standing: 1 standing, about 0.5 sitting on a chair, 0.1 sitting on the floor |
 | `/spatia/body/clear` | | every bone back to the game's own posing |
+| `/spatia/avatar/query` | | which avatar is worn: answered to the sender (see below) |
 
 Messages may come one per packet or many in a bundle (`#bundle`; the time tag is ignored: everything is applied as
 it arrives). Other addresses are ignored.
@@ -44,6 +45,22 @@ it arrives). Other addresses are ignored.
 
 A bone not heard of for **one second** goes back to the game's own posing, so a tracker that stops or a program
 that quits leaves nothing stuck.
+
+## Which avatar is worn
+
+A tracker program can ask, with `/spatia/avatar/query`, which avatar the character being played wears. Spatia
+answers to the address and port the query came from, at most once a second, with one bundle:
+
+| Address | Arguments | Means |
+|---|---|---|
+| `/spatia/avatar` | `s i f f f`: name, n, eyes x y z | the avatar's name (`""` when no character is being played), its number of bones, its eyes at rest |
+| `/spatia/avatar/bone` | `s s s f f f f f f`: name, parent, humanoid, head x y z, tail x y z | n times, parents first: the bone's own name, its parent's (`""` for a root), its humanoid name (`""` if it has none), and where it is **in the T-pose** the turns above start from |
+
+Positions are in the model's frame (x right, y up, z back, metres). At most 256 bones, names cut to 48 bytes.
+
+With it, the tracker program poses the very skeleton Spatia does and sends each bone by its **own name**: every
+tracker is bound to its bone one to one, with nothing to calibrate in the game (the turns are from the T-pose,
+so the program's own calibration is all there is). [CustomBodyTracking](../../CustomBodyTracking) does this.
 
 ## In the game
 

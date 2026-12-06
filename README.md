@@ -199,6 +199,6 @@ the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
 
 Under the AGPL, anyone who runs a modified Spatia (a client or a server) for other people over a network must offer
 them its source code. Spatia builds in Forma's core ([Forma](https://github.com/Dev1lroot/Forma), GNU GPL v3, which
-the AGPL allows to be combined with it). The third-party libraries it uses and the bundled Fusion Pixel font keep
-their own licenses (`assets/fonts/LICENSE-fusion-pixel-font.txt`). Content made by players (avatars, props, worlds)
+the AGPL allows to be combined with it). The third-party libraries it uses and the bundled Lato font keep
+their own licenses (`assets/fonts/LICENSE-lato.txt`: SIL OFL 1.1). Content made by players (avatars, props, worlds)
 belongs to its makers.

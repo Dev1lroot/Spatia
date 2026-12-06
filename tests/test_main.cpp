@@ -18,6 +18,7 @@
 #include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
+#include "core/MaterialGraph.h"
 #include "common/ground.hpp"
 #include "engine/sockets.hpp"
 #include <array>
@@ -1134,11 +1135,24 @@ static void testCollisionAndSpawns() {
         sz["scene.json"].assign(sj.begin(), sj.end());
         sz["body.forma"].assign(bj.begin(), bj.end());
         sz["materials/00-Painted.materia"] = writeZip(mz);
+        // a material made in Materia: a node graph, and the shader compiled from it (Forma's core, built in), which is all Spatia draws
+        std::string glow;
+        CHECK(forma::compileGraph(forma::graphTemplate("Glow Pulse"), glow));
+        const std::string gj = nlohmann::json{{"format", "Materia"}, {"version", 1}, {"name", "Glow"}, {"color", {1, 1, 1, 1}}, {"pbr", true},
+                                              {"shaderOn", true}, {"shaderFile", "shaders/g.glsl"}, {"shaderProps", {{"_Speed", {3, 0, 0, 1}}}},
+                                              {"graph", {{"nodes", nlohmann::json::array()}, {"links", nlohmann::json::array()}}}}.dump();
+        Files gz;
+        gz["material.json"].assign(gj.begin(), gj.end());
+        gz["shaders/g.glsl"].assign(glow.begin(), glow.end());
+        sz["materials/01-Glow.materia"] = writeZip(gz);
+        scene["materials"].push_back("materials/01-Glow.materia");
+        { const std::string sj2 = scene.dump(); sz["scene.json"].assign(sj2.begin(), sj2.end()); }
         const std::vector<uint8_t> scena = writeZip(sz);
         CHECK(isFormaPack(scena) && !isPackage(scena) && isFormaName("Hall.SCENA") && isFormaName("a.forma") && !isFormaName("a.fbx"));
         Model sm;
         CHECK(loadModel(scena, sm, err));
-        CHECK(sm.materials.size() == 1 && sm.materials[0].name == "Painted" && sm.materials[0].texture == png);
+        CHECK(sm.materials.size() == 2 && sm.materials[0].name == "Painted" && sm.materials[0].texture == png);
+        CHECK(sm.materials[1].shaderOn && sm.materials[1].shader == glow && sm.materials[1].shaderProps.count("_Speed") && sm.stats.customShaders);
         CHECK(sm.spawns.size() == 1 && sm.lights.size() == 1);
         size_t tris = 0;
         for (const ModelBatch& b : sm.batches) tris += b.indices.size() / 3;
@@ -1146,7 +1160,28 @@ static void testCollisionAndSpawns() {
         std::vector<uint8_t> js;
         CHECK(formaJson(scena, js, err));
         const nlohmann::json back = nlohmann::json::parse(js.begin(), js.end(), nullptr, false);
-        CHECK(back.is_object() && back["instances"][1]["entity"]["classname"] == "func_door" && back["materials"].size() == 1);
+        CHECK(back.is_object() && back["instances"][1]["entity"]["classname"] == "func_door" && back["materials"].size() == 2);
+        // the creator: an avatar, a prop and a world made from the .scena, kept as it is (its name, its bytes)
+        const fs::path sdir = fs::temp_directory_path() / "spatia-scena-creator";
+        fs::create_directories(sdir);
+        const std::string scenaPath = (sdir / "Hall.scena").string();
+        CHECK(writeFileBytes(scenaPath, scena));
+        for (PackKind k : {PackKind::Avatar, PackKind::Prop, PackKind::World}) {
+            Project sp;
+            CHECK(Project::create(k, scenaPath, sp, err) && sp.modelFile() == "Hall.scena" && sp.files.count("Hall.scena") &&
+                  sp.files.at("Hall.scena") == scena);
+            CHECK(k == PackKind::Avatar || sp.check().ok());   // (an avatar of a box: no humanoid, warned of, not refused)
+        }
+        {   // spatia-pack given the .scena by its name alone, from its own folder
+            std::error_code ec;
+            const fs::path was = fs::current_path(ec);
+            fs::current_path(sdir, ec);
+            std::vector<uint8_t> pz;
+            const PackReport pr = buildProp("Hall.scena", pz);
+            fs::current_path(was, ec);
+            CHECK(pr.ok() && !pz.empty());
+        }
+        fs::remove_all(sdir);
         // the body alone: its shape, no materials (white)
         Model bm;
         CHECK(loadModel(std::vector<uint8_t>(bj.begin(), bj.end()), bm, err) && bm.materials.empty());
@@ -1255,8 +1290,31 @@ static void testOsc() {
         heard = rx.poll();
         if (heard.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    sock::closeSocket(fd);
     CHECK(heard.size() == 1 && heard[0].args.size() == 5 && rx.packets() == 1);
+    // the avatar asked for (/spatia/avatar/query): answered to the asker's address, the bones in one bundle
+    CHECK(heard[0].fromIp == htonl(INADDR_LOOPBACK) && heard[0].fromPort != 0);
+    const std::vector<OscAvatarBone> bones = {{"Hips", "", "Hips", {0, 0.9f, 0}, {0, 1.0f, 0}},
+                                              {"Tail.003", "Hips", "", {0, 0.9f, 0.1f}, {0, 0.8f, 0.4f}}};
+    const std::vector<uint8_t> reply = oscAvatarReply("Fox", {0, 1.6f, -0.05f}, bones);
+    std::vector<OscMessage> back;
+    CHECK(parseOsc(reply.data(), reply.size(), back) && back.size() == 3 && back[0].address == "/spatia/avatar" &&
+          back[0].args.size() == 5 && back[0].args[0].s == "Fox" && back[0].args[1].i == 2 && std::fabs(back[0].args[3].f - 1.6f) < 1e-6f);
+    CHECK(back[2].address == "/spatia/avatar/bone" && back[2].args.size() == 9 && back[2].args[0].s == "Tail.003" &&
+          back[2].args[1].s == "Hips" && back[2].args[2].s.empty() && std::fabs(back[2].args[8].f - 0.4f) < 1e-6f);
+    std::vector<OscAvatarBone> many(400, bones[1]);
+    back.clear();
+    const std::vector<uint8_t> big = oscAvatarReply("Fox", {}, many);
+    CHECK(big.size() < 65000 && parseOsc(big.data(), big.size(), back) && back.size() == 1 + MAX_REPLY_BONES);
+    CHECK(rx.send(heard[0].fromIp, heard[0].fromPort, reply));
+    std::vector<uint8_t> got2(70000);
+    sock::setNonBlocking(fd);
+    int gotN = -1;
+    for (int k = 0; k < 100 && gotN < 0; ++k) {
+        gotN = int(::recv(fd, reinterpret_cast<char*>(got2.data()), int(got2.size()), 0));
+        if (gotN < 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(gotN == int(reply.size()));
+    sock::closeSocket(fd);
 }
 
 static void testFreshClientGetsAssets() {

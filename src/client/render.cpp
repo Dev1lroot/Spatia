@@ -135,7 +135,7 @@ void main() {
     vec4 base = uColor;
     if (uHasTex > 0.5) base *= texture(_BaseMap, vUv);
     base.rgb = hueTurn(base.rgb, uHue);
-    s.albedo = base.rgb;
+    s.albedo = pow(max(base.rgb, vec3(0.0)), vec3(2.2));   // (linear light, as Forma's Surface: a shader's colours look the same in both)
     s.alpha = base.a * uAlpha * vPaint;
     s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? texture(_MetallicMap, vUv).r : 1.0);
     s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? texture(_RoughnessMap, vUv).r : 1.0);
@@ -155,6 +155,7 @@ void main() {
     }
     s.emission = uEmission.rgb;
     if (uHasEmission > 0.5) s.emission += hueTurn(texture(uEmissionTex, vUv).rgb, uHue);
+    s.emission = pow(max(s.emission, vec3(0.0)), vec3(2.2));
     s.ao = uHasMaps.w > 0.5 ? mix(1.0, texture(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
     s.uv = vUv;
     s.worldPos = vWorld;
@@ -163,7 +164,7 @@ void main() {
     if (s.alpha < (uCutout > 0.5 ? 0.5 : 0.02)) discard;
     vec3 v = s.viewDir;
     vec3 n = dot(s.normal, s.normal) > 1e-10 ? normalize(s.normal) : v;   // (no normal: lit as if facing the eye)
-    vec3 albedo = pow(max(s.albedo, vec3(0.0)), vec3(2.2));   // (lit in linear light)
+    vec3 albedo = max(s.albedo, vec3(0.0));   // (already linear)
     // the sun (softly wrapped round, as fur and skin take it), in shadow where something is between
     float sh = sunShadow(vWorld, n);
     float bakedSky = 1.0;
@@ -199,7 +200,7 @@ void main() {
     vec3 specC = mix(vec3(1.0), albedo * 1.6, metal);   // (metal: its highlight its own colour; others white)
     // metal reflects the sky more than it scatters light, sharper the smoother it is
     vec3 env = sky * mix(0.0, 1.4, metal) * (1.0 - rough * 0.7) * s.ao * specC;
-    vec3 emission = pow(max(s.emission, vec3(0.0)), vec3(2.2)) * 1.5;
+    vec3 emission = max(s.emission, vec3(0.0)) * 1.5;
     vec3 c = albedo * diffuse * s.ao * (1.0 - metal * 0.85) + sunC * specC * spec * sh * max(ndl, 0.0) + env + sky * rim * 0.35 * (0.4 + albedo) + emission;
     c = pow(aces(c * 0.75 * uExposure), vec3(1.0 / (2.2 * uGamma)));   // (to the screen: filmic, then back to its gamma)
     // a little haze far off
@@ -871,7 +872,8 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform1i(glGetUniformLocation(p, "uEmissionTex"), 4);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, white_);
-            for (const char* name : {"_HeightMap", "_EmissionMap", "_OpacityMap"}) glUniform1i(glGetUniformLocation(p, name), 1);
+            for (const char* name : {"_HeightMap", "_OpacityMap"}) glUniform1i(glGetUniformLocation(p, name), 1);
+            glUniform1i(glGetUniformLocation(p, "_EmissionMap"), 4);   // (the material's emission map, or white)
             {   // its PBR maps (Forma's): units 6 .. 9, white where there is none
                 const std::array<GLuint, 4> pm = b.material >= 0 && b.material < int(g.pbrMaps.size()) ? g.pbrMaps[size_t(b.material)] : std::array<GLuint, 4>{};
                 const char* names[4] = {"_NormalMap", "_RoughnessMap", "_MetallicMap", "_OcclusionMap"};
