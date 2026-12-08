@@ -25,6 +25,10 @@ struct GpuModel {
         GLsizei count = 0;
         int material = -1, part = -1;
         bool layer = false;           // a painted layer: drawn over the surface under it (ModelBatch::layer)
+        bool shell = false;           // a layer over a surface (Forma's grass): casts no shadow (ModelBatch::shell)
+        float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // its box in the model (what moves: its bones' reach unknown, never left out)
+        bool still = false;           // nothing in it moves: left out when its box is out of view
+        float farCut = 0;             // detail: drawn only this near the eye, fading out before it (ModelBatch::farCut)
         int lightmap = -1;            // its baked shadows' page (GpuModel::lightmaps)
         GLuint morphTex = 0;          // its morphs' offsets: a row block each, `morphWidth` vertices a row
         int morphWidth = 1, morphRows = 0;

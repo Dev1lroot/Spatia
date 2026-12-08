@@ -25,14 +25,19 @@ The shape alone: vertices, edges, faces (n-gons with holes), the components and 
   "edges":    [{ "v": [a, b], "soft": true, "smooth": true, "hidden": false }, ...],
   "faces":    [{ "outer": [...], "holes": [[...]], "normal": [x, y, z],
                  "front": { "material": 0, "uv": {...}, "axis": [...] }, "back": {...} }, ...],
-  "paint":    [[vertex, material, weight], ...],
+  "paint":    [[vertex, material, weight], [vertex, material, weight, scale], ...],
   "components": [{ "name": "...", "uid": "...", "vertices": ..., "edges": ..., "faces": ..., "states": [...] }],
   "instances":  [{ "component": 0, "parent": -1, "transform": [16 numbers], "hidden": false, "collision": false }] }
 ```
 
 - A face's `material` is a number: the scene's material of that number (a `.forma` alone has none: drawn white).
-- `paint`: materials painted over the surface with the Texture Brush, by vertex.
+- `paint`: materials painted over the surface with the Texture Brush, by vertex; surfaces (`surfaceOnly` materials)
+  painted with the Surface Painter, at a density (`weight`) and a size (`scale`, times their own: 1 when left out).
 - `collision: false`: a component only seen, walked through.
+- `baked: true`: a component Forma's Bake Materials made or remade (relief, strewn things, grass layers as faces). In
+  a `.scena` its geometry is a `.forma` of its own (`"file": "parts/03-Landscape.forma"`): the body keeps its `name`,
+  `uid`, `baked` and `file`; the part file holds the rest (`vertices`, `edges`, `faces`, `paint` ...). Readers put it
+  back in place of `file`.
 - A body has no materials, bones, lights, cameras, scripts, animation timeline or view: those are the scene's.
 
 Older `.forma` files are still read:
@@ -55,13 +60,52 @@ shaders/*.glsl    its custom surface shader, if it has one
   "texture": { "file": "textures/3f2a.jpg", "mime": "image/jpeg", "width": 0.9, "height": 0.6 },
   "maps": { "normal": { "strength": 1, "texture": {...} }, "roughness": {...}, "metallic": {...},
             "occlusion": {...}, "height": {...}, "emission": {...}, "opacity": {...} },
-  "emission": [r, g, b, a], "baseStrength": 1, "blend": false,
+  "emission": [r, g, b, a], "baseStrength": 1, "blend": false, "cutout": false, "foliage": false, "surfaceOnly": false,
+  "surface": { "relief":    { "amount": 0.06, "midlevel": 0.5, "detail": 0.12, "pattern": "map", "scale": 0.6, "seed": 5 },
+               "layers":    { "count": 12, "height": 0.08, "density": 70 },
+               "scatter":   [{ "shape": "rock", "density": 0.5, "size": [0.12, 0.5], "sink": 0.35, "clump": 0.4,
+                               "clumpScale": 3, "seed": 11, "tint": [r, g, b] }],
+               "props":     [{ "generator": "Tree Generator", "kind": "Conifer", "density": 4, "size": [0.75, 1.3],
+                               "variants": 6, "seed": 3 }],
+               "variation": { "tiles": true, "seed": 7, "tint": 0.35, "scale": 9 } },
   "shaderOn": true, "shaderFile": "shaders/a1b2.glsl", "shaderProps": { "name": [x, y, z, w] },
   "graph": { "nodes": [{ "id": 1, "type": "output", "x": 120, "y": 0, "values": [[r, g, b, a], ...], "options": {...} }, ...],
              "links": [[from node, its output, to node, its input], ...] } }
 ```
 
 `width` and `height`: one tile's size in metres, for Forma's default projection.
+
+`baseStrength`: 0 the colour alone, 1 the picture alone (the colour then only its average), between them mixed.
+`cutout`: holes where the picture's alpha is under a half (baked grass layers).
+`foliage`: shaded as facing straight up from either side, lit as the ground it grows on (baked grass cards).
+
+`surface`: what the material makes of a face besides its look, the same in Forma, Materia and Spatia (Forma's
+core/SurfaceGen: integer hashing, never the order things are drawn in, so every reader makes the same triangles):
+- `relief`: the face cut into triangles of `detail` metres at most and moved along its normal by `amount` metres times
+  (height − `midlevel`); the height from the material's Height map (`"pattern": "map"`) or a pattern (`noise`,
+  `stones`, `ripples`) of `scale` metres. Edges to faces that don't move, and hard edges, stay put.
+- `layers`: `count` copies of the surface up to `height` metres over it (the shader's `s.layer` 0 .. 1,
+  `s.part` 1); without a shader of its own, grass: `density` strands a metre across.
+- `scatter`: up to 8 kinds of things strewn over the face (`rock`, `pebble`, `tuft`, `grass`; `s.part` 2): `density` a
+  square metre, `size` across in metres (`grass` and `tuft`: tall), `sink` the share below the surface, `clump` 0 even .. 1 in patches of `clumpScale`
+  metres. Rocks and pebbles are walked on and into; grass, tufts and layers are only seen.
+  `grass` is cards: upright quads at random turns (a tuft: three crossed), each drawn by the shader as some thirty
+  cut-out blades (`s.part` 3, `s.height` across it, `s.layer` up it), coloured as the ground where it stands and lit
+  with the ground's normal. Bake Materials makes them faces with a cut-out picture of their blades.
+- `variation`: the picture's tiles shifted at random and blended (`tiles`: no repeating), its colour varied by
+  `tint` in patches of `scale` metres.
+- Painted on (the Texture Brush), a material's surface counts by its weight: relief mixes, layers and things thin out.
+
+- `props`: what the Surface Painter plants where the surface is painted (trees, bushes, boulders, crystals): a
+  generator plugin's (Forma's Draw > Nature) `kind`, `density` a hundred square metres, `size` times its own, made in
+  `variants` components every planted one shares. Once planted they are plain instances in the body (their
+  components' `extra` keep `{"surfaceProp": "Tree Generator|Conifer|3001"}`, so painting again replants them):
+  readers need nothing else, and ignore `props`.
+
+`surfaceOnly`: only its surface, never a colour over the face: a **surface** (the Surface Painter's: grass, tall grass,
+reeds, moss, pebbles, stones, forests), painted over the ground's own material, which keeps its texture and its own
+surface (a surface's weight takes nothing from it). Bake Materials paints such a copy of a material
+(`"Grass · surface"`) where the material was, for what it kept live: made again whenever the scene is opened.
 
 The shader is a **surface shader**: GLSL 3.30 defining `void surface(inout Surface s)`, which sets the surface's fields
 (`albedo`, `metallic`, `roughness`, `normal`, `emission`, `ao`, `alpha`, colours in linear light; `uv`, `worldPos`,
@@ -104,6 +148,8 @@ body.forma            its body
 skeleton.spina        its bones (if it has any)
 materials/*.materia   its materials, in their order (a face's material number is its place in this list)
 lightmaps/*.png       its baked shadows (if baked)
+parts/*.forma         components' geometry kept apart (Bake Materials' baked components: see .forma's "baked")
+thumbnail.png         a picture of it (256 px) for file managers' previews; Forma writes it, nothing needs it
 ```
 
 ```json
@@ -123,6 +169,11 @@ lightmaps/*.png       its baked shadows (if baked)
 - `objects`: point, spot and directional lights, cameras, and **spawn points** (`"kind": "spawn"`: where players come
   into the world in Spatia, facing its `target`).
 - `entities`: what an instance does (doors, buttons, actors, their scripts, physics), by the instance's number.
+  `func_water` is water: its component's top face is the water's outline and level, walked into (`collision: false`)
+  and swum in (Spatia: Jump held swims up); it has no script and doesn't move.
+  `func_detail` is detail (the Surface Painter plants its trees, bushes, rocks and crystals so): drawn only as near as
+  its size makes worth it (Spatia: some 55 metres a metre of its height), fading out before; it is still walked on
+  and into where it collides, has no script and doesn't move.
 - `bake`: Forma's Bake Shadows. Each page a picture: red the share of the sun that reaches each texel, green the
   share of the sky. Each chart puts one face (of the loose geometry: instance -1, or of an instance under a
   top-level one) on a page: `u = (p - origin) . u`, `v = (p - origin) . v`, with `p` in the world.
@@ -130,6 +181,19 @@ lightmaps/*.png       its baked shadows (if baked)
 Readers put a scene back together as one model: the body, each material's settings (its files with it), the bones,
 the scene's own keys. Forma writes `.scena` when it saves; Spatia takes a `.scena` anywhere it takes a model (levels,
 props, avatars, and inside `.world`, `.prop` and `.avatar` packages).
+
+## Mass import
+
+File > Import > Files… (Ctrl+I) and dropping files on the window take any number of files, and folders (the model
+files in them, all the way down) at once:
+
+- One file goes in as it always has: a scene is opened, an OBJ adds loose geometry, a 3D printing file a component,
+  a plugin's format whatever the plugin reads, a `.materia` a material, a `.spina` bones, a picture a material.
+- Several: each model file (`.scena`, `.forma`, `.gsketch`, `.obj`, `.3mf`, `.amf`, `.stl`, `.ply`, `.off`)
+  becomes one component named after the file, standing on the ground, in a row along X to the right of what is
+  already there; all of them are one undo step and end up selected. The unit of unitless print files is asked
+  once for all of them. A plugin's format is read by its plugin, a step each. Materials, bones and pictures go
+  in as they would alone. What could not be read is listed at the end.
 
 ## Spatia's packages
 

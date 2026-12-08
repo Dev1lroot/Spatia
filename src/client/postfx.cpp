@@ -31,16 +31,27 @@ vec3 viewPos(vec2 uv) {
 const char* SSAO_FS = R"(
 in vec2 vUV; out vec4 frag;
 uniform vec2 uTexel; uniform float uRadius; uniform float uFar;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+uniform sampler2D uMask;   // the scene's colour: its alpha under a quarter where grass or foliage was drawn
+bool foliageAt(vec2 uv) { return texture(uMask, uv).a < 0.25; }
+// a 4x4 tile of turns, each once: the blur (4x4 too) averages every one of them, no pattern left over
+float turn(vec2 px) {
+    ivec2 q = ivec2(mod(px, 4.0));
+    int b = (q.x & 1) * 2 + (q.y & 1) + ((q.x >> 1) & 1) * 8 + ((q.y >> 1) & 1) * 4;
+    return (float(b ^ ((b >> 2) & 1)) + 0.5) / 16.0;
+}
 void main() {
     if (texture(uDepth, vUV).r >= 1.0) { frag = vec4(1.0); return; }   // (the sky)
+    if (foliageAt(vUV)) { frag = vec4(1.0); return; }                  // (grass: shaded at its roots by itself)
     vec3 p = viewPos(vUV);
     // its facing, from the neighbours on whichever side goes on with this surface
     vec3 r = viewPos(vUV + vec2(uTexel.x, 0.0)) - p, l = p - viewPos(vUV - vec2(uTexel.x, 0.0));
     vec3 u = viewPos(vUV + vec2(0.0, uTexel.y)) - p, d = p - viewPos(vUV - vec2(0.0, uTexel.y));
     vec3 n = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(d.z) ? u : d));
     if (dot(n, p) > 0.0) n = -n;   // (facing the eye, whichever way the picture runs)
-    float a = hash(gl_FragCoord.xy) * 6.2831853;
+    float a = turn(gl_FragCoord.xy) * 6.2831853;
+    // what the depth can tell apart grows with the distance (24 bits, most of them close by): a fixed margin finds
+    // the ground hidden by itself far off, in stripes across the screen
+    float bias = 0.02 + 0.004 * -p.z;
     vec3 rv = vec3(cos(a), sin(a), 0.0);
     vec3 t = normalize(rv - n * dot(rv, n)), b = cross(n, t);
     float occ = 0.0;
@@ -51,9 +62,10 @@ void main() {
         vec3 sp = p + (t * k.x + b * k.y + n * k.z) * uRadius;
         vec2 suv = vec2(sp.x * uProj.x / -sp.z, sp.y * uProj.y / -sp.z) * 0.5 + 0.5;
         if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) continue;
+        if (foliageAt(suv)) continue;   // (blades hide nothing)
         float sz = viewPos(suv).z;
         float near = smoothstep(0.0, 1.0, uRadius / max(abs(p.z - sz), 1e-4));
-        occ += (sz >= sp.z + 0.02 ? 1.0 : 0.0) * near;
+        occ += (sz >= sp.z + bias ? 1.0 : 0.0) * near;
     }
     float ao = 1.0 - occ / 16.0;
     frag = vec4(mix(ao, 1.0, smoothstep(uFar * 0.5, uFar, -p.z)));
@@ -411,6 +423,7 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
         fit(ao_, aw, ah, true), fit(aoSmooth_, aw, ah, true);
         glUseProgram(ssao_);
         tex(ssao_, "uDepth", 0, sceneDepth_);
+        tex(ssao_, "uMask", 2, sceneColor_);
         glUniform4f(glGetUniformLocation(ssao_, "uProj"), P[0], P[1], P[2], P[3]);
         uni(ssao_, "uTexel", 1.0f / float(sw_), 1.0f / float(sh_));
         uni(ssao_, "uRadius", s.aoRadius), uni(ssao_, "uFar", 40.0f);

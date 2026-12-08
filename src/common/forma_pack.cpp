@@ -48,6 +48,18 @@ bool scenaModel(Files& files, json& root, std::string& error) {
     };
     if (!parse(strAt(scene, "body", "body.forma"), root)) return error = "the scene's body is missing", false;
     root["format"] = "Forma", root["version"] = 1;
+    // components kept as .forma files of their own (Forma's Bake Materials: parts/): their geometry back in
+    if (auto cs = root.find("components"); cs != root.end() && cs->is_array())
+        for (json& c : *cs) {
+            if (!c.is_object()) continue;
+            auto f = c.find("file");
+            if (f == c.end() || !f->is_string()) continue;
+            json part;
+            if (!parse(f->get<std::string>(), part)) return error = "the scene's part " + f->get<std::string>() + " is missing", false;
+            for (auto& [k, v] : part.items())
+                if (k != "format" && k != "version") c[k] = std::move(v);
+            c.erase("file");
+        }
     json spina;
     if (const std::string sk = strAt(scene, "skeleton", ""); !sk.empty() && parse(sk, spina)) {
         if (spina.contains("skeleton")) root["skeleton"] = spina["skeleton"];

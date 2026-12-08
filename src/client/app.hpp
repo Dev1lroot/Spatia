@@ -371,6 +371,8 @@ private:
     V3 feet_{0, 0, 2};
     float yaw_ = 0, pitch_ = 0, vy_ = 0;
     bool onGround_ = true;
+    bool swimming_ = false;   // in water deeper than the chest: floating, Jump held swims up (swimUp_)
+    bool swimUp_ = false;
     double poseSent_ = 0, propSent_ = 0;
     // what is held: by hand (0 left, 1 right) the prop and where it is in the hand
     uint32_t held_[2] = {0, 0};

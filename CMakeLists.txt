@@ -116,6 +116,7 @@ add_library(spatia_common STATIC
   src/common/net.cpp
   src/common/types.cpp
   src/common/forma_model.cpp
+  src/common/model_lod.cpp
   src/common/model_import.cpp
   src/common/store.cpp
   src/engine/identity.cpp

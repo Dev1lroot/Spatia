@@ -16,6 +16,8 @@ layout(location = 3) in uvec4 aBones;
 layout(location = 4) in vec4 aWeights;
 layout(location = 5) in float aPaint;
 layout(location = 6) in vec2 aUv2;
+layout(location = 7) in vec4 aSurf;   // (Forma's surface: layer, part, seed, height)
+layout(location = 8) in vec3 aTint;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform sampler2D uBoneTex;     // a bone a row: its matrix's four columns
@@ -31,6 +33,8 @@ out vec3 vNormal;
 out vec2 vUv;
 out float vPaint;
 out vec2 vUv2;
+out vec4 vSurf;
+out vec3 vTint;
 mat4 bone(uint b) {
     int r = int(b);
     return mat4(texelFetch(uBoneTex, ivec2(0, r), 0), texelFetch(uBoneTex, ivec2(1, r), 0),
@@ -54,6 +58,8 @@ void main() {
     vUv = aUv;
     vPaint = aPaint;
     vUv2 = aUv2;
+    vSurf = aSurf;
+    vTint = aTint;
     gl_ClipDistance[0] = dot(vec4(wp.xyz, 1.0), uClip);
     gl_Position = uViewProj * wp;
 }
@@ -66,6 +72,8 @@ in vec3 vNormal;
 in vec2 vUv;
 in float vPaint;
 in vec2 vUv2;
+in vec4 vSurf;
+in vec3 vTint;
 uniform sampler2D uLightmap;   // (baked shadows: red the sun's share, green the sky's)
 uniform float uHasLightmap;
 uniform vec4 uColor;
@@ -73,6 +81,8 @@ uniform vec4 uEmission;
 uniform vec4 uHasMaps;         // normal, roughness, metallic, occlusion maps: there (1) or not
 uniform vec4 uPbr;             // metallic, roughness, the normal map's strength, the occlusion's
 uniform float uHasTex;
+uniform float uFoliage;       // shaded as facing up from either side (Forma's baked grass: lit as its ground)
+uniform float uBaseMix;        // -1: the picture times the colour; 0 .. 1: the colour mixed towards the picture (Forma's)
 uniform float uHasEmission;
 uniform float uCutout;
 uniform sampler2D uEmissionTex;
@@ -87,6 +97,7 @@ uniform sampler2D _OpacityMap;
 uniform float _Time;
 uniform vec3 uEye;
 uniform vec3 uSun;
+uniform float uFarCut;   // (detail: fading out before this far from the eye; 0 never)
 uniform float uAlpha;
 uniform float uFlipFacing;
 uniform mat4 uLightPos[2];     // (eight lights, four to a matrix: a column each)
@@ -98,11 +109,59 @@ uniform sampler2D uShadowMap;  // the sun's: how far from it the nearest thing i
 uniform mat4 uShadowVP;
 uniform float uShadowOn;
 uniform float uExposure, uGamma, uFull, uFog, uSoft;
+// Forma's surface: tiles varied (shifted, seed, colour, its patches' size in tiles); strands a tile; relief
+uniform vec4 uVary;
+uniform float uLayerDensity;
+uniform float uRelief;
 out vec4 fragColor;
 struct Surface {
     vec3 albedo; float metallic; float roughness; vec3 normal; vec3 emission; float ao; float alpha;
     vec2 uv; vec3 worldPos; vec3 viewDir;
+    float layer;     // (as Forma's) a layer over the surface: 0 .. 1 the top one; a thing on it: how high up
+    float part;      // 0 the surface, 1 one of its layers (grass), 2 a thing strewn on it (a rock, a tuft)
+    float seed;      // a thing's own random number
+    float height;    // the surface's height here (stones' tops high, cracks low)
 };
+float srf_hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec2 srf_hash2(vec2 p) { return vec2(srf_hash(p), srf_hash(p + vec2(17.31, 5.17))); }
+// a grass card's blades (Forma's Surface, part 3): s across it 0 .. 1, t up it 0 .. 1, its own seed. 1 on a blade
+// (shade: that blade's own brightness), 0 between them
+float srf_blades(float s, float t, float seed, out float shade) {
+    float hit = 0.0;
+    shade = 1.0;
+    float px = fwidth(s) * 0.6;   // (a blade never thinner than about a pixel: far off they would vanish, not thin out)
+    for (int k = 0; k < 36; ++k) {
+        vec2 h = srf_hash2(vec2(float(k) * 1.618 + seed * 113.7, seed * 71.3 - float(k) * 0.37));
+        float h3 = srf_hash(vec2(float(k) * 7.13 + seed * 29.1, 3.7));
+        float top = 0.35 + 0.65 * h.y;
+        if (t > top) continue;
+        float q = t / top;
+        float x = 0.04 + 0.92 * h.x + (h3 - 0.5) * 0.25 * q * q;   // its root, and bending over to one side
+        float w = max(0.0075 * pow(1.0 - q, 0.6) + 0.001, px * (1.0 - q * 0.5));              // wide at its root, to a point
+        if (abs(s - x) < w) { hit = 1.0; shade = mix(0.85, 1.3, h3) * mix(1.0, 0.85, step(0.5, fract(h.x * 7.0)) * (1.0 - abs(s - x) / w)); }
+    }
+    return hit;
+}
+float srf_noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(srf_hash(i), srf_hash(i + vec2(1.0, 0.0)), f.x), mix(srf_hash(i + vec2(0.0, 1.0)), srf_hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// a picture of the material, its tiles shifted at random and blended (no repeating), as Forma draws it
+vec4 mt_tex(sampler2D t, vec2 uv) {
+    if (uVary.x < 0.5) return texture(t, uv);
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 g = uv - 0.5, i = floor(g), f = smoothstep(0.2, 0.8, g - i);
+    vec2 sd = vec2(uVary.y, uVary.y * 1.7);
+    vec4 c00 = textureGrad(t, uv + srf_hash2(i + sd), dx, dy);
+    vec4 c10 = textureGrad(t, uv + srf_hash2(i + vec2(1.0, 0.0) + sd), dx, dy);
+    vec4 c01 = textureGrad(t, uv + srf_hash2(i + vec2(0.0, 1.0) + sd), dx, dy);
+    vec4 c11 = textureGrad(t, uv + srf_hash2(i + vec2(1.0, 1.0) + sd), dx, dy);
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    vec4 c = c00 * w.x + c10 * w.y + c01 * w.z + c11 * w.w;
+    vec4 mean = textureLod(t, uv, 12.0);
+    return clamp(mean + (c - mean) * mix(1.0, inversesqrt(dot(w, w)), 0.75), 0.0, 1.0);
+}
 )";
 const char* MESH_FS_PLAIN = "void surface(inout Surface s) {}\n";
 const char* MESH_FS_TAIL = R"(
@@ -131,14 +190,22 @@ float sunShadow(vec3 p, vec3 n) {
 }
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
+    if (uFarCut > 0.0) {   // detail thinning out towards its reach (dithered: no sorting, no pop)
+        float fade = clamp((uFarCut - length(uEye - vWorld)) / (uFarCut * 0.3), 0.0, 1.0);
+        if (fade < 1.0 && fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) > fade) discard;
+    }
     Surface s;
     vec4 base = uColor;
-    if (uHasTex > 0.5) base *= texture(_BaseMap, vUv);
+    if (uHasTex > 0.5) {
+        vec4 t = mt_tex(_BaseMap, vUv);
+        if (uBaseMix < 0.0) base *= t;   // (glTF's, FBX's: the picture times the colour)
+        else base = vec4(mix(base.rgb, t.rgb, uBaseMix), base.a * mix(1.0, t.a, uBaseMix));   // (Forma's)
+    }
     base.rgb = hueTurn(base.rgb, uHue);
     s.albedo = pow(max(base.rgb, vec3(0.0)), vec3(2.2));   // (linear light, as Forma's Surface: a shader's colours look the same in both)
     s.alpha = base.a * uAlpha * vPaint;
-    s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? texture(_MetallicMap, vUv).r : 1.0);
-    s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? texture(_RoughnessMap, vUv).r : 1.0);
+    s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? mt_tex(_MetallicMap, vUv).r : 1.0);
+    s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? mt_tex(_RoughnessMap, vUv).r : 1.0);
     s.normal = normalize(gl_FrontFacing != (uFlipFacing > 0.5) ? vNormal : -vNormal);
     if (uHasMaps.x > 0.5) {   // the normal map, in a frame made from how the texture runs across the screen
         vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
@@ -148,7 +215,7 @@ void main() {
         float k = max(dot(T, T), dot(B, B));
         if (k > 1e-20) {
             k = inversesqrt(k);
-            vec3 t = texture(_NormalMap, vUv).xyz * 2.0 - 1.0;
+            vec3 t = mt_tex(_NormalMap, vUv).xyz * 2.0 - 1.0;
             t.xy *= uPbr.z;
             s.normal = normalize(T * k * t.x + B * k * t.y + s.normal * max(t.z, 1e-3));
         }
@@ -156,12 +223,45 @@ void main() {
     s.emission = uEmission.rgb;
     if (uHasEmission > 0.5) s.emission += hueTurn(texture(uEmissionTex, vUv).rgb, uHue);
     s.emission = pow(max(s.emission, vec3(0.0)), vec3(2.2));
-    s.ao = uHasMaps.w > 0.5 ? mix(1.0, texture(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
+    s.ao = uHasMaps.w > 0.5 ? mix(1.0, mt_tex(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
     s.uv = vUv;
     s.worldPos = vWorld;
     s.viewDir = normalize(uEye - vWorld);
+    s.layer = vSurf.x;
+    s.part = vSurf.y;
+    s.seed = vSurf.z;
+    s.height = vSurf.w;
+    if (uVary.z > 0.0)   // (colour varied in patches across the surface)
+        s.albedo *= mix(1.0 - uVary.z * 0.45, 1.0 + uVary.z * 0.3, srf_noise(vUv / max(uVary.w, 1e-3)) * 0.65 + srf_noise(vUv / max(uVary.w, 1e-3) * 3.1) * 0.35);
+    if (uRelief > 0.5 && s.part < 0.5) s.ao *= mix(0.5, 1.0, smoothstep(0.0, 0.55, s.height));   // (its cracks in shade)
+    if (s.part > 1.5) s.albedo *= pow(max(vTint, vec3(0.0)), vec3(2.2));   // (a thing: tinted)
+    bool layer = s.part > 0.5 && s.part < 1.5;
+    if (layer) {   // the built-in grass (Forma's): a strand in each cell of a fine grid, tapering to its own height
+        vec2 g = vUv * uLayerDensity;
+        vec2 cell = mod(floor(g), uLayerDensity);
+        vec2 f = fract(g) - 0.5 + (srf_hash2(cell + 3.7) - 0.5) * 0.5;
+        float top = 0.45 + 0.55 * srf_hash(cell);
+        float there = step(srf_hash(cell + 19.19), s.alpha);
+        float r = 0.36 * pow(max(1.0 - s.layer / top, 0.0), 0.7) + 0.04;
+        s.alpha = (s.layer <= top && length(f) < r) ? there : 0.0;
+        s.ao *= mix(0.3, 1.0, s.layer);
+        s.albedo *= mix(0.8, 1.15, srf_hash(cell + 7.1));
+    }
+    if (s.part > 2.5) {
+        // a grass card: its blades, cut out of it; coloured as the ground where it stands, lighter to the tips, in
+        // its own shade at the roots (in place of the ground's occlusion map), lit with the ground's normal
+        float shade;
+        if (srf_blades(s.height, s.layer, s.seed, shade) < 0.5) discard;
+        s.albedo *= shade * mix(0.85, 1.1, s.layer);
+        s.albedo = mix(s.albedo, s.albedo * vec3(1.15, 1.08, 0.7), s.layer * s.layer * 0.5);
+        s.ao = mix(0.8, 1.0, s.layer);
+        s.alpha = 1.0;
+        s.normal = normalize(vNormal);
+    }
     surface(s);
-    if (s.alpha < (uCutout > 0.5 ? 0.5 : 0.02)) discard;
+    if (s.alpha < (uCutout > 0.5 || layer ? 0.5 : 0.02)) discard;
+    if (layer) s.alpha = 1.0;
+    if (uFoliage > 0.5) s.normal = vec3(0.0, 1.0, 0.0);
     vec3 v = s.viewDir;
     vec3 n = dot(s.normal, s.normal) > 1e-10 ? normalize(s.normal) : v;   // (no normal: lit as if facing the eye)
     vec3 albedo = max(s.albedo, vec3(0.0));   // (already linear)
@@ -206,7 +306,11 @@ void main() {
     // a little haze far off
     float fog = (1.0 - exp(-length(uEye - vWorld) * 0.004)) * uFog;
     c = mix(c, vec3(0.62, 0.72, 0.86), fog);
-    fragColor = vec4(c, s.alpha);
+    // grass and foliage (layers, cards, baked cut-outs) marked in the alpha (the post effects' ambient occlusion leaves
+    // them out: thin blades in its depth would shimmer, dark patches coming and going as the view moves). Nothing
+    // else is drawn with an alpha this low: blending leaves at least three quarters of what was there.
+    bool foliage = (s.part > 0.5 && s.part < 1.5) || s.part > 2.5 || uFoliage > 0.5 || uCutout > 0.5;
+    fragColor = vec4(c, foliage ? 0.0 : s.alpha);
 }
 )";
 
@@ -616,7 +720,17 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, paint));
         glEnableVertexAttribArray(6);
         glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, uv2));
-        gb.layer = b.layer, gb.lightmap = b.lightmap;
+        glEnableVertexAttribArray(7);
+        glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, surf));
+        glEnableVertexAttribArray(8);
+        glVertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, tint));
+        gb.layer = b.layer, gb.lightmap = b.lightmap, gb.shell = b.shell, gb.farCut = b.farCut;
+        gb.still = b.morphs.empty();
+        for (int k = 0; k < 3; ++k) gb.lo[k] = 1e30f, gb.hi[k] = -1e30f;
+        for (const ModelVertex& v : b.verts) {
+            gb.still = gb.still && v.weight[0] + v.weight[1] + v.weight[2] + v.weight[3] <= 0;
+            for (int k = 0; k < 3; ++k) gb.lo[k] = std::min(gb.lo[k], v.pos[k]), gb.hi[k] = std::max(gb.hi[k], v.pos[k]);
+        }
         glBindVertexArray(0);
         // its morphs' offsets: one texture, a block of rows each
         if (!b.morphs.empty()) {
@@ -810,14 +924,47 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
         }
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, n, GL_RGBA, GL_FLOAT, (*st.bones)[0].m);
     }
+    // what is out of view is left out (a level comes in chunks: common/model_lod), and detail beyond its reach
+    const mat4 clipOf = vp * xf;
+    const vec3 eye = shadowPass_ ? viewBeforeShadow_.eye : v_.eye;
+    const float sx = std::sqrt(xf.m[0] * xf.m[0] + xf.m[1] * xf.m[1] + xf.m[2] * xf.m[2]);
+    auto seen = [&](const GpuModel::Batch& b) {
+        if (!b.still) return true;
+        if (b.farCut > 0) {   // (by its box's nearest point to the eye)
+            float d2 = 0;
+            const float c[3] = {xf.m[12], xf.m[13], xf.m[14]};
+            const float e[3] = {eye.x, eye.y, eye.z};
+            for (int k = 0; k < 3; ++k) {   // (placed with a turn: its box's middle, padded by its half-diagonal)
+                const float mid = c[k] + (xf.m[k] * (b.lo[0] + b.hi[0]) + xf.m[4 + k] * (b.lo[1] + b.hi[1]) + xf.m[8 + k] * (b.lo[2] + b.hi[2])) * 0.5f;
+                const float half = 0.5f * sx * std::sqrt((b.hi[0] - b.lo[0]) * (b.hi[0] - b.lo[0]) + (b.hi[1] - b.lo[1]) * (b.hi[1] - b.lo[1]) +
+                                                         (b.hi[2] - b.lo[2]) * (b.hi[2] - b.lo[2]));
+                const float out = std::max(0.0f, std::fabs(e[k] - mid) - half);
+                d2 += out * out;
+            }
+            if (d2 > b.farCut * b.farCut) return false;
+        }
+        // its box against each side of the view: wholly beyond one, it is not seen
+        int outside[6] = {};
+        for (int i = 0; i < 8; ++i) {
+            const float p[3] = {(i & 1) ? b.hi[0] : b.lo[0], (i & 2) ? b.hi[1] : b.lo[1], (i & 4) ? b.hi[2] : b.lo[2]};
+            float q[4];
+            for (int r = 0; r < 4; ++r) q[r] = clipOf.m[r] * p[0] + clipOf.m[4 + r] * p[1] + clipOf.m[8 + r] * p[2] + clipOf.m[12 + r];
+            outside[0] += q[0] < -q[3], outside[1] += q[0] > q[3], outside[2] += q[1] < -q[3];
+            outside[3] += q[1] > q[3], outside[4] += q[2] < -q[3], outside[5] += q[2] > q[3];
+        }
+        for (int k = 0; k < 6; ++k)
+            if (outside[k] == 8) return false;
+        return true;
+    };
     for (int pass = 0; pass < 3; ++pass) {   // the opaque, then the painted layers over them, then the see-through
         for (const GpuModel::Batch& b : g.batches) {
             if (st.parts && b.part >= 0 && (size_t(b.part) >= st.parts->size() || !(*st.parts)[size_t(b.part)])) continue;
+            if (!seen(b)) continue;
             const ModelMaterial* m = b.material >= 0 && b.material < int(g.model.materials.size()) ? &g.model.materials[size_t(b.material)] : nullptr;
             const float a = (m ? m->color[3] * m->opacity : 1) * st.alpha;
             const bool clear = a < 0.999f || (m && m->blend);
             if (b.layer ? pass != 1 : clear != (pass == 2)) continue;
-            if (shadowPass_ && (clear || b.layer)) continue;   // (see-through things cast none; a layer's shadow is its surface's)
+            if (shadowPass_ && (clear || b.layer || b.shell)) continue;   // (see-through things cast none; a layer's shadow is its surface's)
             const GLuint p = shadowPass_ ? shadowProg_ : program(st.shaders && m && m->shaderOn ? m->shader : std::string());
             if (!p) return;
             glUseProgram(p);
@@ -852,6 +999,17 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform4f(glGetUniformLocation(p, "uColor"), c ? c[0] : 0.9f, c ? c[1] : 0.9f, c ? c[2] : 0.9f, a);
             glUniform4f(glGetUniformLocation(p, "uEmission"), m ? m->emission[0] : 0, m ? m->emission[1] : 0, m ? m->emission[2] : 0, 0);
             glUniform1f(glGetUniformLocation(p, "uCutout"), m && m->cutout ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uFoliage"), m && m->foliage ? 1.0f : 0.0f);
+            if (!shadowPass_) {
+                glUniform1f(glGetUniformLocation(p, "uBaseMix"), m ? m->baseStrength : -1.0f);   // Forma's surface (as Forma's renderer sets it): tiles varied, strands a tile, relief
+                const forma::SurfaceSpec none;
+                const forma::SurfaceSpec& sp = m ? m->surface : none;
+                const double tile = m ? std::max(1e-6, (double(m->texWorld[0]) + double(m->texWorld[1])) * 0.5) : 1.0;
+                glUniform4f(glGetUniformLocation(p, "uVary"), sp.vary ? 1.0f : 0.0f, float(sp.varySeed % 9973u) * 0.6180339f + 0.37f, float(sp.varyTint),
+                            float(sp.varyScale / tile));
+                glUniform1f(glGetUniformLocation(p, "uLayerDensity"), float(std::max(1.0, std::round(sp.layerDensity * tile))));
+                glUniform1f(glGetUniformLocation(p, "uRelief"), sp.hasRelief() ? 1.0f : 0.0f);
+            }
             GLuint tex = b.material >= 0 && b.material < int(g.textures.size()) ? g.textures[size_t(b.material)] : 0;
             if (st.textures && b.material >= 0 && size_t(b.material) < st.textures->size()) {   // (swapped by the avatar's menu)
                 const int k = (*st.textures)[size_t(b.material)];
@@ -902,6 +1060,7 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform3f(glGetUniformLocation(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
             glUniform3f(glGetUniformLocation(p, "uSun"), sun_.x, sun_.y, sun_.z);
             glUniform1f(glGetUniformLocation(p, "uAlpha"), st.alpha);
+            glUniform1f(glGetUniformLocation(p, "uFarCut"), b.farCut);
             glUniform1f(glGetUniformLocation(p, "uFlipFacing"), v_.flipped ? 1.0f : 0.0f);
             float lp[32] = {}, lc[32] = {}, ld[32] = {};
             for (size_t i = 0; i < lights_.size(); ++i) {

@@ -12,6 +12,7 @@
 #include "common/types.hpp"
 #include <array>
 #include <cstdint>
+#include "core/Material.h"   // (Forma's: its SurfaceSpec)
 #include <map>
 #include <string>
 #include <vector>
@@ -26,6 +27,10 @@ struct ModelVertex {
     float uv2[2] = {0, 0};             // where it is on its batch's lightmap (Forma's baked shadows)
     uint16_t bone[4] = {0, 0, 0, 0};   // into Model::bones (weight 0: none)
     float weight[4] = {0, 0, 0, 0};    // summing to 1, or all 0: follows no bone (stays as the model is placed)
+    // what a Forma material's surface made it (Forma's Surface: layer, part, seed, height): part 0 the surface, 1 a
+    // layer over it (grass), 2 a thing strewn on it (a rock, a tuft); a thing's tint
+    float surf[4] = {0, 0, 0, 0.5f};
+    float tint[3] = {1, 1, 1};
 };
 
 struct ModelMaterial {
@@ -34,6 +39,11 @@ struct ModelMaterial {
     float opacity = 1;
     float emission[4] = {0, 0, 0, 0};
     bool blend = false, cutout = false;   // see-through (blended), or holes by its texture's alpha
+    bool foliage = false;                 // (Forma's) shaded as facing up from either side: baked grass, lit as its ground
+    bool surfaceOnly = false;             // (Forma's) only what its surface makes: never drawn over a face as paint
+    // how its picture and its colour make its base: -1 the picture times the colour (glTF, FBX); 0 .. 1 (Forma's) the
+    // colour mixed towards the picture (1: the picture alone, its colour only its average)
+    float baseStrength = -1;
     std::vector<uint8_t> texture;      // the image file's bytes (PNG/JPEG), empty: none
     std::vector<uint8_t> emissionMap;
     // PBR (Forma's): without its map, metallic and roughness are the plain values; with it, they scale it. The normal
@@ -44,11 +54,15 @@ struct ModelMaterial {
     bool shaderOn = false;
     std::string shader;                // Forma's custom GLSL (run only where host and player allow)
     std::map<std::string, std::array<float, 4>> shaderProps;
+    // Forma's surface: relief, layers, strewn things (made into triangles when loaded), tiles varied; the Height map
+    // the relief may come from (its bytes; read when loaded, never sent to the GPU), and holes by the texture's alpha
+    forma::SurfaceSpec surface;
+    std::vector<uint8_t> heightMap;
 };
 
 // a material's pictures dropped (once they are on the GPU, or for a copy that shares another's)
 inline void dropPictures(ModelMaterial& mt) {
-    for (std::vector<uint8_t>* v : {&mt.texture, &mt.emissionMap, &mt.normalMap, &mt.metallicMap, &mt.roughnessMap, &mt.occlusionMap})
+    for (std::vector<uint8_t>* v : {&mt.texture, &mt.emissionMap, &mt.normalMap, &mt.metallicMap, &mt.roughnessMap, &mt.occlusionMap, &mt.heightMap})
         std::vector<uint8_t>().swap(*v);
 }
 
@@ -64,6 +78,10 @@ struct ModelBatch {
     int part = -1;                     // into Model::parts (-1: the model itself)
     bool solid = true;                 // walked on and into (a Forma component's "collision" off: only seen)
     bool layer = false;                // a painted layer (Forma's Texture Brush): drawn over what is under it, by each vertex's paint
+    bool shell = false;                // layers over a surface (Forma's grass): only seen, cast no shadow
+    // detail (Forma's func_detail, what a surface strews): drawn only this near the eye, metres, thinning out before
+    // it (by its size: what is small on screen is not drawn); 0 always drawn
+    float farCut = 0;
     int lightmap = -1;                 // its baked shadows' page (Model::lightmaps), -1 none
     std::vector<ModelVertex> verts;
     std::vector<uint32_t> indices;     // three a triangle
@@ -90,6 +108,20 @@ struct ModelBone {
 struct ModelSpawn {
     V3 pos;
     float yaw = 0;
+};
+
+// A body of water (Forma's func_water): its top face, flat. Players walk into it and swim in it (Jump held: up).
+struct ModelWater {
+    std::vector<V3> outline;   // its edge, round the top (x, z: Spatia's axes)
+    float level = 0;           // its top's height
+    bool contains(float x, float z) const {
+        bool in = false;
+        for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+            const V3 &a = outline[i], &b = outline[j];
+            if ((a.z > z) != (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) in = !in;
+        }
+        return outline.size() >= 3 && in;
+    }
 };
 
 struct ModelLight {
@@ -229,6 +261,7 @@ struct Model {
     std::vector<std::vector<uint8_t>> extraTextures;   // pictures its avatar's choices swap in (image files' bytes)
     std::vector<ModelLight> lights;
     std::vector<ModelSpawn> spawns;                  // (a level's: Forma's spawn points)
+    std::vector<ModelWater> water;                   // (a level's: Forma's func_water, at most 64)
     // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's
     std::vector<std::vector<uint8_t>> lightmaps;
     AvatarConfig avatar;

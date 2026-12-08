@@ -1,5 +1,9 @@
 #include "common/forma_pack.hpp"
 #include "common/model.hpp"
+#include "core/SurfaceGen.h"
+#include "engine/image.hpp"
+#include <memory>
+#include <unordered_set>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -160,6 +164,7 @@ struct MeshData {
     std::vector<Face> faces;
     std::vector<std::pair<int, int>> smoothEdges;                  // (soft or smooth edges: shaded smoothly across)
     std::vector<std::vector<std::pair<int, float>>> paint;         // by vertex: painted materials and their weights
+    std::vector<std::vector<std::pair<int, float>>> paintScale;    // by vertex (or empty): a surface's painted size, where not 1
     std::unordered_map<uint64_t, D3> smoothN;                      // (vertex, face): its normal there, smoothed
     void smooth();                                                 // smoothN from the edges, as Forma's renderer does
     D3 normalAt(int v, int f, const D3& flat) const {
@@ -273,13 +278,19 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
                 m.smoothEdges.push_back({v[0].get<int>(), v[1].get<int>()});
         }
     if (auto ps = o.find("paint"); ps != o.end() && ps->is_array() && ps->size() <= lim.maxVertices * 4)
-        for (const json& pj : *ps) {   // [vertex, material, weight]
-            if (!pj.is_array() || pj.size() != 3 || !pj[0].is_number_integer() || !pj[1].is_number_integer()) continue;
+        for (const json& pj : *ps) {   // [vertex, material, weight (, scale)]
+            if (!pj.is_array() || (pj.size() != 3 && pj.size() != 4) || !pj[0].is_number_integer() || !pj[1].is_number_integer()) continue;
             const int v = pj[0].get<int>(), mat = pj[1].get<int>();
-            double w;
+            double w, sc = 1;
             if (v < 0 || v >= nv || mat < 0 || mat >= materials || !num(pj[2], w) || w <= 0) continue;
+            if (pj.size() == 4 && !num(pj[3], sc)) continue;
             if (m.paint.empty()) m.paint.resize(size_t(nv));
-            if (m.paint[size_t(v)].size() < 16) m.paint[size_t(v)].push_back({mat, float(std::min(w, 1.0))});
+            if (m.paint[size_t(v)].size() >= 16) continue;
+            m.paint[size_t(v)].push_back({mat, float(std::min(w, 1.0))});
+            if (sc != 1) {
+                if (m.paintScale.empty()) m.paintScale.resize(size_t(nv));
+                m.paintScale[size_t(v)].push_back({mat, float(std::clamp(sc, 0.05, 20.0))});
+            }
         }
     m.smooth();
     return true;
@@ -335,6 +346,11 @@ void triangulate(const MeshData& m, const Face& f, std::vector<int>& out) {
     }
 }
 
+// Forma's texture coordinates run up from the picture's bottom row; Spatia's pictures are uploaded top row first
+// (as glTF and FBX have them): a Forma model's v is turned over as its vertices are made (not in uvOf, whose
+// numbers Forma's surface generator needs as Forma has them).
+inline void toSpatiaUv(float uv[2]) { uv[1] = 1.0f - uv[1]; }
+
 void uvOf(const Side& s, const D3& p, const D3& n, const ModelMaterial* mat, float out[2]) {
     if (s.uv) {
         const D3 d = p - s.origin;
@@ -350,6 +366,59 @@ void uvOf(const Side& s, const D3& p, const D3& n, const ModelMaterial* mat, flo
     out[0] = float(p.dot(u) / tw), out[1] = float(p.dot(v) / th);
 }
 
+// Forma's "surface" (NativeFormat's surfaceFromJson: the same keys, defaults and bounds)
+forma::SurfaceSpec readSurface(const json& o) {
+    forma::SurfaceSpec s;
+    if (!o.is_object()) return s;
+    auto bounded = [](const json& j, const char* k, double def, double lo, double hi) { return std::clamp(dbl(j, k, def), lo, hi); };
+    auto seed = [&](const json& j, const char* k) { return uint32_t(bounded(j, k, 1, 0, 4294967295.0)); };
+    if (const json& r = at(o, "relief"); r.is_object() && !r.empty()) {
+        s.relief = bounded(r, "amount", 0, 0, 10);
+        s.midlevel = bounded(r, "midlevel", 0.5, 0, 1);
+        s.detail = bounded(r, "detail", 0.1, 0.01, 10);
+        const std::string p = text(r, "pattern");
+        s.pattern = p == "noise" ? forma::SurfaceSpec::Noise : p == "stones" ? forma::SurfaceSpec::Stones : p == "ripples" ? forma::SurfaceSpec::Ripples : forma::SurfaceSpec::HeightMap;
+        s.patternScale = bounded(r, "scale", 0.6, 0.005, 100);
+        s.seed = seed(r, "seed");
+    }
+    if (const json& l = at(o, "layers"); l.is_object() && !l.empty()) {
+        s.layers = int(bounded(l, "count", 0, 0, 64));
+        s.layerHeight = bounded(l, "height", 0.06, 0.001, 5);
+        s.layerDensity = bounded(l, "density", 90, 1, 1000);
+    }
+    if (const json& sc = at(o, "scatter"); sc.is_array())
+        for (const json& t : sc) {
+            if (s.scatter.size() >= 8) break;
+            if (!t.is_object()) continue;
+            forma::SurfaceScatter c;
+            const std::string shape = text(t, "shape");
+            c.shape = shape == "pebble" ? forma::SurfaceScatter::Pebble : shape == "tuft" ? forma::SurfaceScatter::Tuft : shape == "grass" ? forma::SurfaceScatter::Grass : forma::SurfaceScatter::Rock;
+            c.density = bounded(t, "density", 1.5, 0, 400);
+            if (const json& sz = at(t, "size"); sz.is_array() && sz.size() == 2) {
+                double a = 0.08, b = 0.3;
+                num(sz[0], a), num(sz[1], b);
+                c.sizeMin = std::clamp(a, 0.001, 20.0), c.sizeMax = std::clamp(b, 0.001, 20.0);
+            }
+            c.sink = bounded(t, "sink", 0.35, 0, 0.95);
+            c.clump = bounded(t, "clump", 0, 0, 1);
+            c.clumpScale = bounded(t, "clumpScale", 4, 0.05, 1000);
+            c.seed = seed(t, "seed");
+            if (const json& ti = at(t, "tint"); ti.is_array() && ti.size() >= 3) {
+                double r = 1, g = 1, b = 1;
+                num(ti[0], r), num(ti[1], g), num(ti[2], b);
+                c.tint = forma::Color(float(r), float(g), float(b));
+            }
+            s.scatter.push_back(c);
+        }
+    if (const json& va = at(o, "variation"); va.is_object() && !va.empty()) {
+        s.vary = flag(va, "tiles");
+        s.varySeed = seed(va, "seed");
+        s.varyTint = bounded(va, "tint", 0, 0, 1);
+        s.varyScale = bounded(va, "scale", 6, 0.05, 10000);
+    }
+    return s;
+}
+
 ModelMaterial readMaterial(const json& o) {
     ModelMaterial mt;
     mt.name = text(o, "name");
@@ -360,6 +429,11 @@ ModelMaterial readMaterial(const json& o) {
         }
     mt.opacity = float(std::clamp(dbl(o, "opacity", 1), 0.0, 1.0));
     mt.blend = flag(o, "blend");
+    mt.cutout = flag(o, "cutout");
+    mt.foliage = flag(o, "foliage");
+    mt.surfaceOnly = flag(o, "surfaceOnly");
+    mt.baseStrength = flag(o, "pbr") ? float(std::clamp(dbl(o, "baseStrength", 1), 0.0, 1.0)) : 1.0f;   // (plain: the picture alone, as Forma draws it)
+    mt.surface = readSurface(at(o, "surface"));
     if (auto e = o.find("emission"); e != o.end() && e->is_array())
         for (size_t i = 0; i < std::min<size_t>(4, e->size()); ++i) {
             double v;
@@ -386,6 +460,10 @@ ModelMaterial readMaterial(const json& o) {
         take("roughness", mt.roughnessMap, mt.roughness);
         take("metallic", mt.metallicMap, mt.metallic);
         take("occlusion", mt.occlusionMap, mt.occlusionStrength);
+        if (mt.surface.hasRelief() && mt.surface.pattern == forma::SurfaceSpec::HeightMap) {   // (only what the relief needs)
+            float unused = 1;
+            take("height", mt.heightMap, unused);
+        }
     }
     mt.shader = text(o, "shader");
     mt.shaderOn = !mt.shader.empty() && flag(o, "shaderOn");
@@ -438,6 +516,24 @@ int Model::bone(const std::string& name) const {
     return -1;
 }
 
+// How far detail is drawn (metres from the eye): grass and layers, strewn things, and a func_detail by its size (so
+// many metres a metre of it: what would be a few pixels is not drawn), in steps (a batch each)
+constexpr float kGrassReach = 70, kThingsReach = 35, kDetailReach = 55;
+float detailReach(const MeshData& m, const M4& xf) {
+    D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    for (const D3& v : m.verts) {
+        const D3 w = xf.point(v);
+        lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
+        hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
+    }
+    if (m.verts.empty()) return 0;
+    const double size = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    const float want = float(std::clamp(size * kDetailReach, 20.0, 2400.0));
+    float step = 25;
+    while (step < want) step *= 2;   // (25, 50, 100 ... 3200 m)
+    return step;
+}
+
 bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error, const ModelLimits& lim, bool statsOnly) {
     out = Model();
     if (bytes.size() > lim.maxBytes) return error = "the file is too big", false;
@@ -474,6 +570,8 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         int def = -1, parent = -1;
         M4 xf;
         bool hidden = false, collides = true;
+        bool water = false;   // (func_water: plain geometry, walked into, swum in)
+        bool detail = false;  // (func_detail: drawn only while big enough on screen)
     };
     std::vector<Inst> insts;
     if (auto is = root.find("instances"); is != root.end() && is->is_array()) {
@@ -486,6 +584,8 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 in.xf = mat(at(ij, "transform"));
                 in.hidden = flag(ij, "hidden");
                 in.collides = !(ij.contains("collision") && ij.at("collision").is_boolean() && !ij.at("collision").get<bool>());
+                if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_water") in.water = true, in.collides = false;
+                if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_detail") in.detail = true;
             }
             if (in.def < 0 || in.def >= int(defs.size())) in.def = -1;
             if (in.parent < 0 || in.parent >= int(defs.size())) in.parent = -1;
@@ -602,6 +702,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         int boneOffset = 0;                                                            // ...whose bones start here
         bool solid = true;                                                             // (it and all it is in collide)
         int root = -1, inst = -1;                                                      // (its top-level instance, and its own: the bake's charts' keys)
+        float far = 0;                                                                 // (func_detail: how far it is drawn, by its size; 0 always)
     };
     std::vector<Placed> placed;
     // the baked shadows (Forma's Bake Shadows): each page's picture, and each face's chart, by (top-level instance,
@@ -659,7 +760,27 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             offset = addRig(rig, xf, b);
         }
         if (top < 0) top = inst;
-        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst});
+        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f});
+        if (in.detail) placed.back().far = detailReach(defs[size_t(in.def)], xf);
+        if (in.water && out.water.size() < 64) {   // (its top face: the water's outline and level)
+            const MeshData& wm = defs[size_t(in.def)];
+            ModelWater w;
+            float best = -1e30f;
+            for (const Face& f : wm.faces) {
+                if (f.outer.size() < 3 || f.outer.size() > 1024) continue;
+                std::vector<V3> pts;
+                float y = 0;
+                for (int v : f.outer) {
+                    if (v < 0 || v >= int(wm.verts.size())) continue;
+                    const V3 p = v3(toSpatia(xf.point(wm.verts[size_t(v)])));
+                    pts.push_back(p), y += p.y;
+                }
+                if (pts.size() < 3) continue;
+                y /= float(pts.size());
+                if (y > best) best = y, w.outline = std::move(pts), w.level = y;
+            }
+            if (w.outline.size() >= 3) out.water.push_back(std::move(w));
+        }
         for (int k : kids[size_t(in.def)]) {
             bindingOf[size_t(k)] = offset >= 0 && rig.instBone[size_t(k)] >= 0 ? offset + rig.instBone[size_t(k)] : -1;
             if (!place(k, xf, b, part, depth + 1, solid, top)) return false;
@@ -669,15 +790,200 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     for (size_t i = 0; i < insts.size(); ++i)
         if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true, -1)) return false;
 
+    // what the materials' surfaces make (Forma's SurfaceGen: relief, layers, strewn things), once a mesh, in its own
+    // coordinates: the same triangles Forma makes, wherever the file is opened (here and on the server, which walks
+    // on the relief and bumps into the rocks)
+    bool anySurface = false;
+    for (const ModelMaterial& mm : out.materials)
+        if (mm.surface.geometry()) anySurface = true;
+    std::vector<std::unique_ptr<forma::HeightImage>> heights(out.materials.size());
+    std::vector<char> heightTried(out.materials.size(), 0);
+    auto heightOf = [&](int i) -> const forma::HeightImage* {
+        if (i < 0 || i >= int(out.materials.size()) || out.materials[size_t(i)].heightMap.empty()) return nullptr;
+        if (!heightTried[size_t(i)]) {
+            heightTried[size_t(i)] = 1;
+            Image img;
+            if (decodePng(out.materials[size_t(i)].heightMap, img) && img.w > 0 && img.h > 0) {
+                // (as Forma reads it: at most 1024 across, its grey, rows from the bottom)
+                const int step = std::max(1, std::max((img.w + 1023) / 1024, (img.h + 1023) / 1024));
+                auto h = std::make_unique<forma::HeightImage>();
+                h->w = img.w / step, h->h = img.h / step;
+                h->v.resize(size_t(h->w) * size_t(h->h));
+                for (int y = 0; y < h->h; ++y)
+                    for (int x = 0; x < h->w; ++x) {
+                        double sum = 0;
+                        for (int yy = 0; yy < step; ++yy)
+                            for (int xx = 0; xx < step; ++xx) {
+                                const uint8_t* q = img.px(x * step + xx, (h->h - 1 - y) * step + yy);
+                                sum += 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
+                            }
+                        h->v[size_t(y) * size_t(h->w) + size_t(x)] = float(sum / (step * step) / 255.0);
+                    }
+                heights[size_t(i)] = std::move(h);
+            }
+            std::vector<uint8_t>().swap(out.materials[size_t(i)].heightMap);   // (read: not needed again)
+        }
+        return heights[size_t(i)].get();
+    };
+    std::unordered_map<const MeshData*, std::unique_ptr<forma::SurfaceOut>> surfaces;
+    auto surfaceOf = [&](const MeshData& m) -> const forma::SurfaceOut* {
+        if (!anySurface || statsOnly) return nullptr;
+        if (auto it = surfaces.find(&m); it != surfaces.end()) return it->second.get();
+        std::unique_ptr<forma::SurfaceOut>& slot = surfaces[&m];
+        forma::SurfaceMeshIn in;
+        in.verts.reserve(m.verts.size());
+        for (const D3& v : m.verts) in.verts.push_back(forma::Vec3(v.x, v.y, v.z));
+        in.paint = m.paint;
+        in.paintScale = m.paintScale;
+        in.faces.resize(m.faces.size());
+        std::unordered_set<uint64_t> loopEdges, smoothSet;
+        auto pk = [](int a, int b) { return a < b ? uint64_t(uint32_t(a)) << 32 | uint32_t(b) : uint64_t(uint32_t(b)) << 32 | uint32_t(a); };
+        for (const auto& [a, b] : m.smoothEdges) smoothSet.insert(pk(a, b));
+        std::vector<int> t;
+        for (size_t fi = 0; fi < m.faces.size(); ++fi) {
+            const Face& f = m.faces[fi];
+            in.faces[fi] = {forma::Vec3(f.normal.x, f.normal.y, f.normal.z), f.front.material, f.back.material};
+            auto loop = [&](const std::vector<int>& L) {
+                for (size_t i = 0; i < L.size(); ++i) loopEdges.insert(pk(L[i], L[(i + 1) % L.size()]));
+            };
+            loop(f.outer);
+            for (const auto& h : f.holes) loop(h);
+            if (f.hidden) continue;
+            t.clear();
+            triangulate(m, f, t);
+            for (size_t k = 0; k + 2 < t.size(); k += 3) in.tris.push_back({{t[k], t[k + 1], t[k + 2]}, int(fi)});
+        }
+        in.edgeKind = [&](int a, int b) {
+            const uint64_t k = pk(a, b);
+            return !loopEdges.count(k) ? 0 : smoothSet.count(k) ? 1 : 2;
+        };
+        in.normal = [&](int v, int f) {
+            const D3 n = m.normalAt(v, f, m.faces[size_t(f)].normal);
+            return forma::Vec3(n.x, n.y, n.z);
+        };
+        forma::SurfaceMaterials sm;
+        sm.spec = [&](int i) -> const forma::SurfaceSpec* {
+            return i >= 0 && i < int(out.materials.size()) ? &out.materials[size_t(i)].surface : nullptr;
+        };
+        sm.height = heightOf;
+        sm.uv = [&](int fi, bool front, int i, bool painted, const forma::Vec3& p) {
+            const Face& f = m.faces[size_t(fi)];
+            Side sd = front ? f.front : f.back;
+            if (painted) sd = f.front, sd.uv = false;   // (a painted material lies by the default projection)
+            float uv[2];
+            uvOf(sd, D3{p.x, p.y, p.z}, front ? f.normal : f.normal * -1.0, i >= 0 && i < int(out.materials.size()) ? &out.materials[size_t(i)] : nullptr, uv);
+            return forma::Vec2(uv[0], uv[1]);
+        };
+        sm.tile = [&](int i) {
+            if (i < 0 || i >= int(out.materials.size())) return forma::Vec2(1, 1);
+            return forma::Vec2(out.materials[size_t(i)].texWorld[0], out.materials[size_t(i)].texWorld[1]);
+        };
+        sm.overlay = [&](int i) { return i >= 0 && i < int(out.materials.size()) && out.materials[size_t(i)].surfaceOnly; };
+        if (!forma::surfaceNeeded(in, sm)) return nullptr;
+        slot = std::make_unique<forma::SurfaceOut>();
+        forma::generateSurface(in, sm, *slot);
+        return slot.get();
+    };
+
     // triangles, batched by material; the box
-    std::map<std::tuple<int, int, bool, bool, int>, size_t> batchOf;   // (material, part, solid, a painted layer, lightmap page)
+    std::map<std::tuple<int, int, bool, bool, int, int>, size_t> batchOf;   // (material, part, solid, a painted layer, lightmap page)
+    std::map<std::tuple<int, int, bool, bool, int, int>, size_t> shellOf;   // (the same, for layers over surfaces)
     bool any = false;
     D3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
     size_t tris = 0;
     for (const Placed& p : placed) {
+        const forma::SurfaceOut* so = surfaceOf(*p.mesh);
+        // a vertex the surface made (relief, a layer, a thing), with its side's mapping taken where it was on the face
+        auto surfVertex = [&](const forma::SurfaceVertex& sv, bool flip, const Side& sd, const D3& uvNormal, const ModelMaterial* mat,
+                              float cover, const forma::Color& tint, const Chart* chart) {
+            const D3 local{sv.p.x, sv.p.y, sv.p.z}, rest{sv.rest.x, sv.rest.y, sv.rest.z};
+            const D3 w = toSpatia(p.xf.point(local));
+            const D3 nWorld = p.xf.dir(D3{sv.n.x, sv.n.y, sv.n.z}).norm();
+            const D3 n = toSpatia(flip ? nWorld * -1.0 : nWorld);
+            ModelVertex mv;
+            mv.pos[0] = float(w.x), mv.pos[1] = float(w.y), mv.pos[2] = float(w.z);
+            mv.normal[0] = float(n.x), mv.normal[1] = float(n.y), mv.normal[2] = float(n.z);
+            uvOf(sd, rest, uvNormal, mat, mv.uv);
+            toSpatiaUv(mv.uv);
+            mv.paint = cover;
+            if (chart) {
+                const D3 pf = p.xf.point(rest) - chart->o;
+                mv.uv2[0] = float(pf.dot(chart->u)), mv.uv2[1] = float(pf.dot(chart->v));
+            }
+            if (p.bone >= 0) mv.bone[0] = uint16_t(p.bone), mv.weight[0] = 1;
+            mv.surf[0] = sv.layer, mv.surf[1] = sv.part, mv.surf[2] = sv.seed, mv.surf[3] = sv.height;
+            mv.tint[0] = tint.r, mv.tint[1] = tint.g, mv.tint[2] = tint.b;
+            return mv;
+        };
         for (size_t fi = 0; fi < p.mesh->faces.size(); ++fi) {
             const Face& f = p.mesh->faces[fi];
             if (f.hidden) continue;
+            if (so)
+                if (auto rf = so->faceTris.find(int(fi)); rf != so->faceTris.end()) {   // (moved by its relief: its cut triangles)
+                    const auto& tl = rf->second;
+                    const bool twoSided = f.back.material >= 0 && f.back.material != f.front.material;
+                    std::vector<int> layers;
+                    for (const auto& tr : tl)
+                        for (uint32_t k : tr)
+                            if (k < so->paint.size())
+                                for (const auto& [lm, w] : so->paint[k])
+                                    if (!out.materials[size_t(lm)].surfaceOnly && std::find(layers.begin(), layers.end(), lm) == layers.end()) layers.push_back(lm);
+                    std::sort(layers.begin(), layers.end());
+                    tris += tl.size() * (twoSided ? 2 : 1);   // (and each painted layer's, where it is painted: below)
+                    if (tris > lim.maxTriangles) return error = "too many triangles", false;
+                    for (const auto& tr : tl)
+                        for (uint32_t k : tr) {
+                            const D3 w = toSpatia(p.xf.point(D3{so->verts[k].p.x, so->verts[k].p.y, so->verts[k].p.z}));
+                            mn = {std::min(mn.x, w.x), std::min(mn.y, w.y), std::min(mn.z, w.z)};
+                            mx = {std::max(mx.x, w.x), std::max(mx.y, w.y), std::max(mx.z, w.z)};
+                            any = true;
+                        }
+                    const Chart* chart = nullptr;
+                    if (!charts.empty())
+                        if (auto ci = charts.find({p.root, p.inst, f.file}); ci != charts.end()) chart = &ci->second;
+                    const int page = chart ? chart->page : -1;
+                    const forma::Color white(1, 1, 1);
+                    for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
+                        const Side& sd = s == 0 ? f.front : f.back;
+                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.far)}, out.batches.size());
+                        if (fresh) {
+                            out.batches.emplace_back();
+                            ModelBatch& nb = out.batches.back();
+                            nb.material = sd.material, nb.part = p.part, nb.solid = p.solid, nb.lightmap = page, nb.farCut = p.far;
+                        }
+                        ModelBatch& batch = out.batches[it->second];
+                        const ModelMaterial* mat = sd.material >= 0 ? &out.materials[size_t(sd.material)] : nullptr;
+                        for (const auto& tr : tl)
+                            for (int c = 0; c < 3; ++c) {
+                                const forma::SurfaceVertex& sv = so->verts[tr[size_t(s == 0 ? c : 2 - c)]];
+                                batch.indices.push_back(uint32_t(batch.verts.size()));
+                                batch.verts.push_back(surfVertex(sv, s != 0, sd, s == 0 ? f.normal : f.normal * -1.0, mat, 1, white, chart));
+                            }
+                    }
+                    for (int L : layers) {
+                        Side ls = f.front;
+                        ls.uv = false, ls.material = L;
+                        const ModelMaterial* mat = &out.materials[size_t(L)];
+                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.far)}, out.batches.size());
+                        if (fresh) {
+                            out.batches.emplace_back();
+                            ModelBatch& nb = out.batches.back();
+                            nb.material = L, nb.part = p.part, nb.solid = p.solid, nb.layer = true, nb.lightmap = page, nb.farCut = p.far;
+                        }
+                        ModelBatch& batch = out.batches[it->second];
+                        for (const auto& tr : tl) {
+                            float a[3];
+                            for (int c = 0; c < 3; ++c) a[c] = tr[size_t(c)] < so->paint.size() ? layerAlpha(so->paint[tr[size_t(c)]], L) : 0.0f;
+                            if (a[0] <= 0 && a[1] <= 0 && a[2] <= 0) continue;
+                            if (++tris > lim.maxTriangles) return error = "too many triangles", false;
+                            for (int c = 0; c < 3; ++c) {
+                                batch.indices.push_back(uint32_t(batch.verts.size()));
+                                batch.verts.push_back(surfVertex(so->verts[tr[size_t(c)]], false, ls, f.normal, mat, a[c], white, chart));
+                            }
+                        }
+                    }
+                    continue;
+                }
             std::vector<int> t;
             triangulate(*p.mesh, f, t);
             const bool twoSided = f.back.material >= 0 && f.back.material != f.front.material;
@@ -686,7 +992,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             if (!p.mesh->paint.empty())
                 for (int i : t)
                     for (const auto& [lm, w] : p.mesh->paint[size_t(i)])
-                        if (std::find(layers.begin(), layers.end(), lm) == layers.end()) layers.push_back(lm);
+                        if (!out.materials[size_t(lm)].surfaceOnly && std::find(layers.begin(), layers.end(), lm) == layers.end()) layers.push_back(lm);
             std::sort(layers.begin(), layers.end());
             tris += t.size() / 3 * ((twoSided ? 2 : 1) + layers.size());
             if (tris > lim.maxTriangles) return error = "too many triangles", false;
@@ -714,6 +1020,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 mv.normal[0] = float(n.x), mv.normal[1] = float(n.y), mv.normal[2] = float(n.z);
                 const D3 fn = p.xf.dir(f.normal).norm();
                 uvOf(sd, local, s == 0 ? f.normal : f.normal * -1.0, mat, mv.uv);   // (in its mesh's own coordinates, as Forma lays it)
+                toSpatiaUv(mv.uv);
                 mv.paint = cover;
                 if (chart) {   // (where it is on its lightmap: in Forma's coordinates, as baked)
                     const D3 pf = p.xf.point(local) - chart->o;
@@ -729,11 +1036,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 return mv;
             };
             auto batchFor = [&](int material, bool layer) -> ModelBatch& {
-                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page}, out.batches.size());
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.far)}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
-                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page;
+                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.far;
                 }
                 return out.batches[it->second];
             };
@@ -765,6 +1072,49 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 }
             }
         }
+        // the layers and things the surface made: seen (layers, tufts) or solid too (rocks, pebbles)
+        if (so)
+            for (const forma::SurfacePiece& pc : so->pieces) {
+                if (pc.face < 0 || pc.face >= int(p.mesh->faces.size()) || pc.material < 0 || pc.material >= int(out.materials.size())) continue;
+                const Face& f = p.mesh->faces[size_t(pc.face)];
+                if (f.hidden) continue;
+                tris += pc.tris.size() / 3;
+                if (tris > lim.maxTriangles) return error = "too many triangles", false;
+                Side sd = pc.front ? f.front : f.back;
+                if (pc.painted) sd = f.front, sd.uv = false;
+                sd.material = pc.material;
+                const D3 uvN = pc.front ? f.normal : f.normal * -1.0;
+                const bool solid = p.solid && pc.solid;
+                const bool shell = pc.kind == forma::SurfacePiece::Layers || pc.cards;   // (grass cards: only seen, no shadow)
+                const Chart* chart = nullptr;
+                if (!charts.empty())
+                    if (auto ci = charts.find({p.root, p.inst, f.file}); ci != charts.end()) chart = &ci->second;
+                const int page = chart ? chart->page : -1;
+                auto& keyed = shell ? shellOf : batchOf;
+                // (detail: grass and layers seen to kGrassReach, strewn things to kThingsReach)
+                const float far = pc.kind == forma::SurfacePiece::Things && !pc.cards ? kThingsReach : kGrassReach;
+                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(far)}, out.batches.size());
+                if (fresh) {
+                    out.batches.emplace_back();
+                    ModelBatch& nb = out.batches.back();
+                    nb.material = pc.material, nb.part = p.part, nb.solid = solid, nb.lightmap = page, nb.shell = shell, nb.farCut = far;
+                }
+                ModelBatch& batch = out.batches[it->second];
+                const ModelMaterial* mat = &out.materials[size_t(pc.material)];
+                if (pc.cards) {   // (a card's two triangles share their diagonal: four vertices, not six)
+                    for (size_t k = 0; k + 5 < pc.tris.size(); k += 6) {
+                        const uint32_t base = uint32_t(batch.verts.size());
+                        for (const size_t c : {k, k + 1, k + 2, k + 5})
+                            batch.verts.push_back(surfVertex(pc.tris[c], false, sd, uvN, mat, pc.tris[c].cover, pc.tint, chart));
+                        for (const uint32_t c : {0u, 1u, 2u, 0u, 2u, 3u}) batch.indices.push_back(base + c);
+                    }
+                    continue;
+                }
+                for (const forma::SurfaceVertex& sv : pc.tris) {
+                    batch.indices.push_back(uint32_t(batch.verts.size()));
+                    batch.verts.push_back(surfVertex(sv, false, sd, uvN, mat, sv.cover, pc.tint, chart));
+                }
+            }
     }
     out.stats.triangles = uint32_t(tris);
     out.stats.bones = uint32_t(out.bones.size());

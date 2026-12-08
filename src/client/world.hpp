@@ -6,6 +6,7 @@
 #include "client/render.hpp"
 #include "common/ray_pick.hpp"
 #include "common/world_scripts.hpp"
+#include <limits>
 #include <memory>
 #include <set>
 #include <vector>
@@ -22,6 +23,13 @@ public:
     void draw(Renderer& r, const mat4& base = mat4()) const;
     // the ground under (x, z), the highest no higher than `fromY` (+ a step); -inf if nothing
     float groundAt(float x, float z, float fromY) const;
+    // the top of the water at (x, z) (the level's func_water: swum in), -inf where there is none
+    float waterAt(float x, float z) const {
+        float best = -std::numeric_limits<float>::infinity();
+        for (const ModelWater& w : water_)
+            if (w.level > best && w.contains(x, z)) best = w.level;
+        return best;
+    }
     // where a player comes in (one of the level's spawn points, at random, or its one place), and the way they face
     V3 spawn(float* yaw = nullptr) const;
     size_t spawnCount() const { return spawns_.empty() ? 1 : spawns_.size(); }
@@ -68,6 +76,7 @@ private:
     int nx_ = 0, nz_ = 0;
     V3 spawn_{0, 0, 2};
     std::vector<ModelSpawn> spawns_;   // (Forma's spawn points, on the ground)
+    std::vector<ModelWater> water_;    // (its bodies of water)
     bool asProp_ = false;
     // the moving parts
     WorldEntities ents_;

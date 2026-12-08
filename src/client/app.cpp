@@ -128,7 +128,7 @@ void App::stress() {
     if (n % 240 == 0 && me) {   // a world hosted, then the other one
         HostConfig hc = hostCfg;
         hc.port = 0, hc.lan = false;
-        hc.level = (n / 240) % 2 ? cfg.assetsDir + "/worlds/test.world" : "";
+        hc.level = (n / 240) % 2 ? cfg.assetsDir + "/worlds/lobby.world" : "";
         startHost(hc, true);
     }
     if (n % 240 == 120 && screen == Page::World) leave("");   // (and left: the play menu, its avatar standing)
@@ -896,7 +896,25 @@ void App::updateWorld(double dt) {
     // standing, falling
     if (!inVr() || true) {
         const float g = world_.groundAt(feet_.x, feet_.z, feet_.y);
-        if (std::isfinite(g) && feet_.y <= g + 0.02f && vy_ <= 0) feet_.y = g, vy_ = 0, onGround_ = true;
+        // in water (a level's func_water) deeper than the chest: floating, Jump held swims up to the top (the head
+        // out of it), let go it sinks slowly; it is walked out of up its bank
+        const float water = world_.waterAt(feet_.x, feet_.z);
+        const float body = std::max(bodyHeight(), 0.8f);
+        swimming_ = std::isfinite(water) && water > feet_.y + body * 0.6f && !(std::isfinite(g) && water < g + body * 0.6f);
+        if (swimming_) {
+            const float d = float(dt);
+            if (swimUp_) vy_ = std::min(vy_ + 7.0f * d, 2.2f);
+            else vy_ = std::max(vy_ - 2.0f * d, -1.2f);
+            vy_ *= std::max(0.0f, 1.0f - 1.5f * d);   // (the water holds it back)
+            feet_.y += vy_ * d;
+            const float top = water - body * 0.82f;   // (as high as one floats: the head out of the water)
+            if (feet_.y > top && vy_ > 0) feet_.y = std::max(top, feet_.y - vy_ * d), vy_ = 0;
+            onGround_ = false;
+            if (std::isfinite(g) && feet_.y < g) feet_.y = g, vy_ = std::max(vy_, 0.0f), onGround_ = true;
+            // swum to the edge: up onto it (a pool's wall, a steep bank), as one pulls oneself out
+            const float edge = world_.groundAt(feet_.x, feet_.z, feet_.y + body * 0.9f);
+            if (std::isfinite(edge) && edge > feet_.y + 0.3f && edge > water - 0.4f) feet_.y = edge, vy_ = 0, onGround_ = true, swimming_ = false;
+        } else if (std::isfinite(g) && feet_.y <= g + 0.02f && vy_ <= 0) feet_.y = g, vy_ = 0, onGround_ = true;
         else {
             vy_ -= GRAVITY * float(dt);
             feet_.y += vy_ * float(dt);
@@ -1147,7 +1165,7 @@ void App::input(double dt) {
         const vec3 right = normalize(cross(fwd, {0, 1, 0}));
         float walk = holdingWith(0) ? 0.0f : 1.0f;   // (the left hand holding: its stick moves what it holds)
         if (walk > 0 && std::hypot(L.stick[0], L.stick[1]) > 0.3f) walk *= postureMoves();   // (crouched, crawling: slower; sitting, lying: up)
-        const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt) * walk);
+        const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt) * walk * (swimming_ ? 0.6f : 1.0f));
         feet_.x += mv.x, feet_.z += mv.z;
         if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
@@ -1171,7 +1189,8 @@ void App::input(double dt) {
             if (!g && gripWas_[h]) release(h);
             gripWas_[h] = g;
         }
-        if (R.upper && onGround_) vy_ = JUMP;
+        swimUp_ = R.upper;
+        if (R.upper && onGround_ && !swimming_) vy_ = JUMP;
         static bool emoWas = false;   // (the right lower button: the quick panel, emotions, poses, toggles)
         if (R.lower && !emoWas) {
             if (isOpen("emotions")) closeWindow("emotions");
@@ -1281,14 +1300,15 @@ void App::input(double dt) {
         if (held(win_, settings, Act::Back)) mv += -fwd;
         if (held(win_, settings, Act::Right)) mv += right;
         if (held(win_, settings, Act::Left)) mv += -right;
-        if (length(mv) > 0) mv = normalize(mv) * ((run && posture == 0 ? RUN : WALK) * float(dt) * postureMoves());
+        if (length(mv) > 0) mv = normalize(mv) * ((run && posture == 0 && !swimming_ ? RUN : WALK) * float(dt) * postureMoves() * (swimming_ ? 0.6f : 1.0f));
         // a step up a stair, never through a wall too high to climb
         const V3 next{feet_.x + mv.x, feet_.y, feet_.z + mv.z};
         const float g = world_.groundAt(next.x, next.z, feet_.y);
         if (!world_.isFlat() && std::isfinite(g) && g > feet_.y + 0.36f) mv = {};
         feet_.x += mv.x, feet_.z += mv.z;
         world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
-        if (held(win_, settings, Act::Jump) && onGround_) vy_ = JUMP;
+        swimUp_ = held(win_, settings, Act::Jump);
+        if (swimUp_ && onGround_ && !swimming_) vy_ = JUMP;
         static bool cWas = false, pWas = false;
         {   // C: crouch (again: up); P: the quick panel's poses (again, on them: closed)
             const bool c = held(win_, settings, Act::Crouch), pk = held(win_, settings, Act::Poses);
@@ -2356,7 +2376,14 @@ void App::capture(int fw, int fh) {
 
 void App::shoot(int fw, int fh) {
     static const int at = std::getenv("SPATIA_SHOT_FRAMES") ? std::atoi(std::getenv("SPATIA_SHOT_FRAMES")) : 90;
-    if (cfg.screenshot.empty() || ++shots_ != at) return;   // dev aid: the window's picture, a moment in
+    if (cfg.screenshot.empty()) return;
+    {   // (dev aid: how long the frames took over the last third before the picture)
+        static double since = 0;
+        const double t = glfwGetTime();
+        if (shots_ + 1 == at * 2 / 3) since = t;
+        if (shots_ + 1 == at && since > 0) std::fprintf(stderr, "[shot] %.2f ms a frame\n", (t - since) * 1000 / (at - at * 2 / 3));
+    }
+    if (++shots_ != at) return;   // dev aid: the window's picture, a moment in
     Image img;
     img.w = fw, img.h = fh;
     img.rgba.resize(size_t(fw) * size_t(fh) * 4);

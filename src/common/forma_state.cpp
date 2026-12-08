@@ -54,7 +54,7 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
     }
     const Id nv = Id(m.vertices.size());
     for (const json& pj : at(root, "paint").is_array() ? at(root, "paint") : json::array()) {   // [vertex, material, weight]
-        if (!pj.is_array() || pj.size() != 3 || !pj[0].is_number_integer() || !pj[1].is_number_integer() || !pj[2].is_number()) continue;
+        if (!pj.is_array() || pj.size() < 3 || pj.size() > 4 || !pj[0].is_number_integer() || !pj[1].is_number_integer() || !pj[2].is_number()) continue;   // (a 4th: a surface's size)
         const Id v = Id(pj[0].get<int>()), mat = Id(pj[1].get<int>());
         const float w = std::min(1.0f, float(pj[2].get<double>()));
         if (v < 0 || v >= nv || mat < 0 || mat >= materials || !(w > 0) || m.vertices[size_t(v)].paint.size() >= 16) continue;
@@ -158,6 +158,8 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
         const json& e = at(ij, "entity");
         if (e.is_object()) {
             in.entity.classname = str(at(e, "classname"));
+            if (in.entity.classname == "func_water") in.entity.classname.clear(), in.collides = false;   // (water: not a moving part)
+            if (in.entity.classname == "func_detail") in.entity.classname.clear();                      // (detail: nor that)
             in.entity.targetname = str(at(e, "targetname"));
             for (const json& tj : at(e, "targets").is_array() ? at(e, "targets") : json::array())
                 in.entity.targets.push_back({str(at(tj, "name")), std::max(0.0, num(at(tj, "delay")))});
@@ -291,6 +293,7 @@ size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool
                 mv.uv[0] = float(lp.dot(pu) / (mm ? std::max(1e-6f, mm->texWorld[0]) : 1.0f));
                 mv.uv[1] = float(lp.dot(pv) / (mm ? std::max(1e-6f, mm->texWorld[1]) : 1.0f));
             }
+            mv.uv[1] = 1.0f - mv.uv[1];   // (Forma's v runs up from the picture's bottom row; Spatia's pictures are top row first)
             mv.paint = cover;
             if (chart) {
                 const Vec3 d = wp - chart->origin;
@@ -329,7 +332,7 @@ size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool
                 if (std::find(layers.begin(), layers.end(), w.material) == layers.end()) layers.push_back(w.material);
         std::sort(layers.begin(), layers.end());
         for (Id L : layers) {
-            if (L < 0 || L >= Id(out.materials.size())) continue;
+            if (L < 0 || L >= Id(out.materials.size()) || out.materials[size_t(L)].surfaceOnly) continue;
             auto alphaAt = [&](Id vid) {
                 const auto& P = m.vertices[size_t(vid)].paint;
                 double rest = 1;

@@ -1,4 +1,5 @@
 #include "client/world.hpp"
+#include "common/model_lod.hpp"
 #include "client/avatar.hpp"
 #include "common/archive.hpp"
 #include "common/forma_state.hpp"
@@ -32,6 +33,7 @@ void World::flat() {
     cells_.clear();
     solid_ = Grid();
     parts_.clear();
+    water_.clear();
     ents_ = WorldEntities();
     name.clear();
     spawn_ = {0, 0, 2};
@@ -88,6 +90,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     Model full;
     if (!loadModel(bytes, full, error)) return false;
     const std::vector<ModelSpawn> spawnPoints = full.spawns;   // (full is taken apart below)
+    water_ = full.water;
     // the level itself: the archive's, or the .forma as it is
     Files files;
     std::string levelName;
@@ -166,6 +169,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     }
     const float cx = (mn[0] <= 0 && mx[0] >= 0) ? 0 : (mn[0] + mx[0]) / 2, cz = (mn[1] <= 0 && mx[1] >= 0) ? 0 : (mn[1] + mx[1]) / 2;
     if (!asProp) r.setLights(shown.lights);
+    if (!asProp && !std::getenv("SPATIA_NO_LOD")) chunkModel(shown);   // (drawn by chunks: those out of view, and far detail, left out)
     gpu_ = r.upload(std::move(shown));
     // its entities' parts, each drawn on its own, where its entity's pose puts it
     if (entities)

@@ -4,6 +4,7 @@
 #include "client/avatar_script.hpp"
 #include "client/lipsync.hpp"
 #include "client/session.hpp"
+#include "common/model_lod.hpp"
 #include "common/model.hpp"
 #include "common/archive.hpp"
 #include "common/pack_check.hpp"
@@ -97,6 +98,57 @@ static void testModels() {
     for (const ModelBatch& b : m.batches)
         for (const ModelVertex& v : b.verts) followHead += v.weight[0] == 1 && v.bone[0] == 0;
     CHECK(followHead == 24 * 3);   // the head's two boxes follow the head bone
+    // water (Forma's func_water): plain geometry, not walked on, its top face the water's outline and level; a painted
+    // weight with a size (the Surface Painter's) reads
+    {
+        nlohmann::json quad = {{"name", "Water"},
+                               {"vertices", {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {0, 2, 0}}},
+                               {"faces", {{{"outer", {0, 1, 2, 3}}, {"normal", {0, 0, 1}}}}}};
+        nlohmann::json j = {{"format", "Forma"},
+                            {"vertices", {{-5, -5, 0}, {5, -5, 0}, {5, 5, 0}}},
+                            {"faces", {{{"outer", {0, 1, 2}}}}},
+                            {"paint", {{0, 0, 0.5, 1.75}, {1, 0, 0.5}}},
+                            {"materials", {{{"name", "Tall Grass"}, {"surfaceOnly", true}}}},
+                            {"components", {quad}},
+                            {"instances", {{{"component", 0}, {"transform", {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1.5, 1}}, {"collision", false},
+                                            {"entity", {{"classname", "func_water"}, {"targetname", "pond"}}}}}}};
+        const std::string s = j.dump();
+        Model r;
+        CHECK(loadForma({s.begin(), s.end()}, r, err));
+        CHECK(r.water.size() == 1 && std::fabs(r.water[0].level - 1.5f) < 1e-4f);
+        CHECK(r.water.size() == 1 && r.water[0].contains(1, -1) && !r.water[0].contains(3, -1) && !r.water[0].contains(1, 1));
+    }
+    // detail (func_detail) gets a reach by its size; a level cut into chunks keeps every triangle, each chunk small
+    {
+        nlohmann::json quad = {{"name", "Tree"},
+                               {"vertices", {{0, 0, 0}, {1, 0, 0}, {1, 0, 2}, {0, 0, 2}}},
+                               {"faces", {{{"outer", {0, 1, 2, 3}}}}}};
+        nlohmann::json v = nlohmann::json::array(), f = nlohmann::json::array();
+        for (int i = 0; i <= 10; ++i)
+            for (int k = 0; k <= 10; ++k) v.push_back({i * 20.0, k * 20.0, 0.0});
+        for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 10; ++k) f.push_back({{"outer", {i * 11 + k, (i + 1) * 11 + k, (i + 1) * 11 + k + 1, i * 11 + k + 1}}});
+        nlohmann::json j = {{"format", "Forma"}, {"vertices", v}, {"faces", f}, {"components", {quad}},
+                            {"instances", {{{"component", 0}, {"transform", {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 5, 0, 1}}, {"collision", false},
+                                            {"entity", {{"classname", "func_detail"}}}}}}};
+        const std::string s = j.dump();
+        Model r;
+        CHECK(loadForma({s.begin(), s.end()}, r, err));
+        float reach = 0;
+        size_t before = 0;
+        for (const ModelBatch& b : r.batches) reach = std::max(reach, b.farCut), before += b.indices.size();
+        CHECK(reach >= 100 && reach <= 200);   // (2 m tall: some 110 m, in steps: 200)
+        chunkModel(r, 32);
+        size_t after = 0, chunks = 0;
+        bool small = true;
+        for (const ModelBatch& b : r.batches) {
+            after += b.indices.size(), chunks += b.farCut == 0;
+            float lo = 1e30f, hi = -1e30f;
+            for (const ModelVertex& mv : b.verts) lo = std::min(lo, mv.pos[0]), hi = std::max(hi, mv.pos[0]);
+            small = small && hi - lo <= 32 + 20;
+        }
+        CHECK(after == before && chunks >= 25 && small);
+    }
     // a component with its own rig (Forma packs bones with their geometry), placed twice: each copy has its own bones,
     // its vertices skinned by them
     {
@@ -430,7 +482,7 @@ static void testPackaging() {
     CHECK(checkPackage(av, &k).ok() && k == PackKind::Avatar);
     Model m;
     CHECK(loadModel(av, m, err) && m.format == "avatar" && m.avatar.scripts.size() == 1 && m.bone("head") >= 0);
-    const PackReport rw = buildWorld("assets/worlds/test", wd);
+    const PackReport rw = buildWorld("tests/worlds/test", wd);
     if (!rw.ok()) std::printf("%s", rw.text().c_str());
     CHECK(rw.ok() && isZip(wd));
     CHECK(loadModel(wd, m, err) && m.format == "world" && m.stats.triangles > 100);
@@ -456,7 +508,7 @@ static void testPackaging() {
 static void testWorldSession() {
     // the test world hosted: the button pressed by one player opens the door for both
     std::vector<uint8_t> wd;
-    CHECK(buildWorld("assets/worlds/test", wd).ok());
+    CHECK(buildWorld("tests/worlds/test", wd).ok());
     const std::string dir = (fs::temp_directory_path() / ("spatia-world-" + std::to_string(std::rand()))).string();
     fs::create_directories(dir);
     const std::string path = dir + "/test.world";
@@ -695,7 +747,7 @@ static void testCharacters() {
 static void testLevelChange() {
     // the admin changes the world: everyone there is told the new level, and the host plays its entities
     std::vector<uint8_t> wd;
-    CHECK(buildWorld("assets/worlds/test", wd).ok());
+    CHECK(buildWorld("tests/worlds/test", wd).ok());
     const std::string dir = (fs::temp_directory_path() / ("spatia-level-" + std::to_string(std::rand()))).string();
     fs::create_directories(dir);
     CHECK(writeFileBytes(dir + "/test.world", wd));
@@ -1438,7 +1490,7 @@ static void testFreshClientGetsAssets() {
     for (const auto& d : {H, A, B}) fs::create_directories(d);
     auto as = [](const std::string& d) { setenv("SPATIA_DATA", d.c_str(), 1); };
     std::vector<uint8_t> wd, av, pd;
-    CHECK(buildWorld("assets/worlds/test", wd).ok() && buildAvatar("assets/avatars/sample", av).ok() && buildProp("assets/props/buttonbox", pd).ok());
+    CHECK(buildWorld("tests/worlds/test", wd).ok() && buildAvatar("assets/avatars/sample", av).ok() && buildProp("assets/props/buttonbox", pd).ok());
     CHECK(writeFileBytes(H + "/test.world", wd));
     std::string err;
     as(A);
