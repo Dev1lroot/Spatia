@@ -303,14 +303,60 @@ static void testSessions() {
         CHECK(pump(host, {&a, &b}, [&] { return b.peers[a.myId].pose.body.empty() && !(b.peers[a.myId].pose.flags & POSE_BODY); }));
     }
 
+    // a photo of Alice's: anyone may pick it up and move it
+    uint32_t photoId = 0;
+    {
+        Image pic;
+        pic.w = 64, pic.h = 48;
+        pic.rgba.assign(size_t(64 * 48 * 4), 180);
+        Transform px;
+        px.pos = {-1, 1, -1};
+        const size_t had = b.props.size();
+        a.placeProp(photoProp(pic, 0.4f), px);
+        CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == had + 1; }));
+        for (const auto& [id, pr] : b.props)
+            if (pr.xf.pos.x == -1) photoId = id;
+        CHECK(photoId != 0);
+        Transform there = b.props[photoId].xf;
+        there.pos.x = -3;
+        b.moveProp(photoId, there, 2);
+        b.moveProp(photoId, there, 0);
+        CHECK(pump(host, {&a, &b}, [&] { return std::fabs(a.props[photoId].xf.pos.x + 3) < 1e-4f && a.props[photoId].holder == 0; }));
+    }
+    // a screen of each, put up for everyone: each sees both
+    Screen pub;
+    pub.kind = ScreenKind::Mirror, pub.xf.pos = {0, 1.5f, -3};
+    a.placeScreen(pub);
+    b.placeScreen(pub);
+    CHECK(pump(host, {&a, &b}, [&] { return a.screens.size() == 2 && b.screens.size() == 2; }));
+    const size_t propsBefore = b.props.size();
+
     // Bob blocks Alice: neither sees the other, nor her props; her voice no longer reaches him
     b.block(a.myUuid, true);
     CHECK(pump(host, {&a, &b}, [&] { return b.peers.empty() && a.peers.empty() && b.props.empty(); }));
+    // nor each other's screens: Bob, who blocked, none of Alice's; Alice, blocked, none of Bob's
+    CHECK(pump(host, {&a, &b}, [&] {
+        return a.screens.size() == 1 && a.screens.begin()->second.owner == a.myId && b.screens.size() == 1 && b.screens.begin()->second.owner == b.myId;
+    }));
+    {   // one put up while blocked doesn't reach the other, nor its moving; Bob can't move Alice's photo
+        a.placeScreen(pub);
+        CHECK(pump(host, {&a, &b}, [&] { return a.screens.size() == 2; }));
+        Screen moved = a.screens.begin()->second;
+        moved.xf.pos.x = 5;
+        a.updateScreen(moved);
+        Transform there = a.props[photoId].xf;
+        there.pos.x = 9;
+        b.moveProp(photoId, there, 2);
+        pump(host, {&a, &b}, [&] { return false; }, 0.2);
+        CHECK(b.screens.size() == 1 && b.screens.begin()->second.owner == b.myId);
+        CHECK(std::fabs(a.props[photoId].xf.pos.x + 3) < 1e-4f);
+    }
     a.sendVoice({4, 5, 6});
     pump(host, {&a, &b}, [&] { return false; }, 0.2);
     CHECK(heard == 1);
     b.block(a.myUuid, false);
-    CHECK(pump(host, {&a, &b}, [&] { return b.peers.size() == 1 && a.peers.size() == 1 && b.props.size() == 1; }));
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers.size() == 1 && a.peers.size() == 1 && b.props.size() == propsBefore; }));
+    CHECK(pump(host, {&a, &b}, [&] { return a.screens.size() == 3 && b.screens.size() == 3; }));   // (all of them again)
 
     // kick, then ban: Bob can't come back, under any name, with his signature
     CHECK(host.kick(b.myId, "testing"));
@@ -988,6 +1034,29 @@ static void testSigning() {
     // a world from a level; a prop from a model; files in and out
     Project w;
     CHECK(Project::create(PackKind::World, model, w, err) && w.modelFile() == "bot.forma" && w.check().ok());
+    // its places, as the creator's view puts them: the spawn, objects added, moved and taken out again
+    CHECK(!w.hasSpawn());
+    w.setSpawn({1.5, -2, 0.25});
+    CHECK(w.hasSpawn() && w.spawn()[0] == 1.5 && w.spawn()[1] == -2 && w.check().ok());
+    size_t oi = 9;
+    CHECK(w.addObject(model, {3, 4, 0}, err, &oi) && oi == 0 && w.objectCount() == 1 && w.files.count("models/bot.forma"));
+    CHECK(w.addObject(model, {5, 0, 0}, err, &oi) && oi == 1 && w.files.count("models/bot.forma") && !w.files.count("models/bot-2.forma"));   // (the same: shared)
+    CHECK(w.manifest().at("objects").at(0).at("position").at(1) == 4 && w.check().ok());
+    {
+        std::vector<uint8_t> other = forma;
+        other.insert(other.end() - 1, ' ');
+        fs::create_directories(dir + "/other");
+        CHECK(writeFileBytes(dir + "/other/bot.forma", other));
+        CHECK(w.addObject(dir + "/other/bot.forma", {0, 0, 0}, err, &oi) && oi == 2 && w.files.count("models/bot-2.forma"));   // (another: its own name)
+    }
+    w.removeObject(0);
+    CHECK(w.objectCount() == 2 && w.files.count("models/bot.forma"));   // (still used by the other)
+    w.removeObject(0);
+    CHECK(w.objectCount() == 1 && !w.files.count("models/bot.forma") && w.files.count("bot.forma"));   // (the level kept)
+    w.removeObject(0);
+    CHECK(w.objectCount() == 0 && !w.files.count("models/bot-2.forma"));
+    w.clearSpawn();
+    CHECK(!w.hasSpawn() && w.check().ok() && w.check().warnings.empty());
     CHECK(!Project::create(PackKind::World, dir + "/bot.avatar", w, err));   // (a level is a .forma)
     Project pr;
     CHECK(Project::create(PackKind::Prop, model, pr, err) && pr.kind == PackKind::Prop && pr.check().ok());
@@ -1196,6 +1265,52 @@ static void testCollisionAndSpawns() {
     CHECK(!poseFromJson(R"({"hips": 2})", back));   // (no name)
     CHECK(poseFromJson(R"({"name": "x", "hips": "tall", "aims": {"Hips": [0, 0, 0], "LeftFoot": ["a", 1, 2], "RightFoot": [0, 1, 0]}})", back) &&
           back.hips == 1 && back.aims.size() == 1);   // (wrong kinds: defaults; a zero or broken aim left out)
+    {   // a pose's own picture: kept through its JSON, checked in a package, and read with the avatar's icons
+        AvatarPose iconed = mine;
+        iconed.icon = "icons/wave.jpg";
+        CHECK(poseFromJson(poseToJson(iconed), back) && back.icon == "icons/wave.jpg");
+        Image pic;
+        pic.w = pic.h = 16;
+        pic.rgba.assign(16 * 16 * 4, 200);
+        std::vector<uint8_t> jpg;
+        CHECK(encodeJpg(pic, 80, jpg));
+        Files f;
+        f["model.forma"] = defaultAvatarForma();
+        f["icons/wave.jpg"] = jpg;
+        f["avatar.json"] = {};
+        const std::string aj = R"({"model": "model.forma", "poses": [{"name": "Wave", "hips": 0.9, "icon": "icons/wave.jpg"}]})";
+        f["avatar.json"].assign(aj.begin(), aj.end());
+        const std::vector<uint8_t> pkg = writeZip(f);
+        PackKind kind = PackKind::Unknown;
+        const PackReport rep = checkPackage(pkg, &kind);
+        CHECK(rep.ok() && kind == PackKind::Avatar);
+        Model am;
+        std::string e2;
+        CHECK(loadModel(pkg, am, e2) && am.avatar.poses.size() == 1 && am.avatar.poses[0].icon == "icons/wave.jpg" &&
+              am.avatar.icons.count("icons/wave.jpg"));
+        {   // the Creator Companion: a picture chosen for the pose's tile, and taken off again (the file with it)
+            const fs::path dir = fs::temp_directory_path() / "spatia_icon_test";
+            fs::create_directories(dir);
+            CHECK(writeFileBytes((dir / "Fox.forma").string(), defaultAvatarForma()) && writeFileBytes((dir / "wave.jpg").string(), jpg));
+            CHECK(writeFileBytes((dir / "notes.txt").string(), {'h', 'i'}));
+            Project pj;
+            CHECK(Project::create(PackKind::Avatar, (dir / "Fox.forma").string(), pj, e2));
+            nlohmann::json mj = pj.manifest();
+            mj["poses"] = nlohmann::json::array({nlohmann::json::parse(poseToJson(mine))});
+            pj.setManifest(mj);
+            CHECK(!pj.setIcon("poses", "Nobody", (dir / "wave.jpg").string(), e2));
+            CHECK(!pj.setIcon("poses", "Wave", (dir / "notes.txt").string(), e2));   // (not a picture)
+            CHECK(pj.setIcon("poses", "Wave", (dir / "wave.jpg").string(), e2) && pj.iconOf("poses", "Wave") == "icons/wave.jpg" && pj.files.count("icons/wave.jpg"));
+            CHECK(pj.check().ok());
+            Model pm;
+            CHECK(loadModel(pj.bytes(), pm, e2) && pm.avatar.poses.size() == 1 && pm.avatar.icons.count("icons/wave.jpg"));
+            CHECK(pj.setIcon("poses", "Wave", "", e2) && pj.iconOf("poses", "Wave").empty() && !pj.files.count("icons/wave.jpg"));
+            fs::remove_all(dir);
+        }
+        const std::string bad = R"({"model": "model.forma", "poses": [{"name": "Wave", "icon": "icons/none.png"}]})";
+        f["avatar.json"].assign(bad.begin(), bad.end());
+        CHECK(!checkPackage(writeZip(f)).ok());   // (a picture named and not there)
+    }
     Pose ps;
     ps.posture = 66;
     Writer pw;
@@ -1384,6 +1499,44 @@ static void testFreshClientGetsAssets() {
     std::printf("[ ok ] a new player gets the world, avatars and props from the host, into its cache\n");
 }
 
+// props the game makes itself: a picture made into a photo, and the camera; each a .prop the host takes as any other
+static void testMadeProps() {
+    Image pic;
+    pic.w = 2000, pic.h = 1000;
+    pic.rgba.assign(size_t(pic.w) * size_t(pic.h) * 4, 0);
+    for (int y = 0; y < pic.h; ++y)
+        for (int x = 0; x < pic.w; ++x) pic.px(x, y)[0] = uint8_t(x * 255 / pic.w), pic.px(x, y)[3] = 255;
+    const std::vector<uint8_t> photo = photoProp(pic, 0.6f);
+    CHECK(!photo.empty());
+    PackKind kind = PackKind::Unknown;
+    const PackReport rep = checkPackage(photo, &kind);
+    CHECK(rep.ok() && kind == PackKind::Prop);
+    Model m;
+    std::string err;
+    CHECK(loadModel(photo, m, err) && m.stats.triangles == 12 && m.stats.textures >= 1);
+    CHECK(std::fabs(m.stats.size.x - 0.6f) < 1e-3f && std::fabs(m.stats.size.y - 0.3f) < 1e-3f && m.stats.size.z < 0.01f);
+    Files f;
+    CHECK(readZip(photo, f, err) && f.count("photo.jpg"));
+    Image back;
+    CHECK(decodePng(f.at("photo.jpg"), back) && back.w == 1000 && back.h == 500);   // (at most 1024 across)
+    PropConfig cfg;
+    std::vector<uint8_t> forma;
+    std::vector<std::pair<std::string, std::string>> scripts;
+    CHECK(readProp(photo, cfg, forma, scripts) && cfg.grab && !cfg.camera && !cfg.gravity);
+    CHECK(photoProp(Image(), 1).empty());   // (no picture: no photo)
+    const std::vector<uint8_t> cam = cameraProp();
+    CHECK(checkPackage(cam, &kind).ok() && kind == PackKind::Prop);
+    CHECK(readProp(cam, cfg, forma, scripts) && cfg.camera && cfg.grab);
+    Model cm;
+    CHECK(loadModel(cam, cm, err) && cm.stats.size.x < 0.2f && cm.min.z < CAMERA_LENS_Z + 0.01f && cm.max.z > CAMERA_SCREEN_Z - 0.01f);
+    CHECK(checkProp(Policy(), cm.stats, 1).empty());
+    // a camera that says so in a .prop of anyone's: checked as a true or false
+    CHECK(readZip(cam, f, err));
+    const std::string bad = R"({"model": "model.obj", "camera": "yes"})";
+    f["prop.json"].assign(bad.begin(), bad.end());
+    CHECK(!checkPackage(writeZip(f)).ok());
+}
+
 int main() {
     testRayPick();
     testCollisionAndSpawns();
@@ -1400,6 +1553,7 @@ int main() {
     testPackaging();
     testWorldSession();
     testPropSession();
+    testMadeProps();
     testLipsync();
     testModels();
     testPolicy();

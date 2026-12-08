@@ -3,6 +3,8 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include <algorithm>
+#include <cctype>
+#include <iterator>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -816,8 +818,93 @@ void Gui::icon(Icon ic, float x, float y, float S, Rgba c) {
     auto box = [&](float u0, float v0, float u1, float v1) {
         line(u0, v0, u1, v0), line(u1, v0, u1, v1), line(u1, v1, u0, v1), line(u0, v1, u0, v0);
     };
+    // a ring of dots (a head, a lens, a face's outline) about (u, v), radius r
+    auto ring = [&](float u, float v, float r, float th = 0) {
+        const float d = th > 0 ? th : t;
+        const int n = std::max(10, int(r * S * 6.2832f / std::max(1.0f, d * 0.5f)));
+        for (int k = 0; k < n; ++k) {
+            const float a = float(k) / float(n) * 6.2832f;
+            p_.rect(x + S * (u + r * std::cos(a)) - d / 2, y + S * (v + r * std::sin(a)) - d / 2, d, d, c);
+        }
+    };
+    auto dot = [&](float u, float v, float k = 1.4f) { p_.rect(x + S * u - t * k / 2, y + S * v - t * k / 2, t * k, t * k, c); };
+    auto ground = [&](float v) { line(0.08f, v, 0.92f, v, t * 0.6f); };
+    auto face = [&] { ring(0.5f, 0.5f, 0.38f); };
     switch (ic) {
     case Icon::None: break;
+    case Icon::Stand:
+        ring(0.5f, 0.17f, 0.08f);
+        line(0.5f, 0.27f, 0.5f, 0.56f), line(0.5f, 0.33f, 0.34f, 0.52f), line(0.5f, 0.33f, 0.66f, 0.52f);
+        line(0.5f, 0.56f, 0.40f, 0.88f), line(0.5f, 0.56f, 0.60f, 0.88f);
+        break;
+    case Icon::Crouch:   // (from the side, facing right)
+        ring(0.54f, 0.32f, 0.08f);
+        line(0.50f, 0.41f, 0.40f, 0.64f), line(0.40f, 0.64f, 0.64f, 0.62f), line(0.64f, 0.62f, 0.52f, 0.86f), line(0.52f, 0.86f, 0.66f, 0.86f);
+        line(0.48f, 0.47f, 0.68f, 0.56f);
+        ground(0.90f);
+        break;
+    case Icon::Sit:      // (on nothing: as on a chair)
+        ring(0.40f, 0.16f, 0.08f);
+        line(0.40f, 0.25f, 0.40f, 0.56f), line(0.40f, 0.56f, 0.68f, 0.56f), line(0.68f, 0.56f, 0.68f, 0.86f), line(0.68f, 0.86f, 0.80f, 0.86f);
+        line(0.40f, 0.33f, 0.58f, 0.46f);
+        line(0.28f, 0.64f, 0.62f, 0.64f, t * 0.6f), line(0.30f, 0.64f, 0.30f, 0.90f, t * 0.6f), line(0.60f, 0.64f, 0.60f, 0.90f, t * 0.6f);
+        line(0.28f, 0.64f, 0.28f, 0.30f, t * 0.6f);
+        break;
+    case Icon::SitFloor:
+        ring(0.30f, 0.30f, 0.08f);
+        line(0.31f, 0.39f, 0.34f, 0.78f), line(0.34f, 0.78f, 0.86f, 0.80f), line(0.32f, 0.47f, 0.20f, 0.78f);
+        ground(0.84f);
+        break;
+    case Icon::LieUp:
+        ring(0.17f, 0.64f, 0.08f), dot(0.17f, 0.58f, 1.0f);
+        line(0.26f, 0.68f, 0.60f, 0.70f), line(0.60f, 0.70f, 0.90f, 0.72f), line(0.32f, 0.68f, 0.52f, 0.62f);
+        ground(0.80f);
+        break;
+    case Icon::LieDown:
+        ring(0.17f, 0.64f, 0.08f), dot(0.17f, 0.70f, 1.0f);
+        line(0.26f, 0.68f, 0.60f, 0.70f), line(0.60f, 0.70f, 0.90f, 0.72f), line(0.32f, 0.70f, 0.30f, 0.78f);
+        ground(0.80f);
+        break;
+    case Icon::Crawl:
+        ring(0.20f, 0.40f, 0.08f);
+        line(0.28f, 0.47f, 0.64f, 0.50f), line(0.32f, 0.49f, 0.30f, 0.82f), line(0.64f, 0.50f, 0.64f, 0.82f), line(0.64f, 0.82f, 0.88f, 0.82f);
+        ground(0.86f);
+        break;
+    case Icon::FaceSad:
+        face(), dot(0.38f, 0.40f), dot(0.62f, 0.40f);
+        line(0.34f, 0.72f, 0.42f, 0.64f), line(0.42f, 0.64f, 0.58f, 0.64f), line(0.58f, 0.64f, 0.66f, 0.72f);
+        break;
+    case Icon::FaceAngry:
+        face(), dot(0.38f, 0.44f), dot(0.62f, 0.44f);
+        line(0.28f, 0.30f, 0.44f, 0.38f), line(0.72f, 0.30f, 0.56f, 0.38f), line(0.36f, 0.68f, 0.64f, 0.68f);
+        break;
+    case Icon::FaceSurprised:
+        face(), ring(0.38f, 0.40f, 0.05f, t * 0.8f), ring(0.62f, 0.40f, 0.05f, t * 0.8f), ring(0.5f, 0.66f, 0.08f, t * 0.8f);
+        break;
+    case Icon::FaceWink:
+        face(), dot(0.38f, 0.40f), line(0.56f, 0.40f, 0.68f, 0.40f);
+        line(0.32f, 0.60f, 0.42f, 0.70f), line(0.42f, 0.70f, 0.58f, 0.70f), line(0.58f, 0.70f, 0.68f, 0.60f);
+        break;
+    case Icon::FaceTongue:
+        face(), dot(0.38f, 0.40f), dot(0.62f, 0.40f), line(0.34f, 0.62f, 0.66f, 0.62f);
+        line(0.44f, 0.62f, 0.44f, 0.74f), line(0.56f, 0.62f, 0.56f, 0.74f), line(0.44f, 0.76f, 0.56f, 0.76f);
+        break;
+    case Icon::FaceCalm:
+        face(), line(0.32f, 0.42f, 0.44f, 0.42f), line(0.56f, 0.42f, 0.68f, 0.42f), line(0.40f, 0.66f, 0.60f, 0.66f);
+        break;
+    case Icon::Switch:
+        box(0.12f, 0.34f, 0.88f, 0.66f);
+        p_.rect(x + S * 0.56f, y + S * 0.40f, S * 0.26f, S * 0.20f, c);
+        break;
+    case Icon::Camera:
+        box(0.10f, 0.32f, 0.90f, 0.80f), line(0.30f, 0.32f, 0.38f, 0.22f), line(0.38f, 0.22f, 0.58f, 0.22f), line(0.58f, 0.22f, 0.66f, 0.32f);
+        ring(0.5f, 0.56f, 0.15f), dot(0.78f, 0.42f, 1.0f);
+        break;
+    case Icon::Photo:
+        box(0.10f, 0.18f, 0.90f, 0.82f);
+        line(0.16f, 0.76f, 0.38f, 0.50f), line(0.38f, 0.50f, 0.54f, 0.66f), line(0.54f, 0.66f, 0.66f, 0.56f), line(0.66f, 0.56f, 0.84f, 0.76f);
+        ring(0.68f, 0.34f, 0.07f, t * 0.8f);
+        break;
     case Icon::Plus:
         p_.rect(x + S * 0.44f, y + S * 0.12f, S * 0.12f, S * 0.76f, c);
         p_.rect(x + S * 0.12f, y + S * 0.44f, S * 0.76f, S * 0.12f, c);
@@ -968,6 +1055,16 @@ bool Gui::iconButton(Icon ic, const std::string& s, float w, float h, bool enabl
     return hot && in_.released;
 }
 
+void Gui::picture(GLuint tex, float aspect, float maxH) {
+    const float y = cols_ ? rowY_ : y_;
+    float w = colW_, h = w / std::max(0.01f, aspect);
+    if (h > maxH) h = maxH, w = h * aspect;
+    const float x = cx() + (colW_ - w) / 2;
+    p_.rect(x - 1, y - 1, w + 2, h + 2, theme::line);
+    if (tex) p_.image(x, y, w, h, tex, false);
+    advance(h);
+}
+
 void Gui::centered(const std::string& s, Rgba c, Rgba back) {
     const float y = cols_ ? rowY_ : y_, x = cx();
     if (back.a > 0) {
@@ -1099,7 +1196,8 @@ int Gui::tiles(const std::vector<Tile>& t, float tileW, float tileH) {
         p_.unrounded();
         if (hot) p_.roundFrame(x, y, w, tileH, theme::text, 2, theme::corner);
         const float S = std::min(w * 0.6f, tileH - lh - 26);
-        icon(tl.icon, x + (w - S) / 2, y + 8, S, tl.enabled ? theme::text : theme::dim);
+        if (tl.tex) p_.image(x + (w - S) / 2, y + 8, S, S, tl.tex, false, theme::corner);
+        else icon(tl.icon, x + (w - S) / 2, y + 8, S, tl.enabled ? theme::text : theme::dim);
         p_.clip(x + 2, y, w - 4, tileH);
         p_.text(x + std::max(4.0f, (w - p_.font().width(tl.label)) / 2), y + tileH - lh - 10, tl.label, tl.enabled ? theme::text : theme::dim);
         p_.unclip();
@@ -1108,6 +1206,28 @@ int Gui::tiles(const std::vector<Tile>& t, float tileW, float tileH) {
     const int rows = (n + across - 1) / across;
     advance(float(rows) * (tileH + gap) - gap);
     return clicked;
+}
+
+Icon emotionIcon(const std::string& name) {
+    std::string n;
+    for (char ch : name) n += char(std::tolower(static_cast<unsigned char>(ch)));
+    auto has = [&](std::initializer_list<const char*> words) {
+        for (const char* w : words)
+            if (n.find(w) != std::string::npos) return true;
+        return false;
+    };
+    if (has({"blep", "tongue", "mlem", "silly"})) return Icon::FaceTongue;
+    if (has({"wink"})) return Icon::FaceWink;
+    if (has({"sad", "cry", "tear", "upset", "sorrow", "pout"})) return Icon::FaceSad;
+    if (has({"angry", "mad", "rage", "annoy", "grump", "frown"})) return Icon::FaceAngry;
+    if (has({"surpris", "shock", "wow", "scare", "fear", "gasp"})) return Icon::FaceSurprised;
+    if (has({"calm", "sleep", "tired", "bored", "neutral", "relax", "closed"})) return Icon::FaceCalm;
+    return Icon::Face;
+}
+
+Icon poseIcon(int posture) {
+    static const Icon order[] = {Icon::Stand, Icon::Crouch, Icon::Sit, Icon::SitFloor, Icon::LieUp, Icon::LieDown, Icon::Crawl};
+    return posture >= 0 && posture < int(std::size(order)) ? order[posture] : Icon::People;
 }
 
 } // namespace spatia

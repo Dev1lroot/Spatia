@@ -116,7 +116,15 @@ private:
 
 // little pictures drawn with squares (any font has them): on icon buttons and in grid cells
 enum class Icon { None, Plus, Pen, Left, Right, Mirror, Browser, Globe, Import, Trash, Export, Person, Box, Play, Folder, Link, Gear, Power,
-                  Back, Face, People, Shield, Chat, Speaker, Screen, Shapes, Sparkle };
+                  Back, Face, People, Shield, Chat, Speaker, Screen, Shapes, Sparkle,
+                  // the poses (a figure from the side): standing, the built-in ones in their order (model.hpp builtinPoses)
+                  Stand, Crouch, Sit, SitFloor, LieUp, LieDown, Crawl,
+                  // faces (an emotion's tile, by its name: emotionIcon), a switch (a toggle's), a camera, a photo
+                  FaceSad, FaceAngry, FaceSurprised, FaceWink, FaceTongue, FaceCalm, Switch, Camera, Photo };
+// a face for an emotion, by what its name says ("Happy", "sad", "Blep" ...): Face where nothing fits
+Icon emotionIcon(const std::string& name);
+// a built-in pose's figure (posture 1 .. builtinPoses().size()); 0: standing
+Icon poseIcon(int posture);
 
 // a grid's cell: its picture (a texture: a preview; else its icon), its name, a line under it
 struct Cell {
@@ -160,7 +168,9 @@ public:
     // a button with an icon (and a label under or beside it), w x h (0: the column's width, a line's height)
     bool iconButton(Icon icon, const std::string& label = "", float w = 0, float h = 0, bool enabled = true, Rgba face = theme::button);
     void icon(Icon i, float x, float y, float size, Rgba c);   // (drawn where it is said: in the window's pixels)
-    void centered(const std::string& s, Rgba c = theme::text, Rgba back = {0, 0, 0, 0});   // a line in the column's middle (on back)
+    void centered(const std::string& s, Rgba c = theme::text, Rgba back = {0, 0, 0, 0});
+    // a picture (top row first), as wide as the column and as tall as its shape says, maxH at most (narrower then)
+    void picture(GLuint tex, float aspect, float maxH);   // a line in the column's middle (on back)
     // a pad (a 2D puppet): dragged within it, x and y -1 .. 1 (up +); its four ways' names at its sides
     bool pad(const std::string& id, float& x, float& y, const std::string labels[4], float size = 220);
     // one of several: < its name >, stepping through them (wrapping round)
@@ -172,6 +182,7 @@ public:
         std::string label;
         bool on = false, enabled = true;
         Rgba face = theme::button;
+        GLuint tex = 0;   // a picture in place of its icon (an avatar's own: avatar.json "icon"), top row first
     };
     int tiles(const std::vector<Tile>& t, float tileW = 150, float tileH = 130);
     // a grid of cells, as many across as fit cellW: the clicked one, else -1. tex(i): its picture (0: none yet), asked

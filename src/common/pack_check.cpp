@@ -254,13 +254,17 @@ void checkAvatar(const Files& f, PackReport& r) {
         for (size_t i = 0; i < j["poses"].size(); ++i) {
             const json& po = j["poses"][i];
             const std::string w = "avatar.json poses[" + std::to_string(i) + "]";
-            keys(po, w, {"name", "hips", "eye", "pitch", "feet", "aims"}, r);
+            keys(po, w, {"name", "hips", "eye", "pitch", "feet", "aims", "icon"}, r);
             AvatarPose parsed;
             if (!po.is_object() || !poseFromJson(po.dump(), parsed)) {
                 r.errors.push_back(w + ": needs a \"name\"");
                 continue;
             }
             for (const char* k : {"hips", "eye", "pitch"}) want(po, k, &json::is_number, "a number", w, r);
+            if (po.contains("icon")) {
+                if (!po["icon"].is_string()) r.errors.push_back(w + ": \"icon\" must be a picture's file name");
+                else checkPicture(f, po["icon"].get<std::string>(), w, r, used);
+            }
             if (want(po, "aims", &json::is_object, "an object of humanoid bones and directions", w, r))
                 for (auto& [k, v] : po["aims"].items())
                     if (!vec3(v)) r.errors.push_back(w + ": aims \"" + k + "\" must be [x, y, z] (a direction: x right, y up, z ahead)");
@@ -333,7 +337,7 @@ void checkProp(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no prop.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("prop.json isn't valid JSON (an object)");
-    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "scripts"}, r);
+    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "scripts"}, r);
     if (!want(j, "model", &json::is_string, "the model's file name", "prop.json", r)) return r.errors.push_back("prop.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
     if (!f.count(mp)) return r.errors.push_back("prop.json: the model \"" + mp + "\" isn't in it");
@@ -341,6 +345,7 @@ void checkProp(const Files& f, PackReport& r) {
     want(j, "scale", &json::is_number, "a number", "prop.json", r);
     if (j.contains("rotate") && !vec3(j["rotate"])) r.errors.push_back("prop.json: \"rotate\" must be [x, y, z] (degrees)");
     want(j, "grab", &json::is_boolean, "true or false", "prop.json", r);
+    want(j, "camera", &json::is_boolean, "true or false", "prop.json", r);
     Model m;
     if (!checkModel(f, j, "prop.json", mp, m, r, used)) return;
     if (want(j, "physics", &json::is_object, "an object", "prop.json", r)) {
@@ -517,6 +522,11 @@ bool addFile(Files& files, const std::string& stored, const std::string& from, P
 
 } // namespace
 
+std::string findBeside(const std::string& name, const std::string& modelPath) {
+    const fs::path at = fs::path(modelPath).parent_path();
+    return findNear(name, {at.empty() ? fs::path(".") : at});
+}
+
 std::string PackReport::text() const {
     std::string s;
     for (const auto& e : errors) s += "error: " + e + "\n";
@@ -653,6 +663,9 @@ PackReport buildModelPackage(const std::string& source, const std::string& J, st
             if (p.is_object())
                 for (const char* d : {"right", "left", "up", "down"})
                     if (p.contains(d)) effect(p[d], "puppets");
+    if (cfg.contains("poses") && cfg["poses"].is_array())
+        for (json& p : cfg["poses"])
+            if (p.is_object() && p.contains("icon")) file(p["icon"], "icons/", "poses icon");
     if (cfg.contains("attachments") && cfg["attachments"].is_array())
         for (json& a : cfg["attachments"]) {
             if (!a.is_object() || !a.contains("model")) continue;

@@ -413,7 +413,7 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
         tex(ssao_, "uDepth", 0, sceneDepth_);
         glUniform4f(glGetUniformLocation(ssao_, "uProj"), P[0], P[1], P[2], P[3]);
         uni(ssao_, "uTexel", 1.0f / float(sw_), 1.0f / float(sh_));
-        uni(ssao_, "uRadius", 0.45f), uni(ssao_, "uFar", 40.0f);
+        uni(ssao_, "uRadius", s.aoRadius), uni(ssao_, "uFar", 40.0f);
         pass(ssao_, &ao_, aw, ah);
         glUseProgram(aoBlur_);
         tex(aoBlur_, "uDepth", 0, sceneDepth_);
@@ -476,7 +476,7 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
             uni(taa_, "uTexel", 1.0f / float(w), 1.0f / float(h));
             uni(taa_, "uSceneTexel", 1.0f / float(sw_), 1.0f / float(sh_));
             uni(taa_, "uValid", histValid_ ? 1.0f : 0.0f);
-            uni(taa_, "uBlend", 0.1f);
+            uni(taa_, "uBlend", s.taaBlend);
             pass(taa_, &hist_[next], w, h);
             histCur_ = next, histValid_ = true, result = hist_[next].tex;
         }

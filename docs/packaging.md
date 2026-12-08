@@ -162,6 +162,7 @@ buttonbox/
 | `scale`, `rotate`, `materials` | as in `avatar.json` |
 | `physics` | `mass` (kg, 0.01 .. 10000), `friction` and `bounce` (0 .. 1), `gravity` (true unless it says false). With physics, it falls when let go, at the speed it was thrown (a heavy one less far), bounces and slides to a stop. Without, it stays where it is put. |
 | `grab` | `false`: only its owner (or the host) moves it |
+| `camera` | `true`: a camera. Whoever holds it takes photos and recordings through its lens: from its box's front middle (its -Z side; the game's own at 4 cm up, 6.5 cm ahead), looking along -Z, 60° up and down; its viewfinder drawn on its back |
 | `scripts` | scripts run by the host beside its entities, as a world's (below): `on`, `find`, `after`, `every`, `log` |
 
 **Its moving parts are Forma's.** A `.forma` prop's entities work exactly as a world's: a `func_button` on it is

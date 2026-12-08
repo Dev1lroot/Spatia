@@ -8,8 +8,9 @@
 //   Play -> Create Instance (a name, a port, a password, then a world from the world browser) | Load Instance |
 //     Join Instance | Settings | Quit
 //   in the world: Esc (desktop) or the left controller's lower button (VR) opens the menu: Avatar (change it, its
-//     settings), Place (props, models, mirrors, browsers), World (about it; the admin's settings, another world, kick
-//     and ban), Settings, Quit
+//     settings), Place (props, models, mirrors, browsers, photos, the camera), World (about it; the admin's settings,
+//     another world, kick and ban), Settings, Chat, Quit. Q (VR: the right lower button) the quick panel: emotions,
+//     poses, toggles; it doesn't stop the game
 //
 // Desktop: WASD and the mouse, Space jumps, E picks up (and lets go of) the model looked at, Delete takes away your
 // own (the host's: anyone's), T to chat, V to talk (push-to-talk), Esc the menu.
@@ -108,6 +109,18 @@ public:
     bool join(const std::string& host, uint16_t port, const std::string& password);
     void leave(const std::string& why = "");
     void placeProp(const std::string& path, float scale);
+    void placePropBytes(const std::vector<uint8_t>& bytes, float scale, const std::string& what);   // (a prop made here: a photo, the camera)
+    // a photo to place (Place > Photo: its window, ours alone): the picture chosen, shown before it goes up for everyone
+    std::string photoPath, photoError;
+    Image photoImage;
+    GLuint photoTex = 0;
+    float photoWidth = 0.6f;
+    void choosePhoto(const std::string& path);
+    // the photo window's own picture browser: a window of the game (a headset shows it, as it can't the system's
+    // dialog): folders, and each picture's thumbnail, made off the main thread as they are first shown
+    std::string photoDir;
+    GLuint thumbnail(const std::string& path);   // (0 while it is made, or if it isn't a picture)
+    void dropThumbnails();
     // floating screens: a mirror or a browser, before you, just yours or for everyone
     void placeScreen(ScreenKind kind, bool forAll);
     void updateScreen(const Screen& sc);        // (moved, resized: told to the host if it is everyone's)
@@ -186,8 +199,24 @@ private:
         GLuint fbo = 0, tex = 0, depth = 0;
         int w = 0, h = 0;
     };
-    std::map<uint64_t, Target> mirrorRT_;       // by mirror and eye
+    std::map<uint64_t, Target> mirrorRT_;       // by mirror and eye (id * 4 + eye: 0, 1 VR's eyes, 2 a camera's lens)
     int eye_ = 0;
+    // the camera prop (prop.json "camera": true): held, its button (the desktop's click, VR's trigger of the hand that
+    // holds it) takes a picture through its lens; held a second, a recording begins (pressed again: it stops). What it
+    // sees is on its back, for whoever holds it alone (each player draws their own). A recording goes on while the
+    // camera is there, let go or not: F9 (VR: the menu button and the left trigger) stops it as any recording
+    int cameraW() const { return settings.cameraRes == 0 ? 1280 : settings.cameraRes == 1 ? 1920 : 2560; }   // (Settings > Video > Detail)
+    int cameraH() const { return cameraW() * 9 / 16; }
+    std::map<std::string, bool> cameraHashes_;
+    bool isCamera(const std::string& hash);
+    int cameraHand();                     // (the hand holding a camera: 1 the right (the desktop's), 0 the left; -1 none)
+    Target camRT_;
+    uint32_t camShown_ = 0;               // (the camera whose view camRT_ holds this frame, 0 none)
+    uint32_t recCam_ = 0;                 // (the camera recording, 0: the window, or nothing)
+    bool camShotWanted_ = false, camWas_ = false, camUsed_ = false, cameraPass_ = false;
+    double camDownAt_ = -1;
+    void cameraButton(bool down);
+    void renderCamera();                  // (after the frame's views: its lens's view into camRT_)
     uint32_t nextLocalScreen_ = 0x80000000u, heldScreen_[2] = {0, 0};
     mat4 heldScreenOffset_[2];
     uint32_t pointedScreen_ = 0;
@@ -274,8 +303,11 @@ private:
     Pose localPose() const;
     float bodyHeight() const;            // (how tall we stand now, for walls: crouching, lying ...)
 public:
-    // how we hold ourselves (Pose::posture): 0 standing; the pose menu's; crouching toggled by C or a thumbstick's click
+    // how we hold ourselves (Pose::posture): 0 standing; the quick panel's poses; crouching toggled by C or a thumbstick's click
     uint8_t posture = 0;
+    int quickTab = 0;   // (the quick panel, "emotions": 0 its emotions, 1 the poses, 2 its toggles)
+    // the avatar's own pictures (avatar.json "icon": its toggles', its poses'), made into textures as first shown (0: none)
+    GLuint avatarIcon(const std::string& file);
     void setPosture(uint8_t p);
     void toggleCrouch() { setPosture(posture == 1 ? 0 : 1); }
     float postureMoves();   // (how fast we may walk as we are held: sitting and lying get up)
@@ -310,7 +342,7 @@ private:
     Painter painter_;
     Gui gui_{painter_};
     Renderer renderer_;
-    PostFx post_[2];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
+    PostFx post_[3];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
                        // the desktop's, or each VR eye's, TAA's history its own)
     World world_;
     std::string worldHash_ = "-";
@@ -377,6 +409,16 @@ private:
     vec3 vrRayO_[2], vrRayD_[2];   // (each hand's ray this frame)
     int vrUiHand_ = -1;            // (the hand holding a window)
     int shots_ = 0;
+    struct Thumb {
+        std::future<Image> loading;
+        GLuint tex = 0;
+        bool done = false;
+    };
+    std::map<std::string, Thumb> thumbs_;
+    std::map<std::string, GLuint> iconTex_;
+    const GpuModel* iconsOf_ = nullptr;   // (the model they are of: another, and they are made again)
+    // whether the windows open let the game go on (only the quick panel: the desktop's keys walk on)
+    bool quickOnly() const;
     bool singleplayer_ = false, openMenuOnJoin_ = false, mirrorOnJoin_ = false, browserShot_ = false, pressed_ = false, picked_ = false;
     friend struct Callbacks;
 };

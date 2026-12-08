@@ -1,5 +1,8 @@
 #include "common/forma_pack.hpp"
 #include "common/prop.hpp"
+#include "engine/image.hpp"
+#include <cstdio>
+#include <string>
 #include <algorithm>
 #include <cmath>
 #include <nlohmann/json.hpp>
@@ -18,6 +21,7 @@ bool readPropConfig(const Files& files, PropConfig& cfg) {
     if (j.contains("name") && j.at("name").is_string()) cfg.name = j.at("name").get<std::string>();
     if (j.contains("scale") && j.at("scale").is_number()) cfg.scale = std::clamp(j.at("scale").get<float>(), 0.001f, 1000.0f);
     if (j.contains("grab") && j.at("grab").is_boolean()) cfg.grab = j.at("grab").get<bool>();
+    if (j.contains("camera") && j.at("camera").is_boolean()) cfg.camera = j.at("camera").get<bool>();
     if (j.contains("physics") && j.at("physics").is_object()) {
         const json& p = j.at("physics");
         cfg.gravity = true;   // (physics given: it falls, unless it says it doesn't)
@@ -46,6 +50,114 @@ bool readProp(const std::vector<uint8_t>& bytes, PropConfig& cfg, std::vector<ui
             if (s.is_string())
                 if (const auto* d = findIn(f, s.get<std::string>())) scripts.push_back({s.get<std::string>(), std::string(d->begin(), d->end())});
     return true;
+}
+
+// ---- props the game makes itself: an OBJ, its .mtl, its pictures, and prop.json ----
+namespace {
+struct Obj {
+    std::string v, vt, vn, f;
+    int nv = 0, nt = 0, nn = 0;
+    std::string mat;
+    void use(const std::string& m) {
+        if (m != mat) f += "usemtl " + m + "\n", mat = m;
+    }
+    // a quad: corners counter-clockwise as seen from its front, their (u, v), its normal
+    void quad(const float p[4][3], const float uv[4][2], const float n[3]) {
+        char b[160];
+        for (int i = 0; i < 4; ++i) {
+            std::snprintf(b, sizeof b, "v %.5f %.5f %.5f\n", p[i][0], p[i][1], p[i][2]), v += b;
+            std::snprintf(b, sizeof b, "vt %.5f %.5f\n", uv[i][0], uv[i][1]), vt += b;
+        }
+        std::snprintf(b, sizeof b, "vn %.3f %.3f %.3f\n", n[0], n[1], n[2]), vn += b;
+        const int a = nv + 1, t = nt + 1, k = nn + 1;
+        std::snprintf(b, sizeof b, "f %d/%d/%d %d/%d/%d %d/%d/%d\nf %d/%d/%d %d/%d/%d %d/%d/%d\n", a, t, k, a + 1, t + 1, k, a + 2, t + 2, k, a, t, k,
+                      a + 2, t + 2, k, a + 3, t + 3, k);
+        f += b;
+        nv += 4, nt += 4, nn += 1;
+    }
+    // a box from lo to hi, one material
+    void box(const std::string& m, float x0, float y0, float z0, float x1, float y1, float z1) {
+        use(m);
+        static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        const float faces[6][4][3] = {
+            {{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}},   // +z
+            {{x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}},   // -z
+            {{x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}},   // +x
+            {{x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}},   // -x
+            {{x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}},   // +y
+            {{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}},   // -y
+        };
+        static const float ns[6][3] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+        for (int i = 0; i < 6; ++i) quad(faces[i], uv, ns[i]);
+    }
+    std::vector<uint8_t> text() const {
+        const std::string s = "# made by Spatia\nmtllib model.mtl\n" + v + vt + vn + f;
+        return {s.begin(), s.end()};
+    }
+};
+std::vector<uint8_t> bytesOf(const std::string& s) { return {s.begin(), s.end()}; }
+} // namespace
+
+std::vector<uint8_t> photoProp(const Image& src, float width) {
+    if (src.w <= 0 || src.h <= 0 || src.rgba.size() < size_t(src.w) * size_t(src.h) * 4 || !(width > 0)) return {};
+    // at most 1024 across: each pixel the mean of those it covers
+    const int big = std::max(src.w, src.h), k = (big + 1023) / 1024;
+    Image img;
+    img.w = std::max(1, src.w / k), img.h = std::max(1, src.h / k);
+    img.rgba.resize(size_t(img.w) * size_t(img.h) * 4);
+    for (int y = 0; y < img.h; ++y)
+        for (int x = 0; x < img.w; ++x) {
+            unsigned sum[4] = {0, 0, 0, 0}, n = 0;
+            for (int dy = 0; dy < k && y * k + dy < src.h; ++dy)
+                for (int dx = 0; dx < k && x * k + dx < src.w; ++dx, ++n)
+                    for (int c = 0; c < 4; ++c) sum[c] += src.px(x * k + dx, y * k + dy)[c];
+            for (int c = 0; c < 4; ++c) img.px(x, y)[c] = uint8_t(sum[c] / std::max(1u, n));
+        }
+    std::vector<uint8_t> jpg;
+    if (!encodeJpg(img, 90, jpg) || jpg.empty()) return {};
+    const float w = width, h = width * float(img.h) / float(img.w), t = 0.003f;
+    Obj o;
+    o.use("Photo");
+    {   // its front (+Z), and its back (-Z: the picture turned, so it reads the right way from there too)
+        const float front[4][3] = {{-w / 2, 0, t}, {w / 2, 0, t}, {w / 2, h, t}, {-w / 2, h, t}};
+        const float back[4][3] = {{w / 2, 0, -t}, {-w / 2, 0, -t}, {-w / 2, h, -t}, {w / 2, h, -t}};
+        static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        static const float nf[3] = {0, 0, 1}, nb[3] = {0, 0, -1};
+        o.quad(front, uv, nf), o.quad(back, uv, nb);
+    }
+    {   // its edges: a thin white rim
+        o.use("Edge");
+        static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        const float top[4][3] = {{-w / 2, h, t}, {w / 2, h, t}, {w / 2, h, -t}, {-w / 2, h, -t}};
+        const float bot[4][3] = {{-w / 2, 0, -t}, {w / 2, 0, -t}, {w / 2, 0, t}, {-w / 2, 0, t}};
+        const float rgt[4][3] = {{w / 2, 0, t}, {w / 2, 0, -t}, {w / 2, h, -t}, {w / 2, h, t}};
+        const float lft[4][3] = {{-w / 2, 0, -t}, {-w / 2, 0, t}, {-w / 2, h, t}, {-w / 2, h, -t}};
+        static const float ny[3] = {0, 1, 0}, nyd[3] = {0, -1, 0}, nx[3] = {1, 0, 0}, nxl[3] = {-1, 0, 0};
+        o.quad(top, uv, ny), o.quad(bot, uv, nyd), o.quad(rgt, uv, nx), o.quad(lft, uv, nxl);
+    }
+    Files f;
+    f["model.obj"] = o.text();
+    f["model.mtl"] = bytesOf("newmtl Photo\nKd 1 1 1\nmap_Kd photo.jpg\nnewmtl Edge\nKd 0.95 0.95 0.93\n");
+    f["photo.jpg"] = std::move(jpg);
+    f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Photo", "grab": true})");
+    return writeZip(f);
+}
+
+std::vector<uint8_t> cameraProp() {
+    Obj o;
+    o.box("Body", -0.06f, 0.0f, -0.025f, 0.06f, 0.08f, 0.025f);
+    o.box("Lens", -0.024f, 0.016f, -0.062f, 0.024f, 0.064f, -0.025f);
+    o.box("Glass", -0.018f, 0.022f, -0.065f, 0.018f, 0.058f, -0.062f);
+    o.box("Button", 0.028f, 0.08f, -0.012f, 0.048f, 0.09f, 0.008f);
+    o.box("Grip", 0.035f, 0.004f, -0.032f, 0.058f, 0.076f, -0.025f);
+    // its screen on its back (the holder's viewfinder is drawn over it)
+    o.box("Screen", -CAMERA_SCREEN_W / 2, CAMERA_SCREEN_Y - CAMERA_SCREEN_H / 2, 0.025f, CAMERA_SCREEN_W / 2, CAMERA_SCREEN_Y + CAMERA_SCREEN_H / 2, 0.0254f);
+    Files f;
+    f["model.obj"] = o.text();
+    f["model.mtl"] = bytesOf("newmtl Body\nKd 0.16 0.17 0.2\nnewmtl Lens\nKd 0.05 0.05 0.06\nnewmtl Glass\nKd 0.12 0.2 0.35\n"
+                             "newmtl Button\nKd 0.85 0.15 0.12\nnewmtl Grip\nKd 0.09 0.09 0.1\nnewmtl Screen\nKd 0.02 0.03 0.04\n");
+    f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Camera", "grab": true, "camera": true})");
+    return writeZip(f);
 }
 
 bool stepPropFall(Transform& xf, V3& vel, const PropConfig& cfg, const ModelStats& stats, float dt,

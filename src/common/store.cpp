@@ -519,6 +519,10 @@ void Settings::load() {
     take(j, "shadows", shadows), take(j, "shadowDistance", shadowDistance), take(j, "softShadows", softShadows), take(j, "lighting", lighting);
     take(j, "avatarLights", avatarLights), take(j, "fog", fog), take(j, "mirrorQuality", mirrorQuality), take(j, "textureQuality", textureQuality);
     take(j, "anisotropy", anisotropy), take(j, "invertY", invertY), take(j, "vrSmoothTurn", vrSmoothTurn), take(j, "lasers", lasers), take(j, "keyboardDesktop", keyboardDesktop), take(j, "titleBarBelow", titleBarBelow), take(j, "cornerRadius", cornerRadius), take(j, "antialias", antialias), take(j, "sharpen", sharpen), take(j, "ambientOcclusion", ambientOcclusion), take(j, "bloom", bloom), take(j, "aoStrength", aoStrength), take(j, "bloomStrength", bloomStrength), take(j, "vrTurnDegrees", vrTurnDegrees);
+    take(j, "taaBlend", taaBlend), take(j, "aoRadius", aoRadius), take(j, "cameraRes", cameraRes);
+    taaBlend = std::isfinite(taaBlend) ? std::clamp(taaBlend, 0.03f, 0.3f) : 0.1f;
+    aoRadius = std::isfinite(aoRadius) ? std::clamp(aoRadius, 0.15f, 1.5f) : 0.45f;
+    cameraRes = std::clamp(cameraRes, 0, 2);
     fov = std::clamp(fov, 40, 120), brightness = std::clamp(brightness, 25, 250), gamma = std::clamp(gamma, 50, 200);
     shadows = std::clamp(shadows, 0, 3), shadowDistance = std::clamp(shadowDistance, 5, 80), lighting = std::clamp(lighting, 0, 1);
     mirrorQuality = std::clamp(mirrorQuality, 0, 2), textureQuality = std::clamp(textureQuality, 0, 2), anisotropy = std::clamp(anisotropy, 1, 16);
@@ -575,7 +579,7 @@ void Settings::save() const {
                {"unknownSources", unknownSources}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
                {"gamma", gamma}, {"shadows", shadows}, {"shadowDistance", shadowDistance}, {"softShadows", softShadows}, {"lighting", lighting},
                {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
-               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
+               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"taaBlend", taaBlend}, {"aoRadius", aoRadius}, {"cameraRes", cameraRes}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
                {"controls", [&] {
                     json c = json::object();
                     for (const auto& [k, v] : binds) c[k] = {v[0], v[1]};

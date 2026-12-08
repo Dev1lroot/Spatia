@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(Spatia VERSION 0.2.0 LANGUAGES CXX C)
+project(Spatia VERSION 1.0.0 LANGUAGES CXX C)
+set(SPATIA_VERSION_LABEL "${PROJECT_VERSION}-beta")   # (what the game says it is: 1.0.0-beta)
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
 endif()
@@ -132,7 +133,7 @@ add_library(spatia_common STATIC
 )
 target_include_directories(spatia_common PUBLIC src)
 target_include_directories(spatia_common SYSTEM PUBLIC ${earcut_SOURCE_DIR}/include)
-target_compile_definitions(spatia_common PUBLIC SPATIA_MONOCYPHER SPATIA_VERSION="${PROJECT_VERSION}"
+target_compile_definitions(spatia_common PUBLIC SPATIA_MONOCYPHER SPATIA_VERSION="${SPATIA_VERSION_LABEL}"
                            SPATIA_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(spatia_common PUBLIC nlohmann_json::nlohmann_json Threads::Threads monocypher ufbx cgltf quickjs miniz forma_core_static)
 target_include_directories(spatia_common PRIVATE ${stb_SOURCE_DIR})

@@ -8,6 +8,7 @@
 // key or not (pack_sign). Any change takes the old signature off: it is signed again as it is saved.
 #include "common/pack_check.hpp"
 #include "common/pack_sign.hpp"
+#include <array>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -38,6 +39,25 @@ struct Project {
     bool addFile(const std::string& diskPath, const std::string& nameInPackage, std::string& error);
     void removeFile(const std::string& name);
     void touch() { dirty = true, signature = {}; }
+
+    // a world's places, in world.json (Forma's coordinates: metres, Z up), so nothing need be typed into it:
+    // its spawn (none: the level's own spawn points, else over its middle)
+    bool hasSpawn() const;
+    std::array<double, 3> spawn() const;   // ({0, 0, 0} none)
+    void setSpawn(const std::array<double, 3>& at);
+    void clearSpawn();
+    // its objects: a model from disk (.scena, .forma, FBX, OBJ, glTF ...) put in it, with the textures it names found
+    // beside it, and placed at `at`; its index in "objects". Taken out again: its model and textures too, when
+    // nothing else uses them
+    size_t objectCount() const;
+    bool addObject(const std::string& diskPath, const std::array<double, 3>& at, std::string& error, size_t* index = nullptr);
+    void removeObject(size_t i);
+
+    // an avatar's menu pictures (avatar.json "icon": a toggle's tile, a pose's): a PNG or JPEG from disk (1 MB at most)
+    // put in icons/ and named by the toggle or pose of that name in `list` ("toggles", "poses"). diskPath "": its icon
+    // taken off (the picture too, when nothing else names it)
+    bool setIcon(const std::string& list, const std::string& name, const std::string& diskPath, std::string& error);
+    std::string iconOf(const std::string& list, const std::string& name) const;   // ("" none)
 
     std::vector<uint8_t> bytes() const { return writeZip(files); }   // (unsigned)
     PackReport check() const { return checkPackage(bytes()); }

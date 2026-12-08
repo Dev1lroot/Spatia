@@ -194,6 +194,7 @@ struct AvatarPose {
     float hips = 1, eye = 1, pitch = 0;
     bool feet = false;
     std::vector<std::pair<std::string, V3>> aims;
+    std::string icon;                  // a picture's file in the package (its tile in the pose menu), "" none
 };
 const std::vector<AvatarPose>& builtinPoses();   // crouch, sit in the air, sit on the floor, lie face up, lie face down, crawl
 std::string poseToJson(const AvatarPose& p);     // (one pose's JSON object, as avatar.json "poses" holds them)

@@ -1,7 +1,9 @@
 #include "common/forma_pack.hpp"
 #include "common/creator_project.hpp"
 #include "common/model.hpp"
+#include "engine/image.hpp"
 #include <filesystem>
+#include <set>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -123,6 +125,42 @@ bool Project::addFile(const std::string& diskPath, const std::string& nameInPack
     return true;
 }
 
+std::string Project::iconOf(const std::string& list, const std::string& name) const {
+    const json m = manifest();
+    if (m.is_object() && m.contains(list) && m.at(list).is_array())
+        for (const json& e : m.at(list))
+            if (e.is_object() && e.contains("name") && e.at("name") == name && e.contains("icon") && e.at("icon").is_string()) return e.at("icon").get<std::string>();
+    return {};
+}
+
+bool Project::setIcon(const std::string& list, const std::string& name, const std::string& diskPath, std::string& error) {
+    json m = manifest();
+    if (!m.is_object() || !m.contains(list) || !m[list].is_array()) return error = std::string(manifestFile()) + " has no \"" + list + "\"", false;
+    json* entry = nullptr;
+    for (json& e : m[list])
+        if (e.is_object() && e.contains("name") && e["name"] == name) entry = &e;
+    if (!entry) return error = "no " + list + " entry called \"" + name + "\"", false;
+    const std::string was = entry->contains("icon") && (*entry)["icon"].is_string() ? (*entry)["icon"].get<std::string>() : "";
+    if (diskPath.empty()) entry->erase("icon");
+    else {
+        std::vector<uint8_t> d;
+        Image img;
+        if (!readFileBytes(diskPath, d, 1u << 20)) return error = "can't read " + diskPath + " (a picture of 1 MB at most)", false;
+        if (!decodePng(d, img) || img.w <= 0) return error = diskPath + " isn't a PNG or JPEG Spatia reads", false;
+        // in icons/, by its own name; another picture there by that name already: a name of its own
+        const fs::path dp(diskPath);
+        std::string file = cleanPath("icons/" + dp.filename().string());
+        if (file.empty()) return error = "\"" + dp.filename().string() + "\" can't be a name in a package", false;
+        for (int n = 2; files.count(file) && files[file] != d; ++n) file = cleanPath("icons/" + dp.stem().string() + "-" + std::to_string(n) + dp.extension().string());
+        files[file] = std::move(d);
+        (*entry)["icon"] = file;
+    }
+    setManifest(m);
+    if (!was.empty() && files.count(was) && manifest().dump().find(json(was).dump()) == std::string::npos) files.erase(was);   // (nothing names it now)
+    touch();
+    return true;
+}
+
 void Project::removeFile(const std::string& name) {
     if (files.erase(name)) touch();
 }
@@ -140,6 +178,108 @@ bool Project::save(const std::string& to, const std::string& characterFile, Pack
     signature = sig;
     dirty = false;
     return true;
+}
+
+// ---- a world's places ----
+
+bool Project::hasSpawn() const {
+    const json j = manifest();
+    return kind == PackKind::World && j.contains("spawn") && j.at("spawn").is_array() && j.at("spawn").size() == 3;
+}
+
+std::array<double, 3> Project::spawn() const {
+    std::array<double, 3> at{0, 0, 0};
+    if (!hasSpawn()) return at;
+    const json j = manifest();
+    const json& sp = j.at("spawn");
+    for (size_t k = 0; k < 3; ++k) at[k] = sp.at(k).is_number() ? sp.at(k).get<double>() : 0;
+    return at;
+}
+
+void Project::setSpawn(const std::array<double, 3>& at) {
+    if (kind != PackKind::World) return;
+    json j = manifest();
+    j["spawn"] = json::array({at[0], at[1], at[2]});
+    setManifest(j);
+}
+
+void Project::clearSpawn() {
+    json j = manifest();
+    if (kind != PackKind::World || !j.contains("spawn")) return;
+    j.erase("spawn");
+    setManifest(j);
+}
+
+size_t Project::objectCount() const {
+    const json j = manifest();
+    return kind == PackKind::World && j.contains("objects") && j.at("objects").is_array() ? j.at("objects").size() : 0;
+}
+
+bool Project::addObject(const std::string& diskPath, const std::array<double, 3>& at, std::string& error, size_t* index) {
+    if (kind != PackKind::World) return error = "only a world has objects", false;
+    std::vector<uint8_t> bytes;
+    if (!readFileBytes(diskPath, bytes, 256u << 20)) return error = "can't read " + diskPath, false;
+    // its name in the package: models/<its file's name>, another if a different one is called that already
+    const fs::path dp(diskPath);
+    std::string name;
+    for (int n = 1; n < 1000 && name.empty(); ++n) {
+        const std::string c = cleanPath("models/" + (n == 1 ? dp.filename().string() : dp.stem().string() + "-" + std::to_string(n) + dp.extension().string()));
+        if (c.empty()) return error = "\"" + dp.filename().string() + "\" can't be a name in a package", false;
+        auto it = files.find(c);
+        if (it == files.end() || it->second == bytes) name = c;
+    }
+    if (name.empty()) return error = "too many models called " + dp.filename().string(), false;
+    // what it names (its textures), from beside it on disk; one not found is said by the check
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> extra;
+    for (const auto& [mat, file] : modelFileRefs(bytes, name)) {
+        if (findIn(files, file)) continue;
+        const std::string from = findBeside(file, diskPath);
+        std::vector<uint8_t> d;
+        if (!from.empty() && readFileBytes(from, d, 64u << 20)) extra.push_back({cleanPath("textures/" + fs::path(from).filename().string()), std::move(d)});
+    }
+    files[name] = std::move(bytes);
+    for (auto& [n, d] : extra)
+        if (!n.empty() && !files.count(n)) files[n] = std::move(d);
+    json j = manifest();
+    if (!j.contains("objects") || !j.at("objects").is_array()) j["objects"] = json::array();
+    j["objects"].push_back(json{{"model", name}, {"position", json::array({at[0], at[1], at[2]})}});
+    if (index) *index = j["objects"].size() - 1;
+    setManifest(j);
+    return true;
+}
+
+void Project::removeObject(size_t i) {
+    json j = manifest();
+    if (kind != PackKind::World || !j.contains("objects") || !j.at("objects").is_array() || i >= j.at("objects").size()) return;
+    const json gone = j["objects"][i];
+    j["objects"].erase(i);
+    setManifest(j);
+    if (!gone.is_object() || !gone.contains("model") || !gone.at("model").is_string()) return;
+    const std::string mp = cleanPath(gone.at("model").get<std::string>());
+    // what is still used: the level, the other objects' models, and all they name
+    std::set<const std::vector<uint8_t>*> used;
+    auto use = [&](const std::string& model) {
+        const auto* d = findIn(files, model);
+        if (!d) return;
+        used.insert(d);
+        for (const auto& [mat, file] : modelFileRefs(*d, model))
+            if (const auto* t = findIn(files, file)) used.insert(t);
+    };
+    use(modelFile());
+    for (const json& o : j["objects"])
+        if (o.is_object() && o.contains("model") && o.at("model").is_string()) use(o.at("model").get<std::string>());
+    for (const json& s : j.value("scripts", json::array()))
+        if (s.is_string()) use(s.get<std::string>());
+    const auto* d = findIn(files, mp);
+    if (!d || used.count(d)) return;
+    std::vector<std::string> drop;
+    for (const auto& [mat, file] : modelFileRefs(*d, mp))
+        if (const auto* t = findIn(files, file); t && !used.count(t))
+            for (const auto& [n, data] : files)
+                if (&data == t) drop.push_back(n);
+    for (const auto& [n, data] : files)
+        if (&data == d) drop.push_back(n);
+    for (const std::string& n : drop) files.erase(n);
 }
 
 } // namespace spatia

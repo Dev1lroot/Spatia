@@ -60,10 +60,14 @@ Everything in Spatia is a Forma model (`.forma`). Spatia reads it as Forma saves
 
 ## The menu, as VRChat's
 
-What an avatar's menu does (Menu > Avatar > Its menu; Q or the right controller's lower button for emotions) is all
-in avatar.json, everyone sees it as its player sets it, and the character keeps it between games:
+What an avatar's menu does (Menu > Avatar > Its menu; Q or the right controller's lower button for the quick panel:
+emotions, poses, toggles) is all in avatar.json, everyone sees it as its player sets it, and the character keeps it
+between games:
 
-- **toggles**: switches. `"expression": true` puts one in the emotions menu (1 .. 9 switch the first nine);
+- **toggles**: switches. `"expression": true` puts one in the quick panel's emotions (1 .. 9 switch the first nine);
+  the rest are in its toggles. `"icon": "icons/blep.png"` gives its tile a picture of its own (a PNG or JPEG in the
+  package, square, under 1 MB); without one the game draws a face (by the emotion's name: happy, sad, angry, wink,
+  blep ...) or a switch;
 - **choices**: one of several (a tail, a collar, a design): each option shows or hides parts, sets shapes, swaps a
   material's picture (`"textures": { "Shirt": "shirts/stripes.jpg" }`: loaded only when chosen), turns bones;
 - **puppets**: a 2D pad, as VRChat's two- and four-axis puppets: `right`, `left`, `up`, `down`, each an effect, set
@@ -176,7 +180,7 @@ reached by IK (and stepping); the fingers curled; the menu's turns; the scripts'
 
 ## Poses
 
-The pose menu (Esc > Pose, P on the desktop) holds the body as a pose says: **Crouch** (also C, or a click of a
+The quick panel's poses (Q, then Poses; P on the desktop) hold the body as a pose says (its tile again: stand up): **Crouch** (also C, or a click of a
 thumbstick in VR; again to stand), **Sit in the air**, **Sit on the floor**, **Lie face up**, **Lie face down**,
 **Crawl**, then the avatar's own. Walking gets you up from sitting and lying; crouching and crawling go slower. Everyone
 sees the pose (it travels in each pose: protocol 9).
@@ -196,6 +200,10 @@ each pointing a way in the body's frame (x right, y up, z ahead). Its own go in 
 | `pitch` | the body tipped about the hips, degrees (90: lying face down, -90 face up) |
 | `feet` | the legs reach the ground under it (as crouching does) instead of being aimed |
 | `aims` | humanoid bones (`LeftUpperLeg`, `RightLowerArm`, `Spine`, `Head` ...) and the way each points |
+| `icon` | its tile's picture in the quick panel (a PNG or JPEG in the package, as a toggle's) |
+
+The Creator Companion sets either kind of picture without typing: Try it out > Tile pictures, then a toggle or pose,
+then Choose a picture.
 
 **Spatia Creator Companion** makes them: Try it out > Poses > New pose. The avatar's bones show over it (see-through
 tetrahedra, each from its root to its end; the one chosen more solid, those aimed orange). Click a bone: drag its

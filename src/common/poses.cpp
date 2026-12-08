@@ -42,6 +42,7 @@ std::string poseToJson(const AvatarPose& p) {
     json aims = json::object();
     for (const auto& [n, d] : p.aims) aims[n] = {d.x, d.y, d.z};
     if (!aims.empty()) j["aims"] = aims;
+    if (!p.icon.empty()) j["icon"] = p.icon;
     return j.dump();
 }
 
@@ -57,6 +58,7 @@ bool poseFromJson(const std::string& text, AvatarPose& out) {
     if (p.name.empty()) return false;
     p.hips = num("hips", 1, 0, 1.5f), p.eye = num("eye", 1, 0.05f, 1.5f), p.pitch = num("pitch", 0, -180, 180);
     if (auto it = j.find("feet"); it != j.end() && it->is_boolean()) p.feet = it->get<bool>();
+    if (auto it = j.find("icon"); it != j.end() && it->is_string() && it->get<std::string>().size() <= 256) p.icon = it->get<std::string>();
     if (auto it = j.find("aims"); it != j.end() && it->is_object())
         for (auto& [k, v] : it->items()) {
             if (p.aims.size() >= 64 || !v.is_array() || v.size() != 3 || k.size() > 48) continue;

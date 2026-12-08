@@ -5,7 +5,8 @@
 //   avatars  walking, turning, the mouth (the microphone's lipsync, a demo, one viseme at a time), blinking, every
 //            toggle, choice, slider, puppet, light and param of its avatar.json, its own scripts
 //   props    dropped and thrown (the host's own falling: common/prop), its buttons pressed (its scripts run)
-//   worlds   walked round from above, its entities pressed (its scripts run), its spawn shown
+//   worlds   walked round from above, its entities pressed (its scripts run); its spawn and objects placed by
+//            clicking in the view (world.json written for it)
 // The package side is common/creator_project (tested with the rest); this is its window. "Play in Spatia" starts the
 // game itself with it, as a character of the creator's own ("Creator Test"), so nobody's character is changed.
 #include "client/avatar.hpp"
@@ -49,8 +50,9 @@ private:
     // the project
     void newFrom(PackKind k);
     void openPackage();
-    void loaded(const std::string& what);   // a project just made, opened or changed: shown again and checked
-    void showModel();                       // the 3D view's model made again from the project
+    // a project just made, opened or changed: shown again and checked (keepView: the camera left where it is)
+    void loaded(const std::string& what, bool keepView = false);
+    void showModel(bool keepView = false);  // the 3D view's model made again from the project
     void recheck();
     void save(bool as);
     void watchModel();                      // Forma saved the model again: read again
@@ -140,6 +142,16 @@ private:
     vec3 bodyAxis(int k) const;                                       // (the body's x, y, z in the world)
     void setAim(int h, vec3 worldDir);
     void posesPanel(Gui& g);
+    // the pictures on its tiles in the game's quick panel (avatar.json "icon"): a toggle's or a pose's, chosen from disk
+    void iconsPanel(Gui& g);
+    int iconFor_ = 0;
+    // a world's places: its spawn and its objects, placed by clicking in the view (nothing typed into world.json)
+    void worldPlaces(Gui& g);
+    void viewRay(double mx, double my, vec3& o, vec3& d) const;   // (the mouse's ray through the view, framebuffer pixels)
+    bool groundUnder(double mx, double my, vec3& at) const;       // (what the mouse points at in the world, else the floor)
+    void placeAt(const vec3& at);                                 // (what is being placed put at a point, Spatia's: Y up)
+    int placing_ = 0;                       // 0 nothing; 1 the spawn; 2 the chosen object: the next click in the view puts it
+    int objSel_ = -1;                       // (the world's object chosen, -1 none)
     void savePose(bool remove);
     std::unique_ptr<Voice> voice_;
     std::string voiceError_;

@@ -6,7 +6,7 @@ no account: a session is hosted by one of its players, or by the dedicated `spat
 own avatar, props and worlds, and the host checks all of it before anyone else sees it.
 
 Spatia is written in C++20. It draws with Vulkan (OpenGL as a fallback) and runs on Linux and Windows. It is in
-early development: expect rough edges, and changes to the wire protocol between versions.
+beta (1.0.0-beta): expect rough edges, and changes to the wire protocol between versions.
 
 ## Features
 

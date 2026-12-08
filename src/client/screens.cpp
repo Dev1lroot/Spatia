@@ -737,7 +737,8 @@ void App::buildWindows() {
     });
     // video: a profile (each sets the dearest at once), then a page each: the picture, shadows and light, detail
     static int videoPage = 0;
-    draw("video", "Video", 620, 700, [&](Gui& g) {
+    if (const char* vp = std::getenv("SPATIA_SHOT_VIDEOPAGE")) videoPage = std::atoi(vp);   // (dev aid: Settings > Video's page)
+    draw("video", "Video", 680, 820, [&](Gui& g) {
         const int now = settings.profile();
         g.label(now < 0 ? "Profile (custom)" : "Profile", theme::dim);
         const int p = g.tiles({{Icon::Sparkle, "Low", now == 0}, {Icon::Sparkle, "Medium", now == 1}, {Icon::Sparkle, "High", now == 2},
@@ -746,11 +747,14 @@ void App::buildWindows() {
         if (p >= 0) settings.setProfile(p), settings.save();
         g.note("Low suits a weak or old graphics card; Ultra a strong one. Each setting can then be changed on its own.", theme::dim);
         g.separator();
-        g.row(3);
-        if (g.button("Picture", true, videoPage == 0 ? theme::hover : theme::button)) videoPage = 0;
-        if (g.button("Shadows and light", true, videoPage == 1 ? theme::hover : theme::button)) videoPage = 1;
-        if (g.button("Detail", true, videoPage == 2 ? theme::hover : theme::button)) videoPage = 2;
-        g.endRow();
+        {   // its pages: the picture, shadows and light, the effects (anti-aliasing, DLSS, TAA, AO, bloom), detail
+            const int pg = g.tiles({{Icon::Screen, "Picture", videoPage == 0}, {Icon::Sparkle, "Shadows and light", videoPage == 1},
+                                    {Icon::Shapes, "Effects", videoPage == 3}, {Icon::Gear, "Detail", videoPage == 2}},
+                                   130, 76);
+            static const int pages[] = {0, 1, 3, 2};
+            if (pg >= 0) videoPage = pages[pg];
+        }
+        g.separator();
         auto pick = [&](const std::string& label, const std::vector<std::string>& names, int& v, const std::string& about) {
             int x = std::clamp(v, 0, int(names.size()) - 1);
             if (g.stepper(label, names, x)) v = x, settings.save();
@@ -790,25 +794,65 @@ void App::buildWindows() {
                  settings.lighting ? "The sun, the sky, a fill from the other side, a rim round the edges, highlights" : "The sun and the sky only: cheaper");
             if (g.check("Avatars' own lights (a cat's night vision)", settings.avatarLights)) settings.save();
         } else if (videoPage == 3) {   // (client/postfx: Strata's, for strong graphics cards)
-            pick("Anti-aliasing", {"Off", "FXAA", "Supersampling 1.5x", "Supersampling 2x", "Supersampling 2x + FXAA", "TAA", "DLAA",
-                                   "DLSS Quality", "DLSS Balanced", "DLSS Performance"},
-                 settings.antialias,
-                 settings.antialias >= 6   ? "NVIDIA's (an RTX card): DLAA smooths at full size; DLSS draws smaller and upscales, for more frames"
-                 : settings.antialias == 5 ? "Temporal: the frames gathered, nudged a little each time: smooth and cheap, a little soft (sharpen it)"
-                 : settings.antialias >= 2 ? "The world drawn bigger, then filtered down: the smoothest edges, the dearest (2x: four times the pixels)"
-                                           : "Smooth edges instead of steps. FXAA costs little; supersampling costs a lot more");
-            if (settings.antialias >= 6) {
-                const std::string why = PostFx::dlssWhy();
-                if (!why.empty()) g.note("DLSS can't run here (" + why + "): TAA takes its place.", theme::bad);
-                else if (inVr()) g.note("In VR, TAA takes DLSS's place (it keeps one view's history, and there are two eyes).", theme::dim);
+            // anti-aliasing: its kind as tiles, then what that kind has to set
+            const int aa = settings.antialias;
+            const int fam = aa == 0 ? 0 : aa == 1 ? 1 : aa <= 4 ? 2 : aa == 5 ? 3 : aa == 6 ? 4 : 5;
+            g.heading("Anti-aliasing");
+            const int f = g.tiles({{Icon::None, "Off", fam == 0}, {Icon::Sparkle, "FXAA", fam == 1}, {Icon::Shapes, "SSAA", fam == 2},
+                                   {Icon::Play, "TAA", fam == 3}, {Icon::Screen, "DLAA", fam == 4}, {Icon::Sparkle, "DLSS", fam == 5}},
+                                  92, 74);
+            if (f >= 0 && f != fam) {
+                static const int first[] = {0, 1, 3, 5, 6, 7};
+                settings.antialias = first[f], settings.save();
             }
-            if (settings.antialias >= 5) g.slider("Sharpen", settings.sharpen, 0, 1, "%.2f");
+            const std::string dlssWhy = PostFx::dlssWhy();
+            const bool nvidia = settings.antialias >= 6;
+            switch (fam) {
+            case 0: g.note("Edges as they are drawn: steps where they cross pixels. The cheapest.", theme::dim); break;
+            case 1: g.note("FXAA: edges found in the finished picture and smoothed along their way. Costs little; a little soft on fine text and "
+                           "lines.", theme::dim); break;
+            case 2: {
+                int k = std::clamp(settings.antialias - 2, 0, 2);
+                if (g.stepper("How much", {"1.5x (2.25 times the pixels)", "2x (4 times the pixels)", "2x, then FXAA"}, k)) settings.antialias = 2 + k, settings.save();
+                g.note("The world drawn bigger than the screen, then filtered down: the cleanest edges, still and moving, and the dearest.", theme::dim);
+                break;
+            }
+            case 3: g.note("TAA: the view nudged a fraction of a pixel each frame and the frames gathered: smooth, steady edges for little cost; "
+                           "soft without sharpening.", theme::dim); break;
+            case 4: g.note("DLAA: NVIDIA's (an RTX card) TAA by its AI, at full size: the best edges, and sharper than TAA.", theme::dim); break;
+            default: {
+                int k = std::clamp(settings.antialias - 7, 0, 2);
+                if (g.stepper("Mode", {"Quality (67%)", "Balanced (58%)", "Performance (50%)"}, k)) settings.antialias = 7 + k, settings.save();
+                g.note("DLSS: NVIDIA's (an RTX card): the world drawn smaller, then upscaled and smoothed by its AI: more frames, nearly as sharp.",
+                       theme::dim);
+            }
+            }
+            if (nvidia) {
+                if (!dlssWhy.empty()) g.note("DLSS and DLAA can't run here (" + dlssWhy + "): TAA takes their place.", theme::bad);
+                else if (inVr()) g.note("In VR, TAA takes their place (they keep one view's history, and there are two eyes).", theme::dim);
+                else g.note("NVIDIA DLSS is ready on this graphics card.", theme::ok);
+            }
+            if (settings.antialias >= 5) {
+                g.slider("Sharpen", settings.sharpen, 0, 1, "%.2f");
+                g.note("After TAA, DLAA and DLSS: gives back the detail their smoothing softens (0 off).", theme::dim);
+            }
+            if (settings.antialias == 5 || (nvidia && (!dlssWhy.empty() || inVr()))) {
+                float steady = 1 - (settings.taaBlend - 0.03f) / 0.27f;
+                if (g.slider("TAA steadiness", steady, 0, 1, "%.2f")) settings.taaBlend = 0.03f + (1 - steady) * 0.27f;
+                g.note("More: smoother, steadier edges, a faint trail behind what moves fast. Less: quicker to follow, less smoothed.", theme::dim);
+            }
+            g.separator();
+            g.heading("Light");
             if (g.check("Ambient occlusion (corners and creases darker)", settings.ambientOcclusion)) settings.save();
-            if (settings.ambientOcclusion) g.slider("Its strength", settings.aoStrength, 0, 1.5f, "%.2f");
+            if (settings.ambientOcclusion) {
+                g.slider("Its strength", settings.aoStrength, 0, 1.5f, "%.2f");
+                g.slider("Its reach", settings.aoRadius, 0.15f, 1.5f, "%.2f m");
+            }
             if (g.check("Bloom (the brightest things glow)", settings.bloom)) settings.save();
             if (settings.bloom) g.slider("Glow", settings.bloomStrength, 0, 2, "%.2f");
-            g.note("Each of these redraws the picture once more every frame: for strong graphics cards (Ultra turns them on). In VR "
-                   "they work on each eye.", theme::dim);
+            g.separator();
+            g.note("Each of these redraws the picture once more every frame: for strong graphics cards (Ultra turns them on). In VR they "
+                   "work on each eye; the camera prop's pictures and videos get them too.", theme::dim);
         } else {
             pick("Texture quality", {"Low (512 px)", "Medium (1024 px)", "Full"}, settings.textureQuality,
                  "The largest a model's picture is kept on the graphics card: lower saves its memory (models loaded after the change)");
@@ -819,6 +863,8 @@ void App::buildWindows() {
                  "Pictures seen at an angle, far off: sharper with more");
             settings.anisotropy = an[size_t(a)];
             pick("Mirror quality", {"Low (a quarter)", "Medium (half)", "Full"}, settings.mirrorQuality, "How sharp mirrors are: each mirror draws the world again");
+            pick("Camera resolution", {"1280 x 720", "1920 x 1080", "2560 x 1440"}, settings.cameraRes,
+                 "The camera prop's photos and videos (drawn with the same effects as your view)");
         }
         if (g.bigButton("Done")) settings.save(), closeWindow("video");
     });
@@ -989,41 +1035,25 @@ void App::buildWindows() {
     if (screen != Page::World) return;
 
     // ---- in the world: the menu ----
-    draw("menu", "Menu", 520, 520, [&](Gui& g) {
+    draw("menu", "Menu", 520, 400, [&](Gui& g) {
         g.heading(session.serverName.empty() ? "Spatia" : session.serverName);
         const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::Box, "Place"}, {Icon::Globe, "World"}, {Icon::Gear, "Settings"},
-                               {Icon::Face, "Emotions"}, {Icon::Chat, "Chat"}, {Icon::People, "Pose"}, {Icon::Power, "Quit", false, true, DANGER}});
-        g.note(inVr() ? "Emotions: the right controller's lower button." : "Emotions: Q (or 1 .. 9 for the first ones). Chat: T.", theme::dim);
+                               {Icon::Chat, "Chat"}, {Icon::Power, "Quit", false, true, DANGER}});
+        g.note(inVr() ? "Emotions, poses and toggles: the right controller's lower button." : "Emotions, poses and toggles: Q (P: poses). Chat: T.",
+               theme::dim);
         if (k == 0) openWindow("avatarmenu");
         if (k == 1) openWindow("place");
         if (k == 2) openWindow("world");
         if (k == 3) openWindow("settings");
-        if (k == 4) closeAll(), openWindow("emotions");
-        if (k == 5) openWindow("chat");
-        if (k == 6) openWindow("poses");
-        if (k == 7) leave("");
-    });
-    // ---- the poses: stand, the built-in ones, the avatar's own (avatar.json "poses", made in the Creator Companion) ----
-    draw("poses", "Pose", 560, 460, [&](Gui& g) {
-        std::vector<Gui::Tile> t;
-        std::vector<uint8_t> ids;
-        t.push_back({Icon::Person, "Stand up", posture == 0}), ids.push_back(0);
-        for (size_t i = 0; i < builtinPoses().size(); ++i) t.push_back({Icon::People, builtinPoses()[i].name, posture == i + 1}), ids.push_back(uint8_t(i + 1));
-        if (myAvatar_.gpu)
-            for (size_t i = 0; i < myAvatar_.gpu->model.avatar.poses.size() && i < 64; ++i)
-                t.push_back({Icon::Sparkle, myAvatar_.gpu->model.avatar.poses[i].name, posture == 64 + i}), ids.push_back(uint8_t(64 + i));
-        const int k = g.tiles(t, 120, 110);
-        if (k >= 0) setPosture(ids[size_t(k)]), closeWindow("poses");
-        g.note(inVr() ? "Crouch: click a thumbstick (again: up). Walking gets you up from sitting and lying."
-                      : "Crouch: C (again: up). P opens this. Walking gets you up from sitting and lying.", theme::dim);
+        if (k == 4) openWindow("chat");
+        if (k == 5) leave("");
     });
     draw("avatarmenu", "Avatar", 520, 300, [&](Gui& g) {
-        const int k = g.tiles({{Icon::Person, "Change"}, {Icon::Shapes, "Its menu"}, {Icon::Face, "Emotions"}, {Icon::Back, "Back"}}, 115, 120);
+        const int k = g.tiles({{Icon::Person, "Change"}, {Icon::Shapes, "Its menu"}, {Icon::Back, "Back"}}, 115, 120);
         g.note("Change: another avatar. Its menu: what it wears, its shape, its height.", theme::dim);
         if (k == 0) closeWindow("avatarmenu"), openAvatars(AvatarFor::World, me ? me->id : "");
         if (k == 1) openWindow("avatar");
-        if (k == 2) closeAll(), openWindow("emotions");
-        if (k == 3) closeWindow("avatarmenu");
+        if (k == 2) closeWindow("avatarmenu");
         note(g);
     });
 
@@ -1047,7 +1077,10 @@ void App::buildWindows() {
             Icon icon;
         };
         std::vector<Entry> cells;
-        if (placeSearch.empty()) cells.push_back({"@mirror", "Mirror", "a floating mirror", Icon::Mirror}), cells.push_back({"@browser", "Browser", "a web page", Icon::Browser});
+        if (placeSearch.empty()) {
+            cells.push_back({"@mirror", "Mirror", "a floating mirror", Icon::Mirror}), cells.push_back({"@browser", "Browser", "a web page", Icon::Browser});
+            cells.push_back({"@photo", "Photo", "a picture of yours", Icon::Photo}), cells.push_back({"@camera", "Camera", "photos and videos", Icon::Camera});
+        }
         for (const LibItem& it : listed(LibKind::Prop, cfg.assetsDir, placeSearch, now)) cells.push_back({it.path, it.name, it.builtIn ? "the game's" : "yours", Icon::Box});
         int sel = -1;
         for (size_t i = 0; i < cells.size(); ++i)
@@ -1063,7 +1096,15 @@ void App::buildWindows() {
         if (k >= 0) placeSel = cells[size_t(k)].key;
         g.separator();
         const bool screenKind = placeSel == "@mirror" || placeSel == "@browser";
-        if (screenKind) {
+        if (placeSel == "@photo") {
+            g.note("A picture from your computer, put up for everyone: anyone may pick it up and move it (not those who blocked you, "
+                   "nor those you blocked: they don't see it). You choose it in a window only you see.", theme::dim);
+            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
+        } else if (placeSel == "@camera") {
+            g.note("A camera everyone sees. Hold it: click (VR: its hand's trigger) for a photo, hold a second to record, again to stop. "
+                   "Its screen shows what it sees (only to you). Desktop: right click turns it round.", theme::dim);
+            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
+        } else if (screenKind) {
             g.note("It goes up just for you. On its title bar: the eye shows it to everyone (or hides it again), the lock "
                    "keeps its use to you, the pin keeps it from moving.", theme::dim);
             if (!pol.screens) g.note("This instance doesn't allow screens for everyone.", theme::dim);
@@ -1077,11 +1118,15 @@ void App::buildWindows() {
         }
         g.row(2);
         if (g.button("Back")) closeWindow("place");
-        if (g.button("Place it before me", sel >= 0 && (screenKind || pol.props), theme::accent)) {
-            if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, false);
-            else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, false);
-            else placeProp(placeSel, propScale);
-            closeAll();
+        if (g.button(placeSel == "@photo" ? "Choose a picture..." : "Place it before me", sel >= 0 && (screenKind || pol.props), theme::accent)) {
+            if (placeSel == "@photo") closeAll(), openWindow("photo");
+            else {
+                if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, false);
+                else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, false);
+                else if (placeSel == "@camera") placePropBytes(cameraProp(), 1, "a camera");
+                else placeProp(placeSel, propScale);
+                closeAll();
+            }
         }
         g.endRow();
         // what you placed: taken away by a click
@@ -1282,7 +1327,7 @@ void App::buildWindows() {
                 if (g.pad("pad" + std::to_string(i), x, y, pu.labels, 200)) a.setPuppet(i, x, y);
                 if ((pu.x != 0 || pu.y != 0) && g.button("Back to the middle")) a.setPuppet(i, 0, 0);
             }
-            if (g.bigButton("Emotions", "Faces to switch on and off (Q, or the right controller's lower button)")) closeAll(), openWindow("emotions");
+            if (g.bigButton("Emotions", "Faces to switch on and off (Q, or the right controller's lower button)")) quickTab = 0, closeAll(), openWindow("emotions");
         } else if (avatarTab == 2) {
             for (AvatarSlider& sl : cfg.sliders) g.slider(sl.name, sl.value, 0, 1);
             if (cfg.sliders.empty()) g.note("No shape sliders.", theme::dim);
@@ -1314,28 +1359,154 @@ void App::buildWindows() {
         }
     });
 
-    // the quick emotions menu: big tiles, a click switches a face on or off
-    draw("emotions", "Emotions", 720, 520, [&](Gui& g) {
+    // the quick panel (Q; VR: the right controller's lower button; P opens it on its poses): the avatar's emotions, the
+    // poses, its toggles, as big tiles (its own pictures where avatar.json gives them). It doesn't hold the game up: on
+    // the desktop the keys walk on while it is open (App::input), and a choice leaves it open for the next
+    draw("emotions", "Emotions, poses, toggles", 760, 580, [&](Gui& g) {
         Avatar& a = myAvatar_;
-        std::vector<Tile> t;
-        std::vector<size_t> which;
-        if (a.gpu)
-            for (size_t i = 0; i < a.config.toggles.size(); ++i)
-                if (a.config.toggles[i].expression) {
-                    const std::string key = which.size() < 9 ? std::to_string(which.size() + 1) + "  " : "";
-                    t.push_back({Icon::Face, (inVr() ? "" : key) + a.config.toggles[i].name, a.config.toggles[i].on}), which.push_back(i);
+        const int tab = g.tiles({{Icon::Face, "Emotions", quickTab == 0}, {Icon::Stand, "Poses", quickTab == 1}, {Icon::Switch, "Toggles", quickTab == 2}},
+                                150, 76);
+        if (tab >= 0) quickTab = tab;
+        g.separator();
+        if (quickTab == 1) {   // stand, the built-in poses, the avatar's own (avatar.json "poses", made in the Creator Companion)
+            std::vector<Tile> t;
+            std::vector<uint8_t> ids;
+            t.push_back({poseIcon(0), "Stand up", posture == 0}), ids.push_back(0);
+            for (size_t i = 0; i < builtinPoses().size(); ++i)
+                t.push_back({poseIcon(int(i + 1)), builtinPoses()[i].name, posture == i + 1}), ids.push_back(uint8_t(i + 1));
+            if (a.gpu)
+                for (size_t i = 0; i < a.gpu->model.avatar.poses.size() && i < 64; ++i) {
+                    const AvatarPose& ap = a.gpu->model.avatar.poses[i];
+                    Tile tl{Icon::Sparkle, ap.name, posture == 64 + i};
+                    tl.tex = avatarIcon(ap.icon);
+                    t.push_back(tl), ids.push_back(uint8_t(64 + i));
                 }
-        if (t.empty()) return g.note("This avatar has no emotions: toggles with \"expression\": true in its avatar.json.", theme::dim);
-        const int c = g.tiles(t, 125, 110);
-        if (c >= 0) a.setToggle(which[size_t(c)], !a.config.toggles[which[size_t(c)]].on);
-        g.row(2);
-        if (g.iconButton(Icon::Face, "All off")) {
-            for (size_t i : which) a.setToggle(i, false);
-            for (size_t i = 0; i < a.config.puppets.size(); ++i)
-                if (a.config.puppets[i].name == "Eyes" || a.config.puppets[i].name == "Mouth") a.setPuppet(i, 0, 0);
+            const int k = g.tiles(t, 120, 110);
+            if (k >= 0) setPosture(ids[size_t(k)] == posture ? 0 : ids[size_t(k)]);   // (the one held, again: stand up)
+            g.note(inVr() ? "Crouch: click a thumbstick (again: up). Walking gets you up from sitting and lying."
+                          : "Crouch: C (again: up). Walking gets you up from sitting and lying.",
+                   theme::dim);
+        } else {   // the emotions (faces), or the rest of its toggles
+            const bool faces = quickTab == 0;
+            std::vector<Tile> t;
+            std::vector<size_t> which;
+            if (a.gpu)
+                for (size_t i = 0; i < a.config.toggles.size(); ++i) {
+                    const AvatarToggle& tg = a.config.toggles[i];
+                    if (tg.expression != faces) continue;
+                    const std::string key = faces && which.size() < 9 && !inVr() ? std::to_string(which.size() + 1) + "  " : "";
+                    Tile tl{faces ? emotionIcon(tg.name) : Icon::Switch, key + tg.name, tg.on};
+                    tl.tex = avatarIcon(tg.icon);
+                    t.push_back(tl), which.push_back(i);
+                }
+            if (t.empty())
+                g.note(faces ? "This avatar has no emotions: toggles with \"expression\": true in its avatar.json."
+                             : "This avatar has nothing to switch: toggles in its avatar.json (docs/avatars.md).",
+                       theme::dim);
+            else {
+                const int c = g.tiles(t, 125, 110);
+                if (c >= 0) a.setToggle(which[size_t(c)], !a.config.toggles[which[size_t(c)]].on);
+            }
+            if (faces && !t.empty() && g.iconButton(Icon::Face, "All off")) {
+                for (size_t i : which) a.setToggle(i, false);
+                for (size_t i = 0; i < a.config.puppets.size(); ++i)
+                    if (a.config.puppets[i].name == "Eyes" || a.config.puppets[i].name == "Mouth") a.setPuppet(i, 0, 0);
+            }
         }
+        g.separator();
+        g.note(inVr() ? "The game goes on while this is open. The right controller's lower button closes it."
+                      : "The game goes on: walk with the keys while this is open. Q or Esc closes it; 1 .. 9 switch the first emotions.",
+               theme::dim);
         if (g.iconButton(Icon::Back, "Close")) closeWindow("emotions");
+    });
+
+    // ---- a photo: the picture chosen here, from the game's own picture browser (this window is ours alone, and a
+    // headset shows it, as it can't the system's dialog), then put up for everyone ----
+    draw("photo", "Photo", 760, 860, [&](Gui& g) {
+        const Policy& pol = session.policy;
+        static std::string listedDir;
+        static double listedAt = -1;
+        static std::vector<std::pair<std::string, bool>> entries;   // (path, a folder)
+        const std::string home = std::getenv("HOME") ? std::getenv("HOME") : std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : ".";
+        const std::string pictures = fs::path(userFolder("Pictures")).parent_path().string();
+        if (photoDir.empty()) photoDir = pictures;
+        g.note("Only you see this window. The photo goes up for everyone when you place it.", theme::dim);
+        if (photoTex && photoImage.w > 0) {   // the one chosen: how it looks, how big, and up it goes
+            g.label(fs::path(photoPath).filename().string() + "  (" + std::to_string(photoImage.w) + " x " + std::to_string(photoImage.h) + ")");
+            g.picture(photoTex, float(photoImage.w) / float(photoImage.h), 260);
+            const float aspect = float(photoImage.h) / float(photoImage.w);
+            // as wide as fits this host's limits (its box: width, height)
+            const float most = std::max(0.1f, std::min(pol.maxPropSize.x, pol.maxPropSize.y / std::max(0.01f, aspect)));
+            photoWidth = std::clamp(photoWidth, 0.1f, most);
+            g.slider("Width", photoWidth, 0.1f, most, "%.2f m");
+            g.note("It goes up again as a JPEG, at most 1024 pixels across: nothing else of the file (where it was taken) goes with it.", theme::dim);
+            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
+            g.row(2);
+            if (g.iconButton(Icon::Back, "Another picture")) {
+                photoPath.clear(), photoImage = Image();
+                if (photoTex) glDeleteTextures(1, &photoTex), photoTex = 0;
+            }
+            if (g.iconButton(Icon::Photo, "Place it for everyone", 0, 0, pol.props, theme::accent)) {
+                placePropBytes(photoProp(photoImage, photoWidth), 1, "the photo");
+                closeWindow("photo");
+            }
+            g.endRow();
+            return;
+        }
+        // the places pictures usually are
+        std::vector<std::pair<std::string, std::string>> places = {{"Pictures", pictures}, {"Desktop", home + "/Desktop"},
+                                                                   {"Downloads", home + "/Downloads"}, {"Home", home}};
+        std::erase_if(places, [](const auto& p) {
+            std::error_code ec;
+            return !fs::is_directory(p.second, ec);
+        });
+        g.row(int(places.size()) + 1);
+        for (const auto& [name, dir] : places)
+            if (g.iconButton(Icon::Folder, name, 0, 0, true, photoDir == dir ? theme::hover : theme::button)) photoDir = dir;
+        const fs::path up = fs::path(photoDir).parent_path();
+        if (g.iconButton(Icon::Back, "Up", 0, 0, !up.empty() && up != fs::path(photoDir))) photoDir = up.string();
         g.endRow();
+        g.label(photoDir, theme::dim);
+        if (!photoError.empty()) g.note(fs::path(photoPath).filename().string() + ": " + photoError, theme::bad);
+        // what is in it: its folders, then its pictures (listed again now and then: one saved there meanwhile shows)
+        if (listedDir != photoDir || now - listedAt > 3) {
+            if (listedDir != photoDir) dropThumbnails();
+            listedDir = photoDir, listedAt = now;
+            std::vector<std::pair<std::string, bool>> dirs, pics;
+            std::error_code ec;
+            for (fs::directory_iterator it(photoDir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                if (name.empty() || name[0] == '.') continue;
+                std::error_code e2;
+                if (it->is_directory(e2)) dirs.push_back({it->path().string(), true});
+                else {
+                    std::string ext = it->path().extension().string();
+                    for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+                    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") pics.push_back({it->path().string(), false});
+                }
+                if (dirs.size() + pics.size() >= 600) break;
+            }
+            auto byName = [](const auto& a, const auto& b) { return a.first < b.first; };
+            std::sort(dirs.begin(), dirs.end(), byName), std::sort(pics.begin(), pics.end(), byName);
+            entries = dirs;
+            entries.insert(entries.end(), pics.begin(), pics.end());
+        }
+        int pictureCount = 0;
+        for (const auto& e : entries) pictureCount += !e.second;
+        if (entries.empty()) g.note("No pictures (PNG, JPEG) or folders here.", theme::dim);
+        else if (!pictureCount) g.note("No pictures here: open a folder.", theme::dim);
+        const int k = g.grid("photos", int(entries.size()), -1, 150, 170,
+                             [&](int i) {
+                                 const auto& [path, dir] = entries[size_t(i)];
+                                 return Cell{fs::path(path).filename().string(), dir ? "folder" : "", dir ? Icon::Folder : Icon::Photo};
+                             },
+                             [&](int i) { return entries[size_t(i)].second ? 0u : thumbnail(entries[size_t(i)].first); });
+        if (k >= 0) {
+            if (entries[size_t(k)].second) photoDir = entries[size_t(k)].first;
+            else choosePhoto(entries[size_t(k)].first);
+        }
+        g.separator();
+        if (g.iconButton(Icon::Back, "Close")) closeWindow("photo");
     });
 
     static uint32_t pickedScreen = 0;

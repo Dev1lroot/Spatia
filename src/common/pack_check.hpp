@@ -35,5 +35,8 @@ PackReport buildAvatar(const std::string& source, std::vector<uint8_t>& out);
 PackReport buildWorld(const std::string& folder, std::vector<uint8_t>& out);
 // a .prop (common/prop.hpp): as an avatar, from a folder with prop.json or a model
 PackReport buildProp(const std::string& source, std::vector<uint8_t>& out);
+// a file a model names (a texture), found on disk near the model: beside it, in a textures folder, a little way up
+// ("" not found)
+std::string findBeside(const std::string& name, const std::string& modelPath);
 
 } // namespace spatia

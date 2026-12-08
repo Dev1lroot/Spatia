@@ -789,6 +789,13 @@ void Renderer::setClip(const float* plane) {
 }
 
 void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
+    if (st.alpha < 0.999f && !shadowPass_) {   // a whole model faded (one pointed at): its nearest faces only, not those behind them
+        DrawState depth = st;                    // too (a photo's back over its front): its depth first, then it faded over that
+        depth.alpha = 1;
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        draw(g, xf, depth);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
     const mat4 vp = v_.proj * v_.view;
     // its bones, into the bone texture (a row each)
     const bool skinned = st.bones && !st.bones->empty();

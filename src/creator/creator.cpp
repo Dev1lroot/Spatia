@@ -347,6 +347,18 @@ void Creator::orbit(int x, int y, int w, int h) {
         }
     }
     if (posing_ && !orbiting_ && (inside || poseDrag_) && poserMouse(mx, my, l, l && !mouseWas_ && inside)) return;
+    if (placing_) {   // (a world's spawn or object being placed: the click puts it where it points; Esc or right-click, not)
+        if (escape_ || (inside && r && !mouseWas_)) {
+            placing_ = 0, status_ = "not placed", statusBad_ = false;
+            return;
+        }
+        if (!orbiting_ && inside && l && !mouseWas_) {
+            vec3 at;
+            if (groundUnder(mx, my, at)) placeAt(at);
+            else status_ = "nothing there to stand on: click on the level", statusBad_ = true;
+            return;
+        }
+    }
     if (!orbiting_ && inside && (l || r || m) && !mouseWas_) orbiting_ = true, orbitX_ = mx, orbitY_ = my;
     if (orbiting_ && !(l || r || m)) orbiting_ = false;
     if (orbiting_) {
@@ -376,9 +388,24 @@ void Creator::viewport(int x, int y, int w, int h) {
     if (!worldShown_) renderer_.floor(60);
     if (haveProject_ && proj_.kind == PackKind::World && worldShown_) {
         world_.draw(renderer_);
-        const float mark[4] = {0.2f, 0.9f, 0.4f, 1};   // the spawn: where players start
-        const V3 s = world_.spawn();
-        renderer_.box(mat4::translate({s.x, s.y + 0.9f, s.z}) * mat4::scale(vec3(0.35f, 1.8f, 0.35f)), mark, 0.6f);
+        // the spawn (where players start: world.json's, else each of the level's spawn points, a nose the way it faces)
+        const float mark[4] = {0.2f, 0.9f, 0.4f, 1}, nose[4] = {0.1f, 0.6f, 0.25f, 1};
+        auto pillar = [&](V3 s, float yaw, bool facing) {
+            renderer_.box(mat4::translate({s.x, s.y + 0.9f, s.z}) * mat4::scale(vec3(0.35f, 1.8f, 0.35f)), mark, 0.6f);
+            if (facing)   // (0 faces -Z)
+                renderer_.box(mat4::translate({s.x - std::sin(yaw) * 0.3f, s.y + 1.5f, s.z - std::cos(yaw) * 0.3f}) * mat4::scale(vec3(0.15f, 0.15f, 0.15f)), nose, 0.8f);
+        };
+        if (world_.spawnPoints().empty()) pillar(world_.spawn(), 0, false);
+        for (const ModelSpawn& sp : world_.spawnPoints()) pillar(sp.pos, sp.yaw, true);
+        // the object chosen: a yellow post where it stands
+        const json objs = proj_.manifest().value("objects", json::array());
+        if (objSel_ >= 0 && objs.is_array() && size_t(objSel_) < objs.size() && objs[size_t(objSel_)].is_object()) {
+            const json pos = objs[size_t(objSel_)].value("position", json::array({0, 0, 0}));
+            auto c = [&](size_t k) { return pos.is_array() && k < pos.size() && pos[k].is_number() ? pos[k].get<float>() : 0.0f; };
+            const float sel[4] = {1, 0.8f, 0.2f, 1};
+            renderer_.box(mat4::translate({c(0), c(2) + 1.5f, -c(1)}) * mat4::scale(vec3(0.08f, 3, 0.08f)), sel, 0.8f);
+            renderer_.box(mat4::translate({c(0), c(2), -c(1)}) * mat4::scale(vec3(0.6f, 0.04f, 0.6f)), sel, 0.6f);
+        }
     } else if (haveProject_ && proj_.kind == PackKind::Avatar && gpu_) {
         // how it moves: standing, walking round, turning on the spot
         V3 feet{0, 0, 0};
@@ -470,10 +497,11 @@ void Creator::openPackage() {
     });
 }
 
-void Creator::loaded(const std::string& what) {
+void Creator::loaded(const std::string& what, bool keepView) {
     status_ = what, statusBad_ = false;
     fileSel_ = -1;
-    showModel();
+    if (!keepView) placing_ = 0, objSel_ = -1;
+    showModel(keepView);
     recheck();
 }
 
@@ -482,7 +510,7 @@ void Creator::recheck() {
     checkedAt_ = now_;
 }
 
-void Creator::showModel() {
+void Creator::showModel(bool keepView) {
     gpu_.reset();
     scripts_.reset();
     world_.flat();
@@ -494,7 +522,7 @@ void Creator::showModel() {
         Model m;
         if (!world_.level(renderer_, bytes, err)) return void(modelError_ = err);
         worldShown_ = true;
-        if (loadModel(bytes, m, err, {}, true)) {   // (its box: the camera put over it)
+        if (!keepView && loadModel(bytes, m, err, {}, true)) {   // (its box: the camera put over it)
             camAt_ = (v3of(m.min) + v3of(m.max)) * 0.5f;
             camDist_ = std::max(4.0f, length(v3of(m.max) - v3of(m.min)) * 0.8f), camPitch_ = 0.6f;
         }
@@ -745,16 +773,6 @@ void Creator::packagePanel(Gui& g) {
         if (g.check("Falls (gravity)", grav)) ph["gravity"] = grav, changed = true;
         if (g.check("Anyone can pick it up", grab)) m["grab"] = grab, changed = true;
         if (ph.empty()) m.erase("physics");
-    } else {
-        json& sp = m["spawn"];
-        if (!sp.is_array() || sp.size() != 3) sp = json::array({0, 0, 0});
-        g.label("Spawn (where players start, Forma's x y z)", theme::dim);
-        g.row(3);
-        for (int k = 0; k < 3; ++k) {
-            double v = sp[size_t(k)].is_number() ? sp[size_t(k)].get<double>() : 0;
-            if (g.number("spawn" + std::to_string(k), v, -100000, 100000, 2)) sp[size_t(k)] = v, changed = true;
-        }
-        g.endRow();
     }
     if (changed) {
         proj_.setManifest(m);
@@ -762,7 +780,8 @@ void Creator::packagePanel(Gui& g) {
         if (proj_.kind == PackKind::Prop) showModel();
     }
     const char* more = proj_.kind == PackKind::Avatar ? " (toggles, visemes, scripts ...)" : proj_.kind == PackKind::Prop ? " (name, materials, scripts ...)"
-                                                                                                                  : " (objects, scripts ...)";
+                                                                                                                  : " (scripts ...)";
+    if (proj_.kind == PackKind::World) worldPlaces(g);
     if (g.button("Edit " + std::string(proj_.manifestFile()) + more)) editManifest();
 
     // the files in it
@@ -846,7 +865,7 @@ void Creator::packagePanel(Gui& g) {
     if (g.button("Play in Spatia", !proj_.path.empty() && !proj_.dirty)) playInSpatia();
     g.endRow();
     g.separator();
-    if (g.button("Close")) haveProject_ = false, proj_ = Project(), gpu_.reset(), scripts_.reset(), world_.flat(), worldShown_ = false, status_.clear();
+    if (g.button("Close")) placing_ = 0, objSel_ = -1, haveProject_ = false, proj_ = Project(), gpu_.reset(), scripts_.reset(), world_.flat(), worldShown_ = false, status_.clear();
 }
 
 // ---- trying it out ------------------------------------------------------------------------------------------------
@@ -957,6 +976,7 @@ void Creator::testPanel(Gui& g) {
             if (g.check(c.toggles[i].name + (c.toggles[i].expression ? "  (face)" : ""), on)) avatar_.setToggle(i, on);
         }
     }
+    iconsPanel(g);
     if (!c.choices.empty()) {
         g.separator();
         for (size_t i = 0; i < c.choices.size(); ++i) {
@@ -985,6 +1005,36 @@ void Creator::testPanel(Gui& g) {
         g.label("Params (what its scripts read; the local API sets them)");
         for (AvatarParam& p : c.params) g.slider(p.name, p.value, 0, 1);
     }
+}
+
+// ---- the pictures on its tiles: each toggle's (an emotion's too) and each of its own poses' ----
+void Creator::iconsPanel(Gui& g) {
+    std::vector<std::pair<std::string, std::string>> items;   // (list, name)
+    std::vector<std::string> labels;
+    for (const AvatarToggle& t : avatar_.config.toggles) items.push_back({"toggles", t.name}), labels.push_back((t.expression ? "Emotion: " : "Toggle: ") + t.name);
+    if (gpu_)
+        for (const AvatarPose& p : gpu_->model.avatar.poses) items.push_back({"poses", p.name}), labels.push_back("Pose: " + p.name);
+    if (items.empty()) return;
+    g.separator();
+    g.label("Tile pictures (the game's quick panel: Q)");
+    iconFor_ = std::clamp(iconFor_, 0, int(items.size()) - 1);
+    g.stepper("For", labels, iconFor_);
+    const std::string list = items[size_t(iconFor_)].first, name = items[size_t(iconFor_)].second;
+    const std::string now = proj_.iconOf(list, name);
+    g.note(now.empty() ? "No picture: the game draws an icon for it." : "Its picture: " + now, now.empty() ? theme::dim : theme::ok);
+    g.row(2);
+    if (g.button("Choose a picture...", !dialog_.busy()))
+        ask(false, "A picture for its tile (PNG or JPEG, square, 1 MB at most)", "", {".png", ".jpg", ".jpeg"}, [this, list, name](const std::string& path) {
+            std::string err;
+            if (proj_.setIcon(list, name, path, err)) loaded("the tile of " + name + " has its picture", true);
+            else status_ = err, statusBad_ = true;
+        });
+    if (g.button("Take it off", !now.empty())) {
+        std::string err;
+        if (proj_.setIcon(list, name, "", err)) loaded("the tile of " + name + " has no picture", true);
+        else status_ = err, statusBad_ = true;
+    }
+    g.endRow();
 }
 
 // ---- poses: tried on, and made (each limb aimed: a turn about the body's up and a tilt, in the body's frame) ----
@@ -1250,8 +1300,21 @@ int Creator::poserHit(vec3 o, vec3 d, vec3* at) {
     return best;
 }
 
-bool Creator::poserMouse(double mx, double my, bool down, bool pressed) {
-    // the mouse's ray through the view
+// ---- a world's places: its spawn, its objects ------------------------------------------------------------------
+
+namespace {
+// Spatia's (Y up) to Forma's (Z up), as world.json has it, to the centimetre; and back
+std::array<double, 3> formaAt(const vec3& p) {
+    auto cm = [](double v) { return std::round(v * 100) / 100; };
+    return {cm(p.x), cm(-p.z), cm(p.y)};
+}
+vec3 spatiaAt(const json& pos) {
+    auto c = [&](size_t k) { return pos.is_array() && k < pos.size() && pos[k].is_number() ? pos[k].get<float>() : 0.0f; };
+    return {c(0), c(2), -c(1)};
+}
+} // namespace
+
+void Creator::viewRay(double mx, double my, vec3& o, vec3& d) const {
     const mat4 inv = inverseMat(poseView_.proj * poseView_.view);
     const float nx = float(2 * (mx - vpX_) / std::max(1, vpW_) - 1), ny = float(1 - 2 * my / std::max(1, vpH_));
     auto un = [&](float z) {
@@ -1260,7 +1323,166 @@ bool Creator::poserMouse(double mx, double my, bool down, bool pressed) {
                     zz = m[2] * nx + m[6] * ny + m[10] * z + m[14], w = m[3] * nx + m[7] * ny + m[11] * z + m[15];
         return vec3(x / w, y / w, zz / w);
     };
-    const vec3 o = un(-1), d = normalize(un(1) - o);
+    o = un(-1), d = normalize(un(1) - o);
+}
+
+bool Creator::groundUnder(double mx, double my, vec3& at) const {
+    vec3 o, d;
+    viewRay(mx, my, o, d);
+    if (const float t = world_.rayHit(o, d, 100000); t >= 0) return at = o + d * t, true;
+    if (d.y < -1e-6f && o.y > 0) return at = o + d * (-o.y / d.y), true;   // (nothing there: the floor, y 0)
+    return false;
+}
+
+void Creator::placeAt(const vec3& at) {
+    const std::array<double, 3> f = formaAt(at);
+    char b[128];
+    if (placing_ == 1) {
+        proj_.setSpawn(f);
+        std::snprintf(b, sizeof b, "spawn placed at %.2f %.2f %.2f", f[0], f[1], f[2]);
+    } else if (placing_ == 2) {
+        json m = proj_.manifest();
+        if (!m.contains("objects") || !m["objects"].is_array() || objSel_ < 0 || size_t(objSel_) >= m["objects"].size() || !m["objects"][size_t(objSel_)].is_object())
+            return void(placing_ = 0);
+        m["objects"][size_t(objSel_)]["position"] = json::array({f[0], f[1], f[2]});
+        proj_.setManifest(m);
+        std::snprintf(b, sizeof b, "object placed at %.2f %.2f %.2f", f[0], f[1], f[2]);
+    } else return;
+    placing_ = 0;
+    loaded(b, true);
+}
+
+void Creator::worldPlaces(Gui& g) {
+    auto startPlacing = [&](int what) {
+        placing_ = placing_ == what ? 0 : what;
+        if (placing_) status_ = std::string("Click in the view where ") + (what == 1 ? "players start" : "it goes") + " (Esc or right-click: not)", statusBad_ = false;
+    };
+    // the middle of the view, on what is there (where a new thing goes first)
+    auto middle = [&] {
+        vec3 at = camAt_;
+        if (!groundUnder(vpX_ + vpW_ / 2.0, vpH_ / 2.0, at)) at = camAt_;
+        return at;
+    };
+
+    // the spawn
+    g.separator();
+    g.label("Spawn: where players start");
+    bool own = proj_.hasSpawn();
+    if (g.check("Placed here (else the level's spawn points)", own)) {
+        if (own) {
+            const V3 s = world_.spawn();
+            proj_.setSpawn(formaAt({s.x, s.y, s.z}));
+            loaded("the world's own spawn: click in the view to place it", true);
+            startPlacing(1);
+        } else {
+            placing_ = placing_ == 1 ? 0 : placing_;
+            proj_.clearSpawn();
+            loaded("the level's spawn points (set in Forma), else over its middle", true);
+        }
+    }
+    if (own) {
+        std::array<double, 3> sp = proj_.spawn();
+        bool moved = false;
+        g.row(3);
+        for (size_t k = 0; k < 3; ++k) moved |= g.number("spawn" + std::to_string(k), sp[k], -100000, 100000, 2);
+        g.endRow();
+        if (moved) proj_.setSpawn(sp), loaded("spawn moved", true);
+    } else {
+        g.note(world_.spawnPoints().empty() ? "The level has none: players start over its middle." : std::to_string(world_.spawnPoints().size()) + " in the level (set in Forma), one at random.");
+    }
+    g.row(2);
+    if (g.button(placing_ == 1 ? "Click in the View..." : "Place by Clicking", true, placing_ == 1 ? theme::accent : theme::button)) {
+        if (!own) proj_.setSpawn(formaAt(middle())), loaded("the world's own spawn", true);
+        startPlacing(1);
+    }
+    if (g.button("Look at It")) {
+        const V3 s = world_.spawn();
+        camAt_ = {s.x, s.y + 1, s.z}, camDist_ = 6;
+    }
+    g.endRow();
+
+    // the objects: models placed in it
+    g.separator();
+    json m = proj_.manifest();
+    json objs = m.contains("objects") && m.at("objects").is_array() ? m.at("objects") : json::array();
+    g.label("Objects (" + std::to_string(objs.size()) + "): models placed in it");
+    std::vector<std::string> rows;
+    for (const json& o : objs) {
+        const std::string mp = o.is_object() && o.contains("model") && o.at("model").is_string() ? o.at("model").get<std::string>() : "?";
+        const vec3 p = spatiaAt(o.is_object() ? o.value("position", json::array()) : json::array());
+        char b[96];
+        std::snprintf(b, sizeof b, "   %.1f %.1f %.1f", p.x, -p.z, p.y);
+        rows.push_back(fs::path(mp).filename().string() + b);
+    }
+    if (objSel_ >= int(objs.size())) objSel_ = -1;
+    if (const int k = g.list("objects", rows, objSel_, 4); k >= 0) {
+        objSel_ = k;
+        if (placing_ == 2) placing_ = 0;
+    }
+    g.row(2);
+    if (g.button("Add Model...")) {
+        const vec3 at = middle();
+        ask(false, "A model to place in the world", "", {".scena", ".forma", ".fbx", ".obj", ".gltf", ".glb"}, [this, at](const std::string& p) {
+            std::string err;
+            size_t i = 0;
+            if (!proj_.addObject(p, formaAt(at), err, &i)) return void((status_ = err, statusBad_ = true));
+            objSel_ = int(i);
+            loaded("added " + fs::path(p).filename().string() + ": click in the view where it goes", true);
+            placing_ = 2;
+        });
+    }
+    const bool sel = objSel_ >= 0 && size_t(objSel_) < objs.size() && objs[size_t(objSel_)].is_object();
+    if (g.button("Remove", sel)) {
+        proj_.removeObject(size_t(objSel_));
+        objSel_ = -1, placing_ = 0;
+        loaded("object removed", true);
+        return;
+    }
+    g.endRow();
+    if (!sel) return g.note("Add a model, then click in the view where it goes.", theme::dim);
+    json& o = objs[size_t(objSel_)];
+    bool changed = false;
+    json pos = o.value("position", json::array({0, 0, 0}));
+    if (!pos.is_array() || pos.size() != 3) pos = json::array({0, 0, 0});
+    g.label("Where (Forma's x y z: metres, Z up)", theme::dim);
+    g.row(3);
+    for (size_t k = 0; k < 3; ++k) {
+        double v = pos[k].is_number() ? pos[k].get<double>() : 0;
+        if (g.number("obj" + std::to_string(k), v, -100000, 100000, 2)) pos[k] = v, changed = true;
+    }
+    g.endRow();
+    double turn = o.contains("turn") && o.at("turn").is_number() ? o.at("turn").get<double>() : 0;
+    double scale = o.contains("scale") && o.at("scale").is_number() ? o.at("scale").get<double>() : 1;
+    g.row(4);
+    g.label("Turn", theme::dim);
+    if (g.number("objturn", turn, -360, 360, 1)) o["turn"] = turn, changed = true;
+    g.label("Scale", theme::dim);
+    if (g.number("objscale", scale, 0.001, 1000, 3)) o["scale"] = scale, changed = true;
+    g.endRow();
+    g.row(4);
+    if (g.button("-45")) o["turn"] = std::fmod(turn - 45, 360.0), changed = true;
+    if (g.button("+45")) o["turn"] = std::fmod(turn + 45, 360.0), changed = true;
+    if (g.button("Smaller")) o["scale"] = std::max(0.001, scale / 1.25), changed = true;
+    if (g.button("Bigger")) o["scale"] = std::min(1000.0, scale * 1.25), changed = true;
+    g.endRow();
+    g.row(2);
+    if (g.button(placing_ == 2 ? "Click in the View..." : "Place by Clicking", true, placing_ == 2 ? theme::accent : theme::button)) startPlacing(2);
+    if (g.button("Look at It")) {
+        const vec3 p = spatiaAt(pos);
+        camAt_ = {p.x, p.y + 1, p.z}, camDist_ = std::max(4.0f, camDist_ * 0.5f);
+    }
+    g.endRow();
+    if (changed) {
+        o["position"] = pos;
+        m["objects"] = objs;
+        proj_.setManifest(m);
+        loaded("object moved", true);
+    }
+}
+
+bool Creator::poserMouse(double mx, double my, bool down, bool pressed) {
+    vec3 o, d;
+    viewRay(mx, my, o, d);
     const PoseBone* s = nullptr;
     for (const PoseBone& pb : poseBones_)
         if (pb.h == poseSel_) s = &pb;

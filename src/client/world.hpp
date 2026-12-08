@@ -25,6 +25,7 @@ public:
     // where a player comes in (one of the level's spawn points, at random, or its one place), and the way they face
     V3 spawn(float* yaw = nullptr) const;
     size_t spawnCount() const { return spawns_.empty() ? 1 : spawns_.size(); }
+    const std::vector<ModelSpawn>& spawnPoints() const { return spawns_; }   // (the level's, if it has them and no "spawn" overrides them)
     std::string name;
     // the entities: posed as the host says (a mesh that changed shape drawn again)
     void pose(Renderer& r, int entity, const EntityPose& p);

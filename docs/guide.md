@@ -70,8 +70,26 @@ world. `assets/worlds/test` is a test world; see [docs/packaging.md](packaging.m
 ## In the world
 
 Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the avatar browser, or its settings),
-**Place** (a grid of mirrors, browsers, props and models), **World** (about it; for its admin, the one hosting:
-World settings, Change the world, and kick and ban in People), **Settings**, **Quit**.
+**Place** (a grid of mirrors, browsers, photos, the camera, props and models), **World** (about it; for its admin, the
+one hosting: World settings, Change the world, and kick and ban in People), **Settings**, **Chat**, **Quit**.
+
+**The quick panel** (Q; VR: the right lower button) holds the avatar's **Emotions**, the **Poses** (P opens it on
+them) and its other **Toggles**, as big tiles (the avatar's own pictures where its avatar.json gives them). It doesn't
+stop the game: on the desktop the keys walk on while it is open, a click beside it looks around again, and a choice
+leaves it open for the next.
+
+- **Photos.** Place > Photo opens a window only you see, the game's own picture browser (so it shows in a headset too,
+  never the system's dialog): Pictures, Desktop, Downloads, Home, their folders, and each PNG or JPEG as a thumbnail.
+  Choose one, see it, set its width, and place it for everyone. It goes up again as a JPEG at most 1024 pixels across,
+  so nothing else of the file (where it was taken) goes with it. Anyone may pick it up and move it, except those who
+  blocked you and those you blocked: they don't see it at all.
+- **The camera.** Place > Camera puts up a little camera everyone sees. Hold it: a click (VR: the trigger of the hand
+  holding it) takes a photo through its lens, held a second it records, and again it stops. Its screen shows what it
+  sees, to whoever holds it. Its pictures are drawn with the view's own effects (Settings > Video > Effects: anti-aliasing,
+  ambient occlusion, bloom; DLAA and DLSS take TAA there, as they keep only the window's history), at the resolution
+  Settings > Video > Detail > Camera resolution says (720p, 1080p, 1440p). On the desktop it is held ahead of you, where you look, and a right click turns it round
+  (a picture of yourself). A recording goes on while it is there, held or not; F9 stops it as any recording. Any
+  `.prop` with `"camera": true` works the same way (docs/packaging.md).
 
 - **Bring models.** Place a model (`.prop`, `.scena`, `.forma`, `.fbx`, `.obj`, `.gltf`, `.glb`) before you. Its bytes go to
   the host, which checks them against its limits and passes them to everyone. Pick it up with a hand (VR: grip;
@@ -174,7 +192,13 @@ trigger presses within 4 m (green), a player (pink), a wall, the floor, a prop o
 it fades out after 6 m. Only you see your lasers. Buttons are met by the triangles they are drawn with (not their
 boxes), and only when nothing solid is before them: what the laser shows green is what the trigger (or E) presses.
 
-Screenshots and videos: what the window shows, without the menus' 2D windows over it. Screenshots are PNGs in your
+Screenshots and videos: what the window shows, without the menus' 2D windows over it (or, with a camera in hand, what its
+lens sees, named `..._camera`).
+
+**Settings > Video** has four pages: Picture, Shadows and light, **Effects** and Detail. Effects holds anti-aliasing
+(Off, FXAA, SSAA 1.5x / 2x / 2x + FXAA, TAA, NVIDIA DLAA, NVIDIA DLSS Quality / Balanced / Performance: on RTX cards,
+TAA where they can't run, and in VR), the sharpening after TAA, DLAA and DLSS, TAA's steadiness (smoother and steadier,
+or quicker to follow), and ambient occlusion (its strength and reach) and bloom (its glow). Screenshots are PNGs in your
 Pictures folder (Pictures/Spatia), videos are AVIs in Videos/Spatia: 30 pictures a second (at most 1920 wide) with the
 sound, what your speakers play and what you say as it is sent (a browser screen's own sound isn't in it). Every player
 and editor opens them; a long one is split into parts under 2 GB. While recording, the desktop shows REC and the time;
@@ -202,6 +226,7 @@ and the hips bob; on the desktop the arms swing too.
 | record a video | F9 (again: stop) | hold the left lower button and the left trigger 1.5 s; again (both): stop |
 | talk | V (push to talk) or open mic | the same |
 | chat | T | Menu > Chat |
-| emotions | Q, 1 .. 9 | right lower button (A) |
+| emotions, poses, toggles (the quick panel) | Q (P: on the poses), 1 .. 9 the first emotions | right lower button (A) |
+| a held camera | click: a photo; hold: record; right click: turn it round | the holding hand's trigger: a photo; hold: record |
 | level the view (lying down, reclining) | | hold the right thumbstick pressed 1 s (the left one: put it back) |
 | the characters' circle | Left / Right | right stick |

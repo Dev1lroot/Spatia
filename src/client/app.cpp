@@ -461,10 +461,88 @@ void App::placeProp(const std::string& path, float scale) {
         status = "can't read " + path;
         return;
     }
+    placePropBytes(bytes, scale, fs::path(path).filename().string());
+}
+
+void App::choosePhoto(const std::string& path) {
+    photoPath = path, photoError.clear();
+    if (photoTex) glDeleteTextures(1, &photoTex), photoTex = 0;
+    photoImage = Image();
+    std::vector<uint8_t> bytes;
+    if (!readFileBytes(path, bytes, 64u << 20)) photoError = "can't read it (64 MB at most)";
+    else if (!decodePng(bytes, photoImage) || photoImage.w <= 0) photoError = "not a picture Spatia reads (PNG or JPEG, 4096 pixels across at most)", photoImage = Image();
+    else photoTex = textureFromBytes(bytes, false);
+}
+
+GLuint App::thumbnail(const std::string& path) {
+    auto it = thumbs_.find(path);
+    if (it == thumbs_.end()) {
+        int loading = 0;
+        for (auto& [p, t] : thumbs_) loading += !t.done && t.loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+        if (loading >= 4) return 0;   // (a few at a time: the rest when these are done)
+        Thumb& t = thumbs_[path];
+        t.loading = std::async(std::launch::async, [path] {
+            // the picture made small (at most 256 across), in the middle of a square (the grid's cells), bottom row
+            // first (as the grid draws pictures)
+            Image out;
+            std::vector<uint8_t> bytes;
+            Image img;
+            if (!readFileBytes(path, bytes, 64u << 20) || !decodePng(bytes, img) || img.w <= 0 || img.h <= 0) return out;
+            constexpr int S = 256;
+            const float k = std::min(1.0f, float(S) / float(std::max(img.w, img.h)));
+            const int w = std::max(1, int(float(img.w) * k)), h = std::max(1, int(float(img.h) * k));
+            out.w = out.h = S;
+            out.rgba.assign(size_t(S) * S * 4, 0);
+            const int ox = (S - w) / 2, oy = (S - h) / 2;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    // (each pixel the mean of those it covers)
+                    const int x0 = x * img.w / w, x1 = std::max(x0 + 1, (x + 1) * img.w / w), y0 = y * img.h / h, y1 = std::max(y0 + 1, (y + 1) * img.h / h);
+                    unsigned sum[4] = {0, 0, 0, 0}, n = 0;
+                    for (int yy = y0; yy < y1; yy += std::max(1, (y1 - y0) / 4))
+                        for (int xx = x0; xx < x1; xx += std::max(1, (x1 - x0) / 4), ++n)
+                            for (int c = 0; c < 4; ++c) sum[c] += img.px(xx, yy)[c];
+                    uint8_t* d = out.px(ox + x, S - 1 - (oy + y));
+                    for (int c = 0; c < 4; ++c) d[c] = uint8_t(sum[c] / std::max(1u, n));
+                }
+            return out;
+        });
+        return 0;
+    }
+    Thumb& t = it->second;
+    if (!t.done && t.loading.valid() && t.loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const Image img = t.loading.get();
+        t.done = true;
+        if (img.w > 0) {
+            glGenTextures(1, &t.tex);
+            glBindTexture(GL_TEXTURE_2D, t.tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.w, img.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+    }
+    return t.tex;
+}
+
+void App::dropThumbnails() {
+    for (auto it = thumbs_.begin(); it != thumbs_.end();) {
+        Thumb& t = it->second;
+        if (!t.done && t.loading.valid() && t.loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;   // (still being made: kept till it is, dropped next time)
+            continue;
+        }
+        if (it->second.tex) glDeleteTextures(1, &it->second.tex);
+        it = thumbs_.erase(it);
+    }
+}
+
+void App::placePropBytes(const std::vector<uint8_t>& bytes, float scale, const std::string& what) {
     Model m;
     std::string err;
-    if (!loadModel(bytes, m, err, {}, true)) {
-        status = path + ": " + err;
+    if (bytes.empty() || !loadModel(bytes, m, err, {}, true)) {
+        status = what + ": " + (err.empty() ? "can't be made" : err);
         return;
     }
     // checked here first (the host checks again), so the player hears why at once
@@ -483,7 +561,7 @@ void App::placeProp(const std::string& path, float scale) {
     xf.pos = {at.x - (m.min.x + m.max.x) / 2 * scale, at.y - m.min.y * scale, at.z - (m.min.z + m.max.z) / 2 * scale};
     xf.rot = yawQuat(yaw_);
     session.placeProp(bytes, xf);
-    status = "placing " + fs::path(path).filename().string() + " ...";
+    status = "placing " + what + " ...";
 }
 
 std::shared_ptr<GpuModel> App::modelFor(const std::string& hash) {
@@ -516,6 +594,130 @@ float App::postureMoves() {
     if (ap && ap->name == "Crawl") return 0.35f;
     setPosture(0);   // (sitting, lying: moving gets you up)
     return 1;
+}
+
+bool App::isCamera(const std::string& hash) {
+    if (auto it = cameraHashes_.find(hash); it != cameraHashes_.end()) return it->second;
+    std::vector<uint8_t> bytes;
+    if (!assets::get(hash, bytes)) return false;   // (not here yet: asked again)
+    PropConfig cfg;
+    std::vector<uint8_t> forma;
+    std::vector<std::pair<std::string, std::string>> scripts;
+    return cameraHashes_[hash] = readProp(bytes, cfg, forma, scripts) && cfg.camera;
+}
+
+int App::cameraHand() {
+    for (int h : {1, 0})
+        if (held_[h])
+            if (auto it = session.props.find(held_[h]); it != session.props.end() && isCamera(it->second.hash)) return h;
+    return -1;
+}
+
+void App::cameraButton(bool down) {
+    if (down && !camWas_) {
+        camDownAt_ = now, camUsed_ = false;
+        if (recCam_ && rec_.recording()) toggleRecording(), camUsed_ = true;   // (recording: this stops it)
+    }
+    if (down && !camUsed_ && now - camDownAt_ >= 1.0) {   // (held a second: a recording through it)
+        camUsed_ = true;
+        const int h = cameraHand();
+        if (rec_.recording() || recWanted_) status = "already recording (F9 stops it)", chatLog.push_back("* " + status);
+        else if (h >= 0) {
+            const std::string path = userFolder("Videos") + "/" + [] {
+                const std::time_t t = std::time(nullptr);
+                char b[64];
+                std::strftime(b, sizeof b, "Spatia_%Y-%m-%d_%H-%M-%S_camera", std::localtime(&t));
+                return std::string(b);
+            }() + ".avi";
+            std::string err;
+            if (rec_.start(path, cameraW(), cameraH(), now, err)) {
+                recCam_ = held_[h];
+                if (voice_ && voice_->ready()) voice_->recordSound(true);
+                status = "the camera records ... (" + path + ")";
+            } else status = "can't record: " + err;
+            chatLog.push_back("* " + status);
+        }
+    }
+    if (!down && camWas_ && !camUsed_) camShotWanted_ = true;   // (let go before that: a picture)
+    camWas_ = down;
+}
+
+void App::renderCamera() {
+    // the camera held (else the one recording): its lens's view, into its picture
+    camShown_ = 0;
+    if (screen != Page::World) return;
+    const int h = cameraHand();
+    const uint32_t id = h >= 0 ? held_[h] : recCam_;
+    auto it = id ? session.props.find(id) : session.props.end();
+    if (it == session.props.end()) return;
+    // its picture at the resolution set (a recording keeps the size it began with)
+    const int W = recCam_ && rec_.recording() && (camRT_.w > 0) ? camRT_.w : cameraW(), H = recCam_ && rec_.recording() && (camRT_.w > 0) ? camRT_.h : cameraH();
+    Target& t = camRT_;
+    if (!t.fbo || t.w != W || t.h != H) {
+        if (!t.fbo) glGenFramebuffers(1, &t.fbo), glGenTextures(1, &t.tex), glGenRenderbuffers(1, &t.depth);
+        glBindTexture(GL_TEXTURE_2D, t.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindRenderbuffer(GL_RENDERBUFFER, t.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depth);
+        t.w = W, t.h = H;
+    }
+    const Transform& xf = it->second.xf;
+    View cv;
+    cv.eye = transformMat(xf).transformPoint({0, CAMERA_LENS_Y, CAMERA_LENS_Z - 0.004f});
+    cv.view = mat4::lookDir(cv.eye, qrot(xf.rot, {0, 0, -1}), qrot(xf.rot, {0, 1, 0}));
+    cv.proj = mat4::perspective(CAMERA_FOV * 3.14159265f / 180, float(W) / float(H), 0.05f, 1000);   // (as the view's: its effects read the same depth)
+    cv.width = W, cv.height = H;
+    const int eyeWas = eye_;
+    cameraPass_ = true, eye_ = 2;
+    renderMirrors(cv);   // (mirrors as the lens sees them)
+    // the same effects as the view's (Settings > Video > Effects: anti-aliasing, AO, bloom), through a chain of its own
+    // (its own TAA history). DLSS keeps one view's history (the window's): DLAA and DLSS take TAA here
+    int pw = 0, ph = 0;
+    const bool fx = post_[2].begin(W, H, settings, pw, ph, false);
+    if (!fx) {
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+        glViewport(0, 0, W, H);
+        glClearColor(0.6f, 0.7f, 0.85f, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+    View drawn = cv;
+    if (fx) drawn.width = pw, drawn.height = ph, post_[2].jitter(drawn);
+    drawScene(drawn, false);   // (our own head too: a picture of ourselves)
+    if (fx) post_[2].end(t.fbo, W, H, drawn, settings);
+    cameraPass_ = false, eye_ = eyeWas;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    camShown_ = id;
+}
+
+bool App::quickOnly() const {
+    bool any = false;
+    for (const auto& w : windows_)
+        if (w->open) {
+            if (w->id != "emotions") return false;
+            any = true;
+        }
+    return any;
+}
+
+GLuint App::avatarIcon(const std::string& file) {
+    if (file.empty() || !myAvatar_.gpu) return 0;
+    if (iconsOf_ != myAvatar_.gpu.get()) {   // (another avatar: its pictures, not the last one's)
+        for (auto& [n, t] : iconTex_)
+            if (t) glDeleteTextures(1, &t);
+        iconTex_.clear();
+        iconsOf_ = myAvatar_.gpu.get();
+    }
+    if (auto it = iconTex_.find(file); it != iconTex_.end()) return it->second;
+    const auto& icons = myAvatar_.gpu->model.avatar.icons;
+    auto it = icons.find(file);
+    return iconTex_[file] = it != icons.end() ? textureFromBytes(it->second, false) : 0;   // (0 kept too: not tried again)
 }
 
 void App::setPosture(uint8_t p) {
@@ -649,9 +851,12 @@ void App::grab(int hand) {
         Transform px = pr.xf;
         auto g = modelFor(pr.hash);
         const vec3 c = g ? vec3((g->model.min.x + g->model.max.x) / 2, (g->model.min.y + g->model.max.y) / 2, (g->model.min.z + g->model.max.z) / 2) : vec3();
+        vec3 at = v(hx.pos);
+        if (isCamera(pr.hash))   // (a camera: held facing where we look, ahead of the hand, its screen to us)
+            px.rot = hx.rot, at = at + qrot(hx.rot, {-0.06f, 0.07f, -0.16f});
         const mat4 rot = quatMat(px.rot);
         const vec3 rc = rot.transformPoint(c * px.scale);
-        px.pos = {hx.pos.x - rc.x, hx.pos.y - rc.y, hx.pos.z - rc.z};
+        px.pos = {at.x - rc.x, at.y - rc.y, at.z - rc.z};
         heldOffset_[hand] = rigidInverse(transformMat({hx.pos, hx.rot, 1})) * transformMat({px.pos, px.rot, 1});
     } else {
         heldOffset_[hand] = rigidInverse(transformMat({hx.pos, hx.rot, 1})) * transformMat({pr.xf.pos, pr.xf.rot, 1});
@@ -823,6 +1028,23 @@ void App::updateWorld(double dt) {
         static bool once = false;   // (dev aid: held as that pose, to see it)
         if (!once) setPosture(uint8_t(std::atoi(ps))), once = true;
     }
+    if (const char* qt = std::getenv("SPATIA_SHOT_TAB"); qt && !cfg.screenshot.empty()) quickTab = std::atoi(qt);   // (dev aid: the quick panel's tab)
+    if (const char* ph = std::getenv("SPATIA_SHOT_PHOTO"); ph && !cfg.screenshot.empty() && session.state() == Session::State::Joined) {
+        static bool once = false;   // (dev aid: a picture put up as a photo before us)
+        if (!once) choosePhoto(ph), placePropBytes(photoProp(photoImage, 0.8f), 1, "the photo"), once = true;
+    }
+    if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined) {
+        static int step = 0;   // (dev aid: a camera placed, then picked up, its picture taken: its viewfinder seen)
+        if (step == 0) placePropBytes(cameraProp(), 1, "a camera"), step = 1;
+        else if (step == 1 && !session.props.empty()) {   // (looked at, then picked up)
+            const Pose p = localPose();
+            const V3 at = session.props.begin()->second.xf.pos;
+            const float dx = at.x - p.headPos.x, dy = at.y + 0.04f - p.headPos.y, dz = at.z - p.headPos.z;
+            pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
+            grab(1), step = held_[1] ? 2 : 1;
+        }
+        else if (step >= 2 && step < 40 && ++step == 40) camShotWanted_ = true;
+    }
     if (std::getenv("SPATIA_SHOT_KEYBOARD") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !gui_.anyFocus()) {
         static bool once = false;   // (dev aid: the chat's line clicked, the floating keyboard up for it; typed into once)
         if (!once) openWindow("chat"), gui_.focus("chat/line"), settings.keyboardDesktop = true, chatLine = "hello from the keys", once = true;
@@ -950,7 +1172,7 @@ void App::input(double dt) {
             gripWas_[h] = g;
         }
         if (R.upper && onGround_) vy_ = JUMP;
-        static bool emoWas = false;   // (the right lower button: the emotions)
+        static bool emoWas = false;   // (the right lower button: the quick panel, emotions, poses, toggles)
         if (R.lower && !emoWas) {
             if (isOpen("emotions")) closeWindow("emotions");
             else closeAll(), openWindow("emotions");
@@ -1033,8 +1255,10 @@ void App::input(double dt) {
             numWas[k] = d;
         }
     }
-    // the desktop: the mouse looks while no window is open
+    // the desktop: the mouse looks while no window is open; the keys walk on while the quick panel is (it doesn't stop
+    // the game: the mouse is its, the keys still yours)
     const bool look = !menuOpen && !gui_.anyFocus() && !browsing_ && glfwGetWindowAttrib(win_, GLFW_FOCUSED);
+    const bool walkOn = !look && quickOnly() && !gui_.anyFocus() && !browsing_ && glfwGetWindowAttrib(win_, GLFW_FOCUSED);
     if (look != captured_) {
         glfwSetInputMode(win_, GLFW_CURSOR, look ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
         if (look && glfwRawMouseMotionSupported()) glfwSetInputMode(win_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
@@ -1048,6 +1272,8 @@ void App::input(double dt) {
         yaw_ -= float(x - mouseX_) * k;
         pitch_ = std::clamp(pitch_ - float(y - mouseY_) * k * (settings.invertY ? -1.0f : 1.0f), -1.5f, 1.5f);
         mouseX_ = x, mouseY_ = y;
+    }
+    if (captured_ || walkOn) {
         const bool run = held(win_, settings, Act::Run);
         const vec3 fwd{-std::sin(yaw_), 0, -std::cos(yaw_)}, right{std::cos(yaw_), 0, -std::sin(yaw_)};
         vec3 mv;
@@ -1063,13 +1289,19 @@ void App::input(double dt) {
         feet_.x += mv.x, feet_.z += mv.z;
         world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         if (held(win_, settings, Act::Jump) && onGround_) vy_ = JUMP;
-        static bool eWas = false, delWas = false, tWas = false, cWas = false, pWas = false;
-        {   // C: crouch (again: up); P: the poses
+        static bool cWas = false, pWas = false;
+        {   // C: crouch (again: up); P: the quick panel's poses (again, on them: closed)
             const bool c = held(win_, settings, Act::Crouch), pk = held(win_, settings, Act::Poses);
             if (c && !cWas) toggleCrouch();
-            if (pk && !pWas) openWindow("poses");
+            if (pk && !pWas) {
+                if (isOpen("emotions") && quickTab == 1) closeWindow("emotions");
+                else quickTab = 1, openWindow("emotions");
+            }
             cWas = c, pWas = pk;
         }
+    }
+    if (captured_) {
+        static bool eWas = false, delWas = false, tWas = false;
         const bool e = held(win_, settings, Act::Grab), del = held(win_, settings, Act::Remove), t = held(win_, settings, Act::Chat);
         if (e && !eWas) {
             if (held_[1] || heldScreen_[1]) release(1);
@@ -1078,7 +1310,20 @@ void App::input(double dt) {
             else grab(1);
         }
         static bool clickWas = false;
-        const bool click = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS && captured_;
+        const bool clickRaw = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS && captured_;
+        const bool camera = cameraHand() == 1;   // (a camera held: the click is its button)
+        if (camera || camWas_) cameraButton(camera && clickRaw);
+        static bool rightWas = false;
+        const bool right = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS && captured_;
+        if (camera && right && !rightWas)   // (the right button: it turns round, to take ourselves, and back)
+            if (auto it = session.props.find(held_[1]); it != session.props.end())
+                if (auto g = modelFor(it->second.hash)) {
+                    const vec3 c = vec3((g->model.min.x + g->model.max.x) / 2, (g->model.min.y + g->model.max.y) / 2,
+                                        (g->model.min.z + g->model.max.z) / 2) * it->second.xf.scale;
+                    heldOffset_[1] = heldOffset_[1] * mat4::translate(c) * mat4::rotateY(3.14159265f) * mat4::translate(-c);
+                }
+        rightWas = right;
+        const bool click = clickRaw && !camera;
         bool tookClick = false;
         {   // a screen's frame, aimed at: its bar moves it (with the view), its edges size it, its X takes it down
             const Pose hp = localPose();
@@ -1311,7 +1556,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         const mat4 m = base * mat4::scale(vec3(sc.w, sc.h, 1));
         const Renderer::Round glass{sc.w, sc.h, R, fr.below ? 4 | 8 : 1 | 2};   // (the corners away from the bar)
         if (sc.kind == ScreenKind::Mirror) {
-            auto it = mirrorRT_.find(uint64_t(sc.id) * 2 + uint64_t(eye_));
+            auto it = mirrorRT_.find(uint64_t(sc.id) * 4 + uint64_t(eye_));
             renderer_.mirror(it != mirrorRT_.end() ? it->second.tex : 0, m, glass);
         } else {
             renderer_.panel(browserTexture(sc), m, 1, glass);
@@ -1343,7 +1588,10 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         if (!g) continue;
         const Session::Peer* owner = session.peers.count(pr.owner) ? &session.peers.at(pr.owner) : nullptr;
         const PeerPrefs* pp = owner ? peerBook.find(owner->uuid) : nullptr;
-        renderer_.draw(*g, transformMat(pr.xf), nullptr, shadersHere && (!pp || pp->shaders), id == pointedProp && !inVr() ? 0.85f : 1.0f);
+        renderer_.draw(*g, transformMat(pr.xf), nullptr, shadersHere && (!pp || pp->shaders), id == pointedProp && !inVr() && !cameraPass_ ? 0.85f : 1.0f);
+        if (id == camShown_ && camRT_.tex && !cameraPass_ && !shadow)   // (a camera's viewfinder: what its lens sees, on its back)
+            renderer_.panel(camRT_.tex, transformMat(pr.xf) * mat4::translate({0, CAMERA_SCREEN_Y, CAMERA_SCREEN_Z + 0.0004f}) *
+                                            mat4::scale(vec3(CAMERA_SCREEN_W, CAMERA_SCREEN_H, 1)));
     }
     // the others
     for (auto& [id, a] : avatars_) {
@@ -1382,8 +1630,8 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         st.shaders = settings.showCustomShaders && session.policy.customShaders;
         renderer_.draw(*myAvatar_.gpu, myAvatar_.root(p), st);
     }
-    if (inVr() && !mirrorPass && !shadow) drawPointers();
-    if (inVr() && !mirrorPass && !shadow) drawWindows3D();
+    if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawPointers();
+    if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawWindows3D();
 }
 
 // what a hand's ray meets first, in the world (windows aside): a screen, a thing that can be pressed, a player, the
@@ -1497,7 +1745,7 @@ void App::renderMirrors(const View& view) {
         // its picture: as big as the view, at most 1600 wide
         const float k = std::min(1.0f, 1600.0f / float(std::max(1, view.width))) * (settings.mirrorQuality == 0 ? 0.25f : settings.mirrorQuality == 1 ? 0.5f : 1.0f);
         const int w = std::max(16, int(float(view.width) * k)), h = std::max(16, int(float(view.height) * k));
-        Target& t = mirrorRT_[uint64_t(sc.id) * 2 + uint64_t(eye_)];
+        Target& t = mirrorRT_[uint64_t(sc.id) * 4 + uint64_t(eye_)];
         if (t.w != w || t.h != h) {
             if (!t.fbo) glGenFramebuffers(1, &t.fbo), glGenTextures(1, &t.tex), glGenRenderbuffers(1, &t.depth);
             glBindTexture(GL_TEXTURE_2D, t.tex);
@@ -1661,8 +1909,8 @@ void App::updateScreen(const Screen& sc) {
 void App::removeScreen(const Screen& sc) {
     if (sc.shared) session.removeScreen(sc.id);
     else std::erase_if(localScreens, [&](const Screen& l) { return l.id == sc.id; });
-    for (int e = 0; e < 2; ++e)
-        if (auto it = mirrorRT_.find(uint64_t(sc.id) * 2 + uint64_t(e)); it != mirrorRT_.end()) {
+    for (int e = 0; e < 3; ++e)
+        if (auto it = mirrorRT_.find(uint64_t(sc.id) * 4 + uint64_t(e)); it != mirrorRT_.end()) {
             glDeleteFramebuffers(1, &it->second.fbo), glDeleteTextures(1, &it->second.tex), glDeleteRenderbuffers(1, &it->second.depth);
             mirrorRT_.erase(it);
         }
@@ -1726,6 +1974,9 @@ void App::drawWindows2D(int sw, int sh) {
                               : screenAim_[2].part == SpBar || !browsers_.count(pointedScreen_) ? "drag to move it"
                               : "click to browse it; drag its bar to move it, its edges to size it",
                               theme::dim);
+            if (cameraHand() == 1)
+                painter_.text(float(sw) / 2 + 14, float(sh) / 2 + 8 + painter_.font().height(),
+                              recCam_ ? "click to stop recording" : "click: a photo; hold: record; right click: turn it round", theme::dim);
             if (pointedProp) {
                 auto it = session.props.find(pointedProp);
                 std::string t = held_[1] == pointedProp ? "E to let go" : pointedPropEntity_ >= 0 ? "E to press it" : "E to pick up";
@@ -1743,6 +1994,8 @@ void App::drawWindows2D(int sw, int sh) {
         if (browsing_) painter_.text(12, 10 + painter_.font().height(), "browsing the page: its keys and the mouse are its own, Esc to come back", {1, 0.85f, 0.5f, 1});
         else if (!captured_ && !std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; }))
             painter_.text(12, 10 + painter_.font().height(), "click in the world to look around, Esc for the menu", theme::dim);
+        else if (!inVr() && quickOnly())
+            painter_.text(12, 10 + painter_.font().height(), "the game goes on: the keys walk, a click beside the panel looks around again", theme::dim);
     }
     if (rec_.recording()) {   // (not in the recording itself: it is taken before this)
         const int secs = int(rec_.seconds(now));
@@ -1840,10 +2093,23 @@ void App::frame(double dt) {
     // the previews asked for (drawn into their pictures), then the windows' pictures
     updatePreviews();
     buildWindows();
-    // (a click in the world, on the desktop, takes the mouse to look)
-    if (screen == Page::World && !inVr() && !captured_ && !browsing_ && glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS &&
-        std::none_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; }))
-        glfwSetInputMode(win_, GLFW_CURSOR, GLFW_CURSOR_DISABLED), captured_ = true, glfwGetCursorPos(win_, &mouseX_, &mouseY_);
+    {   // (a click in the world, on the desktop, takes the mouse to look; beside the quick panel, it closes it first)
+        static bool clickWas = false;
+        const bool click = glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        if (screen == Page::World && !inVr() && !captured_ && !browsing_ && click) {
+            double mx = 0, my = 0;
+            glfwGetCursorPos(win_, &mx, &my);
+            bool overWindow = false;
+            for (auto& w : windows_)
+                if (w->open && mx >= w->x && my >= w->y && mx < w->x + w->w && my < w->y + w->h) overWindow = true;
+            const bool none = std::none_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; });
+            const bool beside = !clickWas && quickOnly() && !overWindow && !gui_.anyFocus();
+            if (beside) closeAll();
+            if (none || beside)
+                glfwSetInputMode(win_, GLFW_CURSOR, GLFW_CURSOR_DISABLED), captured_ = true, glfwGetCursorPos(win_, &mouseX_, &mouseY_);
+        }
+        clickWas = click;
+    }
     typed_.clear();
     backspace_ = enter_ = escape_ = tab_ = false;
     wheel_ = 0;
@@ -1886,6 +2152,7 @@ void App::frame(double dt) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             vr_->endFrame();
         }
+        renderCamera();
         glViewport(0, 0, fw, fh);
         capture(fw, fh);
         drawWindows2D(sw, sh);
@@ -1937,6 +2204,8 @@ void App::frame(double dt) {
         }
         if (fx) post_[0].end(0, fw, fh, view, settings);
     }
+    renderCamera();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fw, fh);
     capture(fw, fh);
     drawWindows2D(sw, sh);
@@ -1978,6 +2247,12 @@ void App::captureButtons() {
     if (menu && trig) trigBlocked_[0] = true;
     if (!trig) trigBlocked_[0] = false;
     comboTrigWas_ = menu && trig;
+    if (!vr_->hands[1].trigger) trigBlocked_[1] = false;
+    if (const int h = cameraHand(); h >= 0 && !(h == 0 && menu)) {   // (a camera in hand: its trigger is the camera's button)
+        const bool t = vr_->hands[h].trigger;
+        cameraButton(t);
+        if (t) trigBlocked_[h] = true;   // (not a click on what its ray points at too)
+    } else if (camWas_) cameraButton(false);
 }
 
 void App::toggleRecording() {
@@ -1991,6 +2266,7 @@ void App::toggleRecording() {
     }
     const int secs = int(rec_.seconds(now));
     rec_.stop();
+    recCam_ = 0;
     if (voice_ && voice_->ready()) voice_->recordSound(false);
     char len[32];
     std::snprintf(len, sizeof len, "%d:%02d", secs / 60, secs % 60);
@@ -2020,7 +2296,38 @@ void App::capture(int fw, int fh) {
         }
         chatLog.push_back("* " + status);
     }
-    const bool shot = shotWanted_, video = rec_.recording() && rec_.due(now);
+    if (camShotWanted_ || (recCam_ && rec_.recording() && rec_.due(now))) {   // (through a camera's lens: its own picture)
+        const bool shot = camShotWanted_ && camShown_ && camRT_.fbo, video = recCam_ && camShown_ == recCam_ && rec_.recording() && rec_.due(now);
+        camShotWanted_ = false;
+        if (shot || video) {
+            Image img;
+            img.w = camRT_.w, img.h = camRT_.h;
+            img.rgba.resize(size_t(img.w) * size_t(img.h) * 4);
+            glBindFramebuffer(GL_FRAMEBUFFER, camRT_.fbo);
+            glReadPixels(0, 0, img.w, img.h, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            for (size_t i = 3; i < img.rgba.size(); i += 4) img.rgba[i] = 255;   // (a picture, not see-through where the sky is)
+            if (shot) {
+                shotFlash_ = now;
+                std::string path = userFolder("Pictures") + "/" + stamp() + "_camera";
+                for (int n = 2; fs::exists(path + ".png"); ++n) path = userFolder("Pictures") + "/" + stamp() + "_camera_" + std::to_string(n);
+                path += ".png";
+                rec_.screenshot(video ? Image(img) : std::move(img), path);
+                status = "photo: " + path;
+                chatLog.push_back("* " + status);
+            }
+            if (video) {
+                std::vector<float> heard, said;
+                if (voice_ && voice_->ready()) voice_->takeSound(heard, said);
+                rec_.frame(std::move(img), std::move(heard), std::move(said), now);
+            }
+        }
+    }
+    if (recCam_) {   // (the camera recording gone: the recording ends)
+        if (!session.props.count(recCam_) && rec_.recording()) toggleRecording();
+        if (!rec_.recording()) recCam_ = 0;
+    }
+    const bool shot = shotWanted_, video = !recCam_ && rec_.recording() && rec_.due(now);
     if (!shot && !video) return;
     Image img;
     img.w = fw, img.h = fh;

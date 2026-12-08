@@ -127,6 +127,9 @@ struct Settings {
     float sharpen = 0.2f;
     bool ambientOcclusion = false, bloom = false;
     float aoStrength = 0.8f, bloomStrength = 0.6f;
+    float taaBlend = 0.1f;        // TAA: how much of each new frame goes in (0.03 steady and smooth .. 0.3 quick, less smoothed)
+    float aoRadius = 0.45f;       // ambient occlusion: how far round each point it looks (metres)
+    int cameraRes = 1;            // the camera prop's pictures and videos: 0 1280 x 720, 1 1920 x 1080, 2 2560 x 1440
     int textureQuality = 2;       // 0 a quarter, 1 half, 2 full size (models loaded after it changes)
     int anisotropy = 8;           // texture filtering at an angle: 1 (off) .. 16
     int profile() const;          // the profile these match (-1: custom)

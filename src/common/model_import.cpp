@@ -1075,7 +1075,9 @@ void applyAvatarJson(const std::string& text, const std::map<std::string, std::v
     if (c.contains("poses") && c["poses"].is_array())   // (its own poses: the pose menu's, after the built-in ones)
         for (const json& t : c["poses"]) {
             AvatarPose po;
-            if (a.poses.size() < 32 && poseFromJson(t.dump(), po)) a.poses.push_back(std::move(po));
+            if (a.poses.size() >= 32 || !poseFromJson(t.dump(), po)) continue;
+            po.icon = icon(t.value("icon", json()));   // (its picture kept with the others: "" if it isn't there)
+            a.poses.push_back(std::move(po));
         }
     if (c.contains("params") && c["params"].is_array())
         for (const json& t : c["params"]) {
