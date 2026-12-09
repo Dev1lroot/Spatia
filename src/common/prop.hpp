@@ -3,6 +3,7 @@
 // in it; how it is drawn, as avatar.json: "scale", "rotate", "materials"), the model, its textures, and:
 //   "physics": { "mass": kg, "friction": 0..1, "bounce": 0..1, "gravity": true }   it falls, is thrown, bounces, slides
 //   "grab": false                     only its owner (or the host) moves it
+//   "pen": true                       a 3D pen: held, its tip (-Z end) draws lines in the air, its back (+Z) rubs them out
 //   "camera": true                    a camera: held, it takes pictures and recordings through its lens (its -Z: the
 //                                     view from its box's front, CAMERA_LENS_* below), for its holder
 //   "scripts": [ "box.js" ]           scripts, run by the host as a world's are (Forma's entity scripting)
@@ -24,8 +25,12 @@ struct PropConfig {
     bool gravity = false;   // (a model as it is, or a prop that doesn't say: stays where it is put)
     bool grab = true;
     bool camera = false;
+    bool pen = false;
     float scale = 1;
 };
+
+// a pen prop's ends in its own frame (along Z: the tip ahead, -Z; the eraser behind, +Z), metres
+constexpr float PEN_TIP_Z = -0.075f, PEN_BACK_Z = 0.075f;
 
 // a camera prop's lens: where it looks from in the prop's own frame (Y up, -Z ahead), and how wide (degrees, up and
 // down); its viewfinder on its back (its middle, its size: metres)
@@ -39,6 +44,8 @@ struct Image;
 std::vector<uint8_t> photoProp(const Image& picture, float width);
 // the game's own camera ("camera": true): a little body, a lens ahead (-Z), a button on top, a screen on its back
 std::vector<uint8_t> cameraProp();
+// the game's own 3D pen ("pen": true): a slim body along Z, a point ahead (-Z), an eraser behind (+Z)
+std::vector<uint8_t> penProp();
 
 // a .prop's config, the .forma whose entities move (empty: none), and its scripts (name, code). False: not a .prop
 bool readProp(const std::vector<uint8_t>& bytes, PropConfig& cfg, std::vector<uint8_t>& forma, std::vector<std::pair<std::string, std::string>>& scripts);

@@ -56,6 +56,8 @@ void Session::reset() {
     peers.clear();
     props.clear();
     screens.clear();
+    strokes.clear();
+    ++strokesRevision;
     worldPoses.clear();
     events.clear();
     myAvatarHash.clear();
@@ -230,6 +232,7 @@ void Session::handle(const Packet& pk, double now) {
         if (it != peers.end()) {
             events.push_back({Event::Info, it->second.name + " left", id});
             peers.erase(it);
+            if (std::erase_if(strokes, [&](const auto& s) { return s.second.author == id; })) ++strokesRevision;
         }
         break;
     }
@@ -402,7 +405,32 @@ void Session::handle(const Packet& pk, double now) {
         break;
     }
     case Msg::PropGone: {
-        props.erase(r.u32());
+        const uint32_t id = r.u32();
+        props.erase(id);
+        if (std::erase_if(strokes, [&](const auto& s) { return s.second.pen == id; })) ++strokesRevision;
+        break;
+    }
+    case Msg::StrokeGrow: {
+        const uint32_t id = r.u32(), pen = r.u32(), author = r.u32(), key = r.u32(), rgba = r.u32();
+        const float width = r.f32();
+        const uint32_t first = r.u32();
+        const uint16_t n = r.u16();
+        if (!r.ok || n > 1000) break;
+        std::vector<V3> pts(n);
+        for (V3& q : pts) q = readV3(r);
+        if (!r.ok) break;
+        Stroke& s = strokes[id];
+        s.pen = pen, s.author = author, s.key = key, s.rgba = rgba, s.width = std::clamp(width, 0.001f, 0.05f);
+        if (first > s.pts.size() || s.pts.size() + n > 65536) break;   // (a gap, or too long: as it is)
+        s.pts.resize(first);
+        s.pts.insert(s.pts.end(), pts.begin(), pts.end());
+        ++strokesRevision;
+        break;
+    }
+    case Msg::StrokeGone: {
+        const uint16_t n = r.u16();
+        for (int i = 0; i < n && r.ok; ++i) strokes.erase(r.u32());
+        ++strokesRevision;
         break;
     }
     default: break;
@@ -457,6 +485,27 @@ void Session::moveProp(uint32_t id, const Transform& xf, int hand) {
     writeTransform(w, it->second.xf);
     w.u32(uint32_t(hand));
     conn_->send(Msg::PropMove, w);
+}
+
+void Session::drawStroke(uint32_t pen, uint32_t key, uint32_t rgba, float width, const std::vector<V3>& pts) {
+    if (!conn_ || state_ != State::Joined || pts.empty()) return;
+    for (size_t at = 0; at < pts.size(); at += 512) {
+        const size_t n = std::min<size_t>(512, pts.size() - at);
+        Writer w;
+        w.u32(pen), w.u32(key), w.u32(rgba), w.f32(width), w.u16(uint16_t(n));
+        for (size_t i = at; i < at + n; ++i) writeV3(w, pts[i]);
+        conn_->send(Msg::StrokeDraw, w);
+    }
+}
+
+void Session::eraseStrokes(uint32_t pen, const std::vector<uint32_t>& ids, bool all) {
+    if (!conn_ || state_ != State::Joined) return;
+    Writer w;
+    w.u32(pen), w.u8(all ? 1 : 0);
+    const size_t n = all ? 0 : std::min<size_t>(ids.size(), 4096);
+    w.u16(uint16_t(n));
+    for (size_t i = 0; i < n; ++i) w.u32(ids[i]);
+    conn_->send(Msg::StrokeErase, w);
 }
 
 void Session::removeProp(uint32_t id) {

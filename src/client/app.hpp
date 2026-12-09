@@ -73,6 +73,41 @@ public:
     std::vector<Character> chars;
     std::optional<Character> me;
     std::unique_ptr<Host> host;           // (we host: singleplayer too)
+    // the loading screen: while an instance is made (its host reading the world, on a thread of its own), while we
+    // reach a host and sign in, while the world comes down, is read (a thread) and is built, and while the avatars of
+    // those there come down (a while at most: "Go in now"). What is happening, and how far along where that is known
+    struct Loading {
+        bool on = false;
+        std::string title, step;
+        float progress = -1;               // 0 .. 1; < 0 not known (the bar sweeps)
+        bool canSkip = false;              // (waiting for avatars: we may go in without them)
+    };
+    Loading loading;
+    void updateLoading();
+    void cancelLoading();
+    std::unique_ptr<Host> startingHost_;  // (being started: `host` once it has)
+    std::future<std::string> hostStarting_;   // (its error, "" none)
+    HostConfig startingCfg_;
+    bool startingSingle_ = false;
+    std::string startingLevel_;
+    struct PendingJoin {
+        std::string addr, password;
+        uint16_t port = 0;
+        int frames = 0;
+    };
+    std::optional<PendingJoin> pendingJoin_;  // (the loading screen drawn first, then we reach the host)
+    bool connectNow(const std::string& addr, uint16_t port, const std::string& password);
+    struct LevelRead {
+        std::string hash, error;
+        std::vector<uint8_t> bytes;
+        Model model;
+        bool ok = false;
+    };
+    std::future<std::shared_ptr<LevelRead>> levelReading_;
+    std::shared_ptr<LevelRead> levelRead_;    // (read: built once the loading screen has said so)
+    int levelBuildFrames_ = 0;
+    double worldReadyAt_ = -1;                // (when the world was built: avatars waited for a while after)
+    bool goInNow_ = false;
     Session session;
     std::string status;                   // the menu's message line
     double now = 0;
@@ -217,6 +252,52 @@ private:
     double camDownAt_ = -1;
     void cameraButton(bool down);
     void renderCamera();                  // (after the frame's views: its lens's view into camRT_)
+    // 3D pens (prop.json "pen": true; client/pen.cpp). Held, the tip draws (the desktop's click, VR's trigger), the back
+    // rubs out what it touches (the desktop's right button turns the pen round; VR: the trigger with the back on a
+    // line); three quick clicks rub out all the pen drew. The lines are flat ribbons facing the eye. A palette, a
+    // little window, floats with you while one is in hand (where you put it, by its title bar: VR, either hand's ray
+    // and trigger; the desktop, aimed at and dragged); a colour chosen by touching it with the tip (VR) or by clicking
+    // it
+    std::map<std::string, bool> penHashes_;
+    bool isPen(const std::string& hash);
+    int penHand();                        // (the hand holding a pen: 1 the right (the desktop's), 0 the left; -1 none)
+    void updatePen(double dt);
+    void drawPens();                      // (the lines; ours as we draw them; the palette and the tip's colour)
+    mat4 penPaletteXf();
+    mat4 penPaletteFrame();               // (what it floats with: the eye, turned as we look round, lagging)
+    mat4 penPaletteFacing(vec3 at);       // (a palette's frame at `at`, facing the eye)
+    int penPaletteAt(vec3 local) const;   // (the swatch at a point on the palette, its own frame: -1 none)
+    // where a ray meets the palette: 0 nowhere, 1 its title bar, 2 the rest; t (how far) and q (where, its own frame)
+    int penPaletteHit(vec3 o, vec3 d, float& t, vec3& q);
+    bool penPalPlaced_ = false;           // (moved: at penPalOffset_ in penPaletteFrame; else its own place)
+    vec3 penPalOffset_;
+    int penPalHeld_ = -1;                 // (by its bar: 0, 1 VR's hands, 2 the desktop's aim; -1 not)
+    float penPalHeldT_ = 0;
+    vec3 penPalHeldQ_;
+    bool penPalTrigWas_[2] = {false, false};
+    struct PenLine {                      // (a line's ribbon, made once for as many points as it had)
+        size_t points = 0;
+        std::vector<Renderer::StrokeVertex> verts;
+        std::vector<uint32_t> tris;
+    };
+    std::map<uint32_t, PenLine> penLines_;
+    std::vector<Renderer::StrokeVertex> penLiveVerts_;
+    std::vector<uint32_t> penLiveTris_;
+    uint32_t penLiveRev_ = 0;
+    uint32_t penColor_ = 0x1e88e5ffu;     // (rgba: red the top byte)
+    float penWidth_ = 0.006f;
+    uint32_t penKey_ = 0, penPen_ = 0;    // (the stroke being drawn: our number for it, and its pen)
+    std::vector<V3> penLocal_, penUnsent_;
+    double penSentAt_ = 0, penLocalUntil_ = 0;
+    bool penDrawWas_ = false, penEraseWas_ = false, penErasing_ = false, penFlipped_ = false, penPickWas_ = false;
+    double penDownAt_ = 0, penEraseSentAt_ = 0;
+    std::vector<double> penTaps_;
+    uint32_t penMeshRev_ = 0, penMeshSession_ = ~0u;
+    size_t penMeshLocal_ = ~size_t(0);
+    std::vector<Renderer::StrokeVertex> penVerts_;
+    std::vector<uint32_t> penTris_;
+    float penPaletteYaw_ = 0;
+    bool penPaletteSet_ = false;
     uint32_t nextLocalScreen_ = 0x80000000u, heldScreen_[2] = {0, 0};
     mat4 heldScreenOffset_[2];
     uint32_t pointedScreen_ = 0;
@@ -333,7 +414,7 @@ private:
     double stickHeld_[2] = {-1, -1};
     void drawPointers();
     void shoot(int fw, int fh);
-    void grab(int hand);
+    void grab(int hand, uint32_t only = 0);   // (only: that prop, wherever it is: a dev aid's)
     void release(int hand);
 
     GLFWwindow* win_ = nullptr;

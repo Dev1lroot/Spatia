@@ -22,6 +22,7 @@ bool readPropConfig(const Files& files, PropConfig& cfg) {
     if (j.contains("scale") && j.at("scale").is_number()) cfg.scale = std::clamp(j.at("scale").get<float>(), 0.001f, 1000.0f);
     if (j.contains("grab") && j.at("grab").is_boolean()) cfg.grab = j.at("grab").get<bool>();
     if (j.contains("camera") && j.at("camera").is_boolean()) cfg.camera = j.at("camera").get<bool>();
+    if (j.contains("pen") && j.at("pen").is_boolean()) cfg.pen = j.at("pen").get<bool>();
     if (j.contains("physics") && j.at("physics").is_object()) {
         const json& p = j.at("physics");
         cfg.gravity = true;   // (physics given: it falls, unless it says it doesn't)
@@ -157,6 +158,22 @@ std::vector<uint8_t> cameraProp() {
     f["model.mtl"] = bytesOf("newmtl Body\nKd 0.16 0.17 0.2\nnewmtl Lens\nKd 0.05 0.05 0.06\nnewmtl Glass\nKd 0.12 0.2 0.35\n"
                              "newmtl Button\nKd 0.85 0.15 0.12\nnewmtl Grip\nKd 0.09 0.09 0.1\nnewmtl Screen\nKd 0.02 0.03 0.04\n");
     f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Camera", "grab": true, "camera": true})");
+    return writeZip(f);
+}
+
+std::vector<uint8_t> penProp() {
+    Obj o;
+    const float r = 0.006f;
+    o.box("Body", -r, -r, -0.05f, r, r, 0.055f);
+    o.box("Grip", -r - 0.001f, -r - 0.001f, -0.045f, r + 0.001f, r + 0.001f, -0.015f);
+    o.box("Point", -0.0035f, -0.0035f, PEN_TIP_Z, 0.0035f, 0.0035f, -0.05f);
+    o.box("Band", -r - 0.0005f, -r - 0.0005f, 0.055f, r + 0.0005f, r + 0.0005f, 0.06f);
+    o.box("Eraser", -r + 0.0005f, -r + 0.0005f, 0.06f, r - 0.0005f, r - 0.0005f, PEN_BACK_Z);
+    Files f;
+    f["model.obj"] = o.text();
+    f["model.mtl"] = bytesOf("newmtl Body\nKd 0.92 0.92 0.94\nnewmtl Grip\nKd 0.12 0.12 0.14\nnewmtl Point\nKd 0.1 0.1 0.1\n"
+                             "newmtl Band\nKd 0.75 0.75 0.78\nnewmtl Eraser\nKd 0.95 0.45 0.5\n");
+    f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Pen", "grab": true, "pen": true})");
     return writeZip(f);
 }
 

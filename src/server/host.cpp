@@ -42,16 +42,12 @@ bool Host::loadLevel(const std::string& path, std::string& error) {
     ground_ = Ground(), flat_ = true;
     if (!path.empty()) {   // the level: into the assets, by its hash
         std::vector<uint8_t> bytes;
-        Model m;
         if (!packModelFile(path, bytes, error)) return error = "can't read the level " + path + ": " + error, false;
-        if (!loadModel(bytes, m, error, {}, true)) return error = "the level: " + error, false;
+        Model full;   // (read once: checked, and what props fall onto, the level's floors)
+        if (!loadModel(bytes, full, error)) return error = "the level: " + error, false;
         levelHash_ = assets::put(bytes);
         levelSize_ = bytes.size();
-        {   // what props fall onto: the level's floors
-            Model full;
-            std::string gerr;
-            if (loadModel(bytes, full, gerr)) ground_.build(full), flat_ = false;
-        }
+        ground_.build(full), flat_ = false;
         // its entities and scripts: run here, for everyone
         std::map<std::string, std::vector<uint8_t>> files;
         std::string levelName, werr;
@@ -328,6 +324,8 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         break;
     }
     case Msg::PropPlace: onPropPlace(p, r); break;
+    case Msg::StrokeDraw: onStrokeDraw(p, r); break;
+    case Msg::StrokeErase: onStrokeErase(p, r); break;
     case Msg::PropMove: {
         const uint32_t id = r.u32();
         const Transform xf = readTransform(r);
@@ -392,6 +390,8 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         for (const auto& [id, x] : screens_) mine += x.owner == p.id;
         std::string why;
         if (!cfg_.policy.screens) why = "this host doesn't allow screens for everyone";
+        else if (sc.kind == ScreenKind::Mirror && !cfg_.policy.mirrors) why = "this host doesn't allow mirrors";
+        else if (sc.kind == ScreenKind::Browser && !cfg_.policy.browsers) why = "this host doesn't allow browsers";
         else if (uint32_t(mine) >= cfg_.policy.maxScreensPerPlayer) why = "you have as many screens up as this host allows";
         if (!why.empty()) {
             Writer w;
@@ -424,7 +424,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
             p.conn->send(Msg::ScreenMoved, w);
             break;
         }
-        if (mine) sc.id = id, sc.owner = it->second.owner, sc.shared = true, it->second = sc;
+        if (mine) sc.id = id, sc.owner = it->second.owner, sc.shared = true, sc.kind = it->second.kind, it->second = sc;   // (a mirror stays one)
         else {
             it->second.url = sc.url;
             if (log) log(p.name + " took a screen to " + sc.url);
@@ -595,6 +595,116 @@ void Host::introduce(Peer& to, const Peer& who) {
         if (pr.owner == who.id) sendProp(to, pr);
     for (const auto& [id, sc] : screens_)
         if (sc.owner == who.id) sendScreen(to, sc);
+    for (const auto& [id, s] : strokes_)   // (the strokes of their pens: those whose author they see too)
+        if (auto pr = props_.find(s.pen); pr != props_.end() && pr->second.owner == who.id) {
+            const Peer* author = find(s.author);
+            if (!author || author == &to || sees(to, *author)) sendStroke(&to, s, 0);
+        }
+}
+
+void Host::sendStroke(Peer* to, const Stroke& s, uint32_t first) {
+    const Peer* owner = nullptr;
+    if (auto pr = props_.find(s.pen); pr != props_.end()) owner = find(pr->second.owner);
+    const Peer* author = find(s.author);
+    for (uint32_t at = first; at < s.pts.size() || (at == 0 && s.pts.empty());) {   // (in pieces of 1000 points at most)
+        const uint32_t n = uint32_t(std::min<size_t>(1000, s.pts.size() - at));
+        Writer w;
+        w.u32(s.id), w.u32(s.pen), w.u32(s.author), w.u32(s.key), w.u32(s.rgba), w.f32(s.width), w.u32(at), w.u16(uint16_t(n));
+        for (uint32_t i = at; i < at + n; ++i) writeV3(w, s.pts[i]);
+        if (to) to->conn->send(Msg::StrokeGrow, w);
+        else
+            for (auto& q : peers_) {
+                if (q->stage != Peer::Joined || q->closing) continue;
+                if ((owner && owner != q.get() && !sees(*q, *owner)) || (author && author != q.get() && !sees(*q, *author))) continue;
+                q->conn->send(Msg::StrokeGrow, w);
+            }
+        if (n == 0) break;
+        at += n;
+    }
+}
+
+void Host::onStrokeDraw(Peer& p, Reader& r) {
+    const uint32_t pen = r.u32(), key = r.u32(), rgba = r.u32();
+    const float width = r.f32();
+    const uint16_t n = r.u16();
+    if (!r.ok || n == 0 || n > 512) return;
+    auto pr = props_.find(pen);
+    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id || !cfg_.policy.pens) return;   // (only with a pen in hand)
+    const V3 at = pr->second.xf.pos;
+    std::vector<V3> pts;
+    pts.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const V3 q = readV3(r);
+        const float dx = q.x - at.x, dy = q.y - at.y, dz = q.z - at.z;
+        if (std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && dx * dx + dy * dy + dz * dz < 9) pts.push_back(q);   // (near the pen)
+    }
+    if (!r.ok || pts.empty()) return;
+    size_t onPen = 0;
+    for (const auto& [id, s] : strokes_) onPen += s.pen == pen ? s.pts.size() : 0;
+    auto [it, fresh] = strokeOf_.try_emplace({pen, p.id, key}, 0);
+    if (fresh) {
+        Stroke s;
+        s.id = nextStroke_++, s.pen = pen, s.author = p.id, s.key = key;
+        s.rgba = rgba, s.width = std::clamp(std::isfinite(width) ? width : 0.006f, 0.001f, 0.05f);
+        it->second = s.id;
+        strokes_[s.id] = s;
+    }
+    Stroke& s = strokes_[it->second];
+    const size_t room = std::min({MAX_STROKE_POINTS - std::min(MAX_STROKE_POINTS, s.pts.size()), MAX_PEN_POINTS - std::min(MAX_PEN_POINTS, onPen),
+                                  MAX_ALL_POINTS - std::min(MAX_ALL_POINTS, strokePoints_)});
+    if (pts.size() > room) pts.resize(room);
+    if (pts.empty()) return;
+    const uint32_t first = uint32_t(s.pts.size());
+    s.pts.insert(s.pts.end(), pts.begin(), pts.end());
+    strokePoints_ += pts.size();
+    sendStroke(nullptr, s, first);
+}
+
+void Host::onStrokeErase(Peer& p, Reader& r) {
+    const uint32_t pen = r.u32();
+    const bool all = r.u8() != 0;
+    const uint16_t n = r.u16();
+    if (!r.ok || n > 4096) return;
+    auto pr = props_.find(pen);
+    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id) return;
+    std::vector<uint32_t> gone;
+    if (all) {   // every stroke drawn with this pen (the admin's: every stroke there is)
+        for (const auto& [id, s] : strokes_)
+            if (s.pen == pen || p.uuid == adminUuid_) gone.push_back(id);
+    } else {     // those its back touched: a stroke near the pen (as the host last had it)
+        const V3 at = pr->second.xf.pos;
+        for (int i = 0; i < n; ++i) {
+            const uint32_t id = r.u32();
+            auto it = strokes_.find(id);
+            if (!r.ok || it == strokes_.end()) break;
+            bool near = false;
+            for (const V3& q : it->second.pts) {
+                const float dx = q.x - at.x, dy = q.y - at.y, dz = q.z - at.z;
+                if (dx * dx + dy * dy + dz * dz < 0.5f * 0.5f) { near = true; break; }
+            }
+            if (near) gone.push_back(id);
+        }
+    }
+    eraseStrokes(gone);
+}
+
+void Host::eraseStrokes(const std::vector<uint32_t>& ids) {
+    std::vector<uint32_t> done;
+    for (uint32_t id : ids) {
+        auto it = strokes_.find(id);
+        if (it == strokes_.end()) continue;
+        strokePoints_ -= std::min(strokePoints_, it->second.pts.size());
+        strokeOf_.erase({it->second.pen, it->second.author, it->second.key});
+        strokes_.erase(it);
+        done.push_back(id);
+    }
+    for (size_t at = 0; at < done.size(); at += 4096) {
+        const size_t n = std::min<size_t>(4096, done.size() - at);
+        Writer w;
+        w.u16(uint16_t(n));
+        for (size_t i = at; i < at + n; ++i) w.u32(done[i]);
+        toAll(Msg::StrokeGone, w);
+    }
 }
 
 void Host::sendScreen(Peer& to, const Screen& sc) {
@@ -841,7 +951,13 @@ void Host::assetArrived(Peer& p, const std::string& hash) {
         return true;
     });
     for (const PendingProp& pp : ready) {
-        const std::string why = ok ? checkProp(cfg_.policy, s, pp.xf.scale) : "the model can't be read: " + err;
+        std::string why = ok ? checkProp(cfg_.policy, s, pp.xf.scale) : "the model can't be read: " + err;
+        if (why.empty() && !cfg_.policy.pens) {   // (a pen: not here)
+            std::vector<uint8_t> bytes, forma;
+            std::vector<std::pair<std::string, std::string>> scripts;
+            PropConfig pc;
+            if (assets::get(hash, bytes) && readProp(bytes, pc, forma, scripts) && pc.pen) why = "this host doesn't allow pens";
+        }
         if (!why.empty()) {
             Writer w;
             w.u32(pp.request);
@@ -906,6 +1022,9 @@ void Host::recheck() {
     for (const auto& [id, pr] : props_)
         if (!checkProp(cfg_.policy, pr.stats, pr.xf.scale).empty()) gone.push_back(id);
     int over = 0;
+    if (!cfg_.policy.pens)   // (pens no longer allowed: taken away, their lines with them)
+        for (const auto& [id, pr] : props_)
+            if (pr.cfg.pen && std::find(gone.begin(), gone.end(), id) == gone.end()) gone.push_back(id);
     for (uint32_t id : gone) removeProp(id), ++over;
     // a player over the new count: their newest go
     std::map<uint32_t, std::vector<uint32_t>> byOwner;
@@ -915,6 +1034,10 @@ void Host::recheck() {
         while (ids.size() > cfg_.policy.maxPropsPerPlayer) removeProp(ids.back()), ids.pop_back();
     (void)over;
     std::map<uint32_t, std::vector<uint32_t>> screensOf;
+    std::vector<uint32_t> offKinds;   // (mirrors or browsers no longer allowed)
+    for (const auto& [id, sc] : screens_)
+        if ((sc.kind == ScreenKind::Mirror && !cfg_.policy.mirrors) || (sc.kind == ScreenKind::Browser && !cfg_.policy.browsers)) offKinds.push_back(id);
+    for (uint32_t id : offKinds) removeScreen(id);
     for (const auto& [id, sc] : screens_) screensOf[sc.owner].push_back(id);
     for (auto& [owner, ids] : screensOf)
         while (!ids.empty() && (!cfg_.policy.screens || ids.size() > cfg_.policy.maxScreensPerPlayer)) removeScreen(ids.back()), ids.pop_back();
@@ -957,6 +1080,10 @@ bool Host::removeProp(uint32_t id) {
     w.u32(id);
     toAll(Msg::PropGone, w, owner);
     props_.erase(it);
+    std::vector<uint32_t> drawn;   // (a pen's lines go with it)
+    for (const auto& [sid, s] : strokes_)
+        if (s.pen == id) drawn.push_back(sid);
+    eraseStrokes(drawn);
     return true;
 }
 

@@ -209,6 +209,8 @@ add_executable(spatia
   src/client/recorder.cpp
   src/client/previews.cpp
   src/client/world.cpp
+  src/client/pen.cpp
+  src/client/loading.cpp
   src/client/avatar.cpp
   src/client/render.cpp
   src/client/postfx.cpp

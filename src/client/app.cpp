@@ -383,34 +383,49 @@ void App::chooseSave(const std::string& title, const std::string& dir, const std
     picker.saveName = name;
 }
 
+// An instance of our own: its host started on a thread of its own (it reads the world: seconds, for a big one), the
+// loading screen up meanwhile; then we join it (updateLoading)
 bool App::startHost(const HostConfig& hc, bool singleplayer) {
     if (!me) return false;
     leave();
-    host = std::make_unique<Host>();
-    host->log = [this](const std::string& s) {
-        std::cout << "[host] " << s << "\n";
-        chatLog.push_back("* " + s);
-    };
+    startingHost_ = std::make_unique<Host>();
+    startingHost_->log = [](const std::string& s) { std::cout << "[host] " << s << "\n"; };   // (chat's once it runs: not from that thread)
     HostConfig c = hc;
     if (singleplayer) c.port = 0, c.lan = false, c.password.clear();
     singleplayer_ = singleplayer;
-    std::string err;
-    if (!host->start(c, err, singleplayer ? "127.0.0.1" : "0.0.0.0")) {
-        status = "can't host: " + err;
-        host.reset();
-        return false;
-    }
+    startingCfg_ = c, startingSingle_ = singleplayer;
+    startingLevel_ = c.level.empty() ? std::string() : fs::path(c.level).filename().string();
     if (!singleplayer) hostCfg = hc, hostCfg.save();
-    return join("127.0.0.1", host->port(), c.password);
+    Host* h = startingHost_.get();
+    const std::string bind = singleplayer ? "127.0.0.1" : "0.0.0.0";
+    hostStarting_ = std::async(std::launch::async, [h, c, bind] {
+        std::string err;
+        return h->start(c, err, bind) ? std::string() : (err.empty() ? std::string("it didn't start") : err);
+    });
+    closeAll();
+    updateLoading();
+    return true;
 }
 
+// Joining: the loading screen drawn first (reaching a host takes a moment, a few seconds when it isn't there), then
+// connectNow
 bool App::join(const std::string& addr, uint16_t port, const std::string& password) {
+    if (!me) return false;
+    pendingJoin_ = PendingJoin{addr, password, port, 0};
+    closeAll();
+    updateLoading();
+    return true;
+}
+
+bool App::connectNow(const std::string& addr, uint16_t port, const std::string& password) {
     if (!me) return false;
     session.blockList = peerBook.blocked();
     std::string err;
     if (!session.connect(addr, port, me->name, me->keyPath(), password, err)) {
         status = "can't reach " + addr + ":" + std::to_string(port) + ": " + err;
         if (host) host->stop(), host.reset();
+        loading = {};
+        if (screen != Page::World) closeAll(), openWindow("play");
         return false;
     }
     if (host) host->setAdmin(session.myUuid);
@@ -430,6 +445,7 @@ bool App::join(const std::string& addr, uint16_t port, const std::string& passwo
 }
 
 void App::leave(const std::string& why) {
+    cancelLoading();
     heightSent_ = -1, session.myHeightCm = 0;
     session.reset();
     if (host) host->stop(), host.reset();
@@ -796,7 +812,7 @@ Pose App::localPose() const {
     return p;
 }
 
-void App::grab(int hand) {
+void App::grab(int hand, uint32_t only) {
     if (held_[hand]) return;
     const Pose p = localPose();
     const vec3 at = v(p.handPos[hand]);
@@ -806,9 +822,13 @@ void App::grab(int hand) {
     for (const auto& [id, pr] : session.props) {
         if (pr.holder && pr.holder != session.myId) continue;
         auto g = modelFor(pr.hash);
-        if (!g) continue;
+        if (!g || (only && id != only)) continue;
         const mat4 xf = transformMat(pr.xf);
         float d;
+        if (only) {
+            best = id;
+            break;
+        }
         if (inVr()) {   // by the hand: what it is in (or nearly)
             const vec3 lo{g->model.min.x - HAND_REACH / pr.xf.scale, g->model.min.y - HAND_REACH / pr.xf.scale, g->model.min.z - HAND_REACH / pr.xf.scale};
             const vec3 hi{g->model.max.x + HAND_REACH / pr.xf.scale, g->model.max.y + HAND_REACH / pr.xf.scale, g->model.max.z + HAND_REACH / pr.xf.scale};
@@ -854,6 +874,13 @@ void App::grab(int hand) {
         vec3 at = v(hx.pos);
         if (isCamera(pr.hash))   // (a camera: held facing where we look, ahead of the hand, its screen to us)
             px.rot = hx.rot, at = at + qrot(hx.rot, {-0.06f, 0.07f, -0.16f});
+        if (isPen(pr.hash)) {    // (a pen: its tip where we look, a little ahead, slanting in from the lower right)
+            const vec3 eye = v(q.headPos);
+            const mat4 r = quatMat(q.headRot) * mat4::rotateY(0.35f) * mat4::rotateX(0.45f);
+            px.rot = quatFromMat(r);
+            at = eye + qrot(q.headRot, {0, 0, -0.42f}) - r.transformPoint({0, 0, PEN_TIP_Z}) * px.scale;
+            penFlipped_ = false;
+        }
         const mat4 rot = quatMat(px.rot);
         const vec3 rc = rot.transformPoint(c * px.scale);
         px.pos = {at.x - rc.x, at.y - rc.y, at.z - rc.z};
@@ -873,6 +900,12 @@ void App::release(int hand) {
 }
 
 void App::updateWorld(double dt) {
+    if (session.state() == Session::State::Joined)   // (our own mirrors and browsers: down when the host no longer allows them)
+        for (const Screen& sc : std::vector<Screen>(localScreens))
+            if ((sc.kind == ScreenKind::Mirror && !session.policy.mirrors) || (sc.kind == ScreenKind::Browser && !session.policy.browsers)) {
+                removeScreen(sc);
+                status = sc.kind == ScreenKind::Mirror ? "this instance doesn't allow mirrors" : "this instance doesn't allow browsers";
+            }
     // the level the host plays in, once its model is here
     const std::string want = session.levelHash;
     if (want != worldHash_) {
@@ -881,16 +914,33 @@ void App::updateWorld(double dt) {
             renderer_.setLights({});
             worldHash_ = want;
             feet_ = world_.spawn(&yaw_);
-        } else if (session.want(want)) {
-            std::vector<uint8_t> bytes;
-            std::string err;
-            if (assets::get(want, bytes) && world_.level(renderer_, bytes, err)) {
-                feet_ = world_.spawn(&yaw_);
-                touchingEntities_.clear();
-                if (!world_.name.empty()) chatLog.push_back("* " + world_.name);
+            if (session.state() == Session::State::Joined) worldReadyAt_ = now;
+        } else if (levelRead_ && levelRead_->hash == want) {   // read: built (on this thread: the GPU's), once the
+            if (++levelBuildFrames_ >= 2) {                       // loading screen has said so
+                std::shared_ptr<LevelRead> lr = std::move(levelRead_);
+                std::string err = lr->error;
+                if (lr->ok && world_.level(renderer_, lr->bytes, err, &lr->model)) {
+                    feet_ = world_.spawn(&yaw_);
+                    touchingEntities_.clear();
+                    if (!world_.name.empty()) chatLog.push_back("* " + world_.name);
+                }
+                else status = "the level can't be read: " + err, world_.flat();
+                worldHash_ = want;
+                worldReadyAt_ = now;
             }
-            else status = "the level can't be read: " + err, world_.flat();
-            worldHash_ = want;
+        } else if (levelReading_.valid()) {   // being read on a thread
+            if (levelReading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                std::shared_ptr<LevelRead> lr = levelReading_.get();
+                if (lr->hash == want) levelRead_ = lr, levelBuildFrames_ = 0;   // (else the world changed meanwhile: read again)
+            }
+        } else if (session.want(want)) {   // here: read on a thread (the loading screen goes on meanwhile)
+            levelReading_ = std::async(std::launch::async, [want] {
+                auto lr = std::make_shared<LevelRead>();
+                lr->hash = want;
+                if (!assets::get(want, lr->bytes)) lr->error = "it isn't in the cache";
+                else lr->ok = loadModel(lr->bytes, lr->model, lr->error);
+                return lr;
+            });
         }
     }
     // standing, falling
@@ -1037,7 +1087,7 @@ void App::updateWorld(double dt) {
     }
     if (chatLog.size() > 200) chatLog.erase(chatLog.begin(), chatLog.begin() + long(chatLog.size() - 200));
     for (auto& [id, peer] : session.peers) peerBook.get(peer.uuid).name = peer.name;
-    if (!shotOpen_.empty() && session.state() == Session::State::Joined) {
+    if (!shotOpen_.empty() && session.state() == Session::State::Joined && !loading.on) {
         for (const std::string& w : shotOpen_) openWindow(w);
         shotOpen_.clear();
     }
@@ -1047,11 +1097,36 @@ void App::updateWorld(double dt) {
         if (!once) setPosture(uint8_t(std::atoi(ps))), once = true;
     }
     if (const char* qt = std::getenv("SPATIA_SHOT_TAB"); qt && !cfg.screenshot.empty()) quickTab = std::atoi(qt);   // (dev aid: the quick panel's tab)
-    if (const char* ph = std::getenv("SPATIA_SHOT_PHOTO"); ph && !cfg.screenshot.empty() && session.state() == Session::State::Joined) {
+    if (const char* ph = std::getenv("SPATIA_SHOT_PHOTO"); ph && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static bool once = false;   // (dev aid: a picture put up as a photo before us)
         if (!once) choosePhoto(ph), placePropBytes(photoProp(photoImage, 0.8f), 1, "the photo"), once = true;
     }
-    if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined) {
+    if (std::getenv("SPATIA_SHOT_PEN") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        static int step = 0;   // (dev aid: a pen placed, picked up, a spiral drawn with it, the palette by us)
+        if (step == 0) placePropBytes(penProp(), 1, "a pen"), step = 1;
+        else if (step == 1 && !session.props.empty()) {
+            const Pose p = localPose();
+            const V3 at = session.props.begin()->second.xf.pos;
+            const float dx = at.x - p.headPos.x, dy = at.y - p.headPos.y, dz = at.z - p.headPos.z;
+            pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
+            grab(1, session.props.begin()->first), step = held_[1] ? 2 : 1;
+        } else if (step >= 2 && step < 40 && held_[1]) {   // (the pen in hand: a spiral before us, a colour each turn)
+            const Pose p = localPose();
+            const vec3 eye = v(p.headPos), fwd = normalize(vec3(qrot(p.headRot, {0, 0, -1}).x, 0, qrot(p.headRot, {0, 0, -1}).z));
+            const vec3 right = normalize(cross(fwd, {0, 1, 0}));
+            std::vector<V3> pts;
+            for (int i = 0; i < 40; ++i) {
+                const float t = float((step - 2) * 40 + i) / 1520.0f, a = t * 6 * 6.2832f, r = 0.05f + t * 0.35f;
+                const vec3 q = eye + fwd * (0.9f + t * 0.2f) + right * (std::cos(a) * r) + vec3(0, std::sin(a) * r - 0.1f, 0);
+                pts.push_back(V(q));
+            }
+            static const uint32_t colours[3] = {0xe53935ffu, 0x43a047ffu, 0x1e88e5ffu};
+            session.drawStroke(held_[1], 1000 + uint32_t(step - 2) / 13, colours[(step - 2) / 13], 0.008f, pts);
+            ++step;
+            if (std::string(std::getenv("SPATIA_SHOT_PEN")) == "moved") penPalPlaced_ = true, penPalOffset_ = vec3(0.2f, -0.12f, -0.55f);
+        }
+    }
+    if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static int step = 0;   // (dev aid: a camera placed, then picked up, its picture taken: its viewfinder seen)
         if (step == 0) placePropBytes(cameraProp(), 1, "a camera"), step = 1;
         else if (step == 1 && !session.props.empty()) {   // (looked at, then picked up)
@@ -1067,7 +1142,7 @@ void App::updateWorld(double dt) {
         static bool once = false;   // (dev aid: the chat's line clicked, the floating keyboard up for it; typed into once)
         if (!once) openWindow("chat"), gui_.focus("chat/line"), settings.keyboardDesktop = true, chatLine = "hello from the keys", once = true;
     }
-    if (const char* url = std::getenv("SPATIA_SHOT_BROWSER"); url && !cfg.screenshot.empty() && !browserShot_ && session.state() == Session::State::Joined) {
+    if (const char* url = std::getenv("SPATIA_SHOT_BROWSER"); url && !cfg.screenshot.empty() && !browserShot_ && session.state() == Session::State::Joined && !loading.on) {
         placeScreen(ScreenKind::Browser, false);   // (dev aid: a browser before us, at this page)
         if (!localScreens.empty()) localScreens.back().url = url;
         browserShot_ = true;
@@ -1087,13 +1162,13 @@ void App::updateWorld(double dt) {
         session.worldUse(world_.entityNamed(n));   // (dev aid: an entity pressed, to see it work)
         pressed_ = true;
     }
-    if (const char* f = std::getenv("SPATIA_SHOT_PROP"); f && !cfg.screenshot.empty() && session.state() == Session::State::Joined) {
+    if (const char* f = std::getenv("SPATIA_SHOT_PROP"); f && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static int stage = 0;   // (dev aid: a prop placed before us, up in the air; then, if asked, its first entity pressed)
         if (stage == 0) placeProp(f, 1), stage = 1;
         if (stage == 1 && shots_ > 100 && std::getenv("SPATIA_SHOT_PROPPRESS") && !session.props.empty())
             session.propUse(session.props.begin()->first, 0), stage = 2;
     }
-    if (mirrorOnJoin_ && session.state() == Session::State::Joined) {   // (dev aid: a mirror before us, then turned to face it)
+    if (mirrorOnJoin_ && session.state() == Session::State::Joined && !loading.on) {   // (dev aid: a mirror before us, then turned to face it)
         placeScreen(ScreenKind::Mirror, false);
         if (!localScreens.empty() && !std::getenv("SPATIA_SHOT_CLOSE")) localScreens.back().xf.pos.z -= 1.2f;   // (far enough to see all of us)
         if (!localScreens.empty() && std::getenv("SPATIA_SHOT_CLOSE")) localScreens.back().xf.pos.z += 0.9f;
@@ -1650,6 +1725,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         st.shaders = settings.showCustomShaders && session.policy.customShaders;
         renderer_.draw(*myAvatar_.gpu, myAvatar_.root(p), st);
     }
+    if (!shadow) drawPens();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawPointers();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawWindows3D();
 }
@@ -1881,6 +1957,8 @@ std::vector<Screen> App::allScreens() const {
 }
 
 void App::placeScreen(ScreenKind kind, bool forAll) {
+    if (session.state() == Session::State::Joined && !(kind == ScreenKind::Mirror ? session.policy.mirrors : session.policy.browsers))
+        return void(status = kind == ScreenKind::Mirror ? "this instance doesn't allow mirrors" : "this instance doesn't allow browsers");
     const Pose p = localPose();
     vec3 fwd = qrot(p.headRot, {0, 0, -1});
     fwd = normalize(vec3(fwd.x, 0, fwd.z));
@@ -1994,6 +2072,9 @@ void App::drawWindows2D(int sw, int sh) {
                               : screenAim_[2].part == SpBar || !browsers_.count(pointedScreen_) ? "drag to move it"
                               : "click to browse it; drag its bar to move it, its edges to size it",
                               theme::dim);
+            if (penHand() == 1)
+                painter_.text(float(sw) / 2 + 14, float(sh) / 2 + 8 + painter_.font().height(),
+                              "click: draw; hold right: rub out (3 quick: all); the palette: click a colour, drag its bar to move it", theme::dim);
             if (cameraHand() == 1)
                 painter_.text(float(sw) / 2 + 14, float(sh) / 2 + 8 + painter_.font().height(),
                               recCam_ ? "click to stop recording" : "click: a photo; hold: record; right click: turn it round", theme::dim);
@@ -2041,6 +2122,7 @@ void App::frame(double dt) {
     typed_ += vkTyped_, backspace_ = backspace_ || vkBack_, enter_ = enter_ || vkEnter_, tab_ = tab_ || vkTab_;
     vkTyped_.clear(), vkBack_ = vkEnter_ = vkTab_ = false;
     input(dt);
+    if (screen == Page::World) updatePen(dt);
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
             if (!vr_->hands[s2].stickClick) {   // (let go: a short click crouches, or stands up again)
@@ -2063,6 +2145,7 @@ void App::frame(double dt) {
         static int frames = 0;
         if (++frames == levelShot) levelView();
     }   // (Settings' "Level the view": after a moment to look ahead)
+    updateLoading();
     if (host) host->tick(now);
     session.tick(now);
     if (screen == Page::World) updateWorld(dt), updateVoice(), updateBrowsers();

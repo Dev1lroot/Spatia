@@ -66,7 +66,9 @@ shaders/*.glsl    its custom surface shader, if it has one
                "scatter":   [{ "shape": "rock", "density": 0.5, "size": [0.12, 0.5], "sink": 0.35, "clump": 0.4,
                                "clumpScale": 3, "seed": 11, "tint": [r, g, b] }],
                "props":     [{ "generator": "Tree Generator", "kind": "Conifer", "density": 4, "size": [0.75, 1.3],
-                               "variants": 6, "seed": 3 }],
+                               "variants": 6, "seed": 3, "random": [false, false, true], "angle": [0, 0, 180],
+                               "followGround": false, "collides": false },
+                             { "component": "uid", "density": 2, "size": [0.8, 1.2], "seed": 5, ... }],
                "variation": { "tiles": true, "seed": 7, "tint": 0.35, "scale": 9 } },
   "shaderOn": true, "shaderFile": "shaders/a1b2.glsl", "shaderProps": { "name": [x, y, z, w] },
   "graph": { "nodes": [{ "id": 1, "type": "output", "x": 120, "y": 0, "values": [[r, g, b, a], ...], "options": {...} }, ...],
@@ -98,8 +100,12 @@ core/SurfaceGen: integer hashing, never the order things are drawn in, so every 
 
 - `props`: what the Surface Painter plants where the surface is painted (trees, bushes, boulders, crystals): a
   generator plugin's (Forma's Draw > Nature) `kind`, `density` a hundred square metres, `size` times its own, made in
-  `variants` components every planted one shares. Once planted they are plain instances in the body (their
-  components' `extra` keep `{"surfaceProp": "Tree Generator|Conifer|3001"}`, so painting again replants them):
+  `variants` components every planted one shares; or a `component` of the model (by its uid) as it is. Each is
+  turned about X, Y and Z (Z up), in that order: where `random`, by up to plus or minus `angle` degrees, else by exactly
+  `angle` (a tree: random about Z only, so it stands up); `followGround` then stands it square to the slope;
+  `collides`: walked on and into. Left out: random about Z, by up to 180; `collides` for the Rock Generator's. Once planted they are plain instances in the body (their
+  components' `extra` keep `{"surfaceProp": "Tree Generator|Conifer|3001"}`, and each planted one's entity names the
+  surface, `"targetname": "surface:Pine Forest"`, so painting again replants them):
   readers need nothing else, and ignore `props`.
 
 `surfaceOnly`: only its surface, never a colour over the face: a **surface** (the Surface Painter's: grass, tall grass,

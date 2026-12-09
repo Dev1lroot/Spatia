@@ -152,6 +152,9 @@ public:
     void heading(const std::string& s);
     void label(const std::string& s, Rgba c = theme::text);
     void note(const std::string& s, Rgba c = theme::dim);   // (wraps)
+    // a progress bar, the column's width: done 0 .. 1; < 0 how far isn't known (a piece of it sweeps across)
+    void progress(float done, float height = 12);
+    void backdrop(Rgba c);   // the whole window filled (an overlay's background)
     bool button(const std::string& s, bool enabled = true, Rgba face = theme::button);
     // a big button (the menus'): easy to see, easy to hit with a ray; its label and, under it, what it does
     bool bigButton(const std::string& s, const std::string& what = "", bool enabled = true, Rgba face = theme::button);

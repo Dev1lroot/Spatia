@@ -16,7 +16,8 @@ namespace spatia {
 class World {
 public:
     void flat();
-    bool level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error);
+    // (read: the model loadModel made of these bytes already, on another thread: only the rest is done here)
+    bool level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error, Model* read = nullptr);
     // a .prop's model with its entities (drawn where the prop is, its lights its own business: none set)
     bool prop(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error);
     bool isFlat() const { return !gpu_; }

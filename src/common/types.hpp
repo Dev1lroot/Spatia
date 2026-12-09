@@ -84,6 +84,9 @@ struct Policy {
     // floating screens (mirrors, browsers) players put up for everyone
     bool screens = true;
     uint32_t maxScreensPerPlayer = 3;
+    // what players may use at all (off: none, shared or their own, and those up are taken down)
+    bool mirrors = true, browsers = true;
+    bool pens = true;                     // 3D pens (props, so "props" too): drawing in the air
     // both
     bool customShaders = false;           // models' own shaders run (off: their materials drawn plainly)
     bool avatarScripts = true;            // avatars' own scripts run (sandboxed JavaScript: tails, ears, faces)

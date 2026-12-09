@@ -71,6 +71,23 @@ tallest (`avatarHeightCm`), from the model's own height as made. It tells everyo
 avatar is shown at with `PeerHeight` (u32 id, f32 cm). It tells them again when the avatar or the limits change,
 and to each player who joins. Protocol 5 added these and the limits to the policy.
 
+## Pens
+
+A pen is a prop whose prop.json says `"pen": true` (the policy's `pens` and `props` both on). The one who holds it
+(`PropMove`) draws and rubs out with it; the host keeps the lines while the pen is there:
+
+- `StrokeDraw` (C->S: u32 pen, u32 the player's own number for the line, u32 rgba, f32 width in metres, u16 n, n
+  points): points added to that line (a new number: a new line). Points more than 3 m from the pen are dropped; a
+  line holds 4096 points at most, a pen's lines 15000, the host's 60000.
+- `StrokeGrow` (S->C: u32 line id, u32 pen, u32 author, u32 their number, u32 rgba, f32 width, u32 the first point's
+  index, u16 n, n points), to those who see the pen's owner and the author; on joining, each pen's lines.
+- `StrokeErase` (C->S: u32 pen, u8 all, u16 n, n line ids): the lines its back touched (each within 0.5 m of the
+  pen), or all drawn with it (the admin's: every line).
+- `StrokeGone` (S->C: u16 n, n line ids). A pen taken away takes its lines.
+
+Protocol 11 added these, and `mirrors`, `browsers` and `pens` at the end of the policy: off, the host turns new ones
+down and takes those up away (a player's own mirrors and browsers, which never reach the host, its client takes down).
+
 ## The world changed
 
 The admin may move everyone to another world while they are there (World > Change the world). The host reads the new

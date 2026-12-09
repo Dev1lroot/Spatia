@@ -33,7 +33,8 @@ static void printPolicy(const Policy& p) {
                 humanBytes(p.maxPropBytes).c_str(), p.maxPropTriangles, p.maxPropSize.x, p.maxPropSize.z, p.maxPropSize.y,
                 p.maxPropsPerPlayer);
     std::printf("custom shaders %s\n", p.customShaders ? "on" : "off");
-    std::puts("(set keys: name players avatars avatar-mb avatar-tris props prop-mb prop-tris prop-size LxWxH prop-count shaders)");
+    std::printf("mirrors %s, browsers %s, pens %s\n", p.mirrors ? "on" : "off", p.browsers ? "on" : "off", p.pens ? "on" : "off");
+    std::puts("(set keys: name players avatars avatar-mb avatar-tris props prop-mb prop-tris prop-size LxWxH prop-count shaders mirrors browsers pens)");
 }
 
 static bool setKey(Policy& p, const std::string& k, const std::string& v) {
@@ -49,6 +50,9 @@ static bool setKey(Policy& p, const std::string& k, const std::string& v) {
         else if (k == "prop-tris") p.maxPropTriangles = uint32_t(std::stoul(v));
         else if (k == "prop-count") p.maxPropsPerPlayer = uint32_t(std::stoul(v));
         else if (k == "shaders") p.customShaders = on();
+        else if (k == "mirrors") p.mirrors = on();
+        else if (k == "browsers") p.browsers = on();
+        else if (k == "pens") p.pens = on();
         else if (k == "prop-size") {   // L x W x H: length (depth, z), width (x), height (y)
             float l, w, h;
             if (std::sscanf(v.c_str(), "%fx%fx%f", &l, &w, &h) != 3) return false;

@@ -70,7 +70,7 @@ world. `assets/worlds/test` is a test world; see [docs/packaging.md](packaging.m
 ## In the world
 
 Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the avatar browser, or its settings),
-**Place** (a grid of mirrors, browsers, photos, the camera, props and models), **World** (about it; for its admin, the
+**Place** (a grid of mirrors, browsers, photos, the camera, 3D pens, props and models), **World** (about it; for its admin, the
 one hosting: World settings, Change the world, and kick and ban in People), **Settings**, **Chat**, **Quit**.
 
 **The quick panel** (Q; VR: the right lower button) holds the avatar's **Emotions**, the **Poses** (P opens it on
@@ -90,6 +90,16 @@ leaves it open for the next.
   Settings > Video > Detail > Camera resolution says (720p, 1080p, 1440p). On the desktop it is held ahead of you, where you look, and a right click turns it round
   (a picture of yourself). A recording goes on while it is there, held or not; F9 stops it as any recording. Any
   `.prop` with `"camera": true` works the same way (docs/packaging.md).
+- **3D pens.** Place > 3D Pen puts up a pen anyone may pick up and draw in the air with; everyone sees the lines.
+  Holding it, the tip draws (desktop: click and move the view, the tip at the crosshair; VR: the trigger of the hand
+  that holds it). Its back rubs out what it touches: on the desktop hold the right button (the pen turns round), in VR
+  pull the trigger with the back on a line. Three quick clicks (the right button; VR: the trigger) rub out all the pen
+  drew (the admin's: everything drawn). The lines are flat ribbons that turn to face whoever looks at them, light to
+  draw however many there are. While you hold one a palette of colours and three widths floats with you, low on your
+  left at first: a little window, moved by its title bar (VR: point either hand at the bar and hold the trigger;
+  desktop: aim at the bar and drag), and it stays where you put it as you walk and turn. Choose a colour by touching
+  it with the tip (VR) or aiming at it and clicking (desktop). A pen's lines go when the pen does. Any `.prop` with
+  `"pen": true` is a pen.
 
 - **Bring models.** Place a model (`.prop`, `.scena`, `.forma`, `.fbx`, `.obj`, `.gltf`, `.glb`) before you. Its bytes go to
   the host, which checks them against its limits and passes them to everyone. Pick it up with a hand (VR: grip;
@@ -149,6 +159,8 @@ leaves it open for the next.
     can only place small things), how many each;
   - custom shaders (Forma's surface shaders) and avatar scripts on or off;
   - screens for everyone on or off, and how many each player may put up;
+  - mirrors, browsers and 3D pens on or off: off, none may be used, even a player's own, and those up come down
+    (a pen's lines with it);
   - the password;
   - kick and ban (by signature), unban, take away any model;
   - another world for everyone there (World > Change the world).
@@ -228,5 +240,6 @@ and the hips bob; on the desktop the arms swing too.
 | chat | T | Menu > Chat |
 | emotions, poses, toggles (the quick panel) | Q (P: on the poses), 1 .. 9 the first emotions | right lower button (A) |
 | a held camera | click: a photo; hold: record; right click: turn it round | the holding hand's trigger: a photo; hold: record |
+| a held 3D pen | click: draw; hold right: rub out (3 quick: all); click the palette: a colour; drag its bar: move it | trigger: draw (its back on a line: rub out; 3 quick: all); the tip on the palette: a colour; a ray on its bar, trigger held: move it |
 | level the view (lying down, reclining) | | hold the right thumbstick pressed 1 s (the left one: put it back) |
 | the characters' circle | Left / Right | right stick |

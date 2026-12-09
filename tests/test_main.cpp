@@ -1589,6 +1589,107 @@ static void testMadeProps() {
     CHECK(!checkPackage(writeZip(f)).ok());
 }
 
+
+static void testPens() {
+    // a pen: placed, held, drawn with (the other player sees the line grow), rubbed out by its back, cleared by three
+    // clicks; the host's switches take pens, mirrors and browsers away
+    const std::vector<uint8_t> pen = penProp();
+    PropConfig pc;
+    std::vector<uint8_t> forma;
+    std::vector<std::pair<std::string, std::string>> scripts;
+    CHECK(readProp(pen, pc, forma, scripts) && pc.pen && !pc.camera && pc.grab);
+    CHECK(checkPackage(pen).ok());
+    {   // the policy's new switches, over the wire
+        Policy p;
+        p.mirrors = false, p.pens = false;
+        Writer w;
+        p.write(w);
+        Reader r(w.buf);
+        Policy q;
+        CHECK(q.read(r) && !q.mirrors && q.browsers && !q.pens);
+    }
+    const std::string dir = (fs::temp_directory_path() / ("spatia-pen-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined; }));
+    Transform xf;
+    xf.pos = {0, 1.2f, -0.5f};
+    sa.placeProp(pen, xf);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sa.props.empty() && !sb.props.empty(); }));
+    const uint32_t id = sa.props.begin()->first;
+    // not in hand: drawing does nothing
+    sa.drawStroke(id, 1, 0xff0000ffu, 0.01f, {{0, 1.2f, -0.5f}, {0.1f, 1.2f, -0.5f}});
+    pump(host, {&sa, &sb}, [] { return false; }, 0.3);
+    CHECK(sb.strokes.empty());
+    sa.moveProp(id, xf, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[id].holder == sa.myId; }));
+    sa.drawStroke(id, 1, 0xff0000ffu, 0.01f, {{0, 1.2f, -0.5f}, {0.1f, 1.2f, -0.5f}});
+    sa.drawStroke(id, 1, 0xff0000ffu, 0.01f, {{0.2f, 1.25f, -0.5f}, {50, 1, 1}});   // (the last far from the pen: left out)
+    sa.drawStroke(id, 2, 0x00ff00ffu, 0.004f, {{0, 1.4f, -0.5f}, {0, 1.5f, -0.5f}});
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 2; }));
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& [sid, s] : sb.strokes)
+            if (s.key == 1 && s.pts.size() == 3 && s.rgba == 0xff0000ffu && s.author == sa.myId) return true;
+        return false;
+    }));
+    // B can't draw with a pen A holds, nor rub out with it
+    sb.drawStroke(id, 7, 0xffffffffu, 0.01f, {{0, 1.2f, -0.4f}});
+    uint32_t first = 0;
+    for (const auto& [sid, s] : sa.strokes)
+        if (s.key == 1) first = sid;
+    sb.eraseStrokes(id, {first}, false);
+    pump(host, {&sa, &sb}, [] { return false; }, 0.3);
+    CHECK(sa.strokes.size() == 2 && host.strokeCount() == 2);
+    // its back touched one: gone for both
+    sa.eraseStrokes(id, {first}, false);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.strokes.size() == 1 && sb.strokes.size() == 1; }));
+    // three clicks: all it drew
+    sa.drawStroke(id, 3, 0x0000ffffu, 0.01f, {{0, 1.0f, -0.5f}});
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 2; }));
+    sa.eraseStrokes(id, {}, true);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.strokes.empty() && sb.strokes.empty() && host.strokeCount() == 0; }));
+    // a line, then pens switched off: the pen goes, its line with it; a new one is turned down
+    sa.drawStroke(id, 4, 0x0000ffffu, 0.01f, {{0, 1.0f, -0.5f}});
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 1; }));
+    Policy pol = sb.policy;
+    pol.pens = false;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props.empty() && sb.props.empty() && sb.strokes.empty() && !sb.policy.pens; }));
+    sa.placeProp(pen, xf);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& e : sa.events)
+            if (e.text.find("pens") != std::string::npos) return true;
+        return false;
+    }));
+    // mirrors switched off: a shared mirror comes down, a new one is turned down; a browser still goes up
+    pol.pens = true;
+    host.setPolicy(pol);
+    Screen m;
+    m.kind = ScreenKind::Mirror;
+    sa.placeScreen(m);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1; }));
+    pol.mirrors = false;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.empty() && !sb.policy.mirrors; }));
+    sa.placeScreen(m);
+    Screen br;
+    br.kind = ScreenKind::Browser, br.url = "https://example.org";
+    sa.placeScreen(br);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1 && sb.screens.begin()->second.kind == ScreenKind::Browser; }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] pens\n");
+}
+
 int main() {
     testRayPick();
     testCollisionAndSpawns();
@@ -1605,6 +1706,7 @@ int main() {
     testPackaging();
     testWorldSession();
     testPropSession();
+    testPens();
     testMadeProps();
     testLipsync();
     testModels();

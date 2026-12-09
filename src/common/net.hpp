@@ -9,7 +9,7 @@
 
 namespace spatia {
 
-constexpr uint32_t PROTOCOL_VERSION = 10;   // (2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
+constexpr uint32_t PROTOCOL_VERSION = 11;   // (11: pens' strokes; mirrors, browsers and pens in the policy. 2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
 constexpr uint16_t DEFAULT_PORT = 27770;
 constexpr uint16_t LAN_DISCOVERY_PORT = 27771;
 constexpr size_t ASSET_CHUNK = 256 * 1024;   // an asset (an avatar, a prop, the level) goes in pieces this big
@@ -74,6 +74,11 @@ enum class Msg : uint8_t {
     AvatarHeight,   // C->S  f32 cm: how tall the player wants their avatar (0: as made)
     PeerHeight,     // S->C  u32 id, f32 cm: how tall that avatar is shown (the host's limits applied; to its player too)
     LevelChange,    // S->C  str level hash ("" = the flat world), u64 its size: the admin changed the world
+    // ---- 3D pens (props with "pen": true): lines drawn in the air with the one in hand ----
+    StrokeDraw,     // C->S  u32 pen prop id, u32 your stroke number, u32 rgba, f32 width, u16 n, n x V3: points added to it
+    StrokeGrow,     // S->C  u32 stroke id, u32 pen, u32 author, u32 their stroke number, u32 rgba, f32 width, u32 first, u16 n, n x V3
+    StrokeErase,    // C->S  u32 pen (in hand), u8 all (1: every stroke drawn with it), u16 n, n x u32 stroke ids (touched by its back)
+    StrokeGone,     // S->C  u16 n, n x u32 stroke ids
 };
 
 struct Writer {

@@ -95,7 +95,17 @@ public:
     void board(const mat4& xf, const float color[4], Round rd = {});
     // triangles (three points each, in the world) in one flat colour, see-through, over everything drawn (no depth
     // test): a poser's bones and its handles
-    void overlay(const std::vector<vec3>& tris, const float color[4]);        // a flat colour on that quad, seen from both sides
+    void overlay(const std::vector<vec3>& tris, const float color[4]);
+    // pens' lines: flat ribbons turned to face the eye (made so in the vertex shader: 2 vertices a point, 2 triangles
+    // a piece), round dots at their ends; unlit, the colour chosen as it is. A vertex: its point on the line, the
+    // line's way there (0: a dot, square to the eye), its corner (across -1 .. 1, along: a dot's -1 .. 1, else 0), half
+    // the width. Sent to the GPU again only when `revision` is not the last one drawn (the same lines in every pass and
+    // eye of a frame). slot: 0 everyone's lines, 1 the one we are drawing (small, made again as it grows)
+    struct StrokeVertex {
+        float pos[3], dir[3], corner[2], half;
+        uint8_t color[4];
+    };
+    void strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot = 0);
     // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
     void mirror(GLuint tex, const mat4& xf, Round rd = {});
     const View& view() const { return v_; }
@@ -123,6 +133,9 @@ private:
     float clip_[4] = {0, 0, 0, 0};
     bool clipOn_ = false;
     GLuint overlayProg_ = 0, overlayVao_ = 0, overlayVbo_ = 0;
+    GLuint strokeProg_ = 0, strokeVao_[2] = {0, 0}, strokeVbo_[2] = {0, 0}, strokeEbo_[2] = {0, 0};
+    uint32_t strokeRev_[2] = {~0u, ~0u};
+    GLsizei strokeCount_[2] = {0, 0};
     GLuint mirrorProg_ = 0, skyProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
     std::shared_ptr<GpuModel> cube_;
     View v_;

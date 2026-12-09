@@ -39,6 +39,12 @@ public:
         Transform xf;
         uint32_t holder = 0;
     };
+    // a line drawn in the air with a pen (the host's, by its id; ours too, once the host has it)
+    struct Stroke {
+        uint32_t pen = 0, author = 0, key = 0, rgba = 0xffffffff;
+        float width = 0.006f;
+        std::vector<V3> pts;
+    };
     struct Event {
         enum Kind { Chat, Info, Error } kind;
         std::string text;
@@ -65,6 +71,8 @@ public:
     std::map<uint32_t, Peer> peers;
     std::map<uint32_t, Prop> props;
     std::map<uint32_t, Screen> screens;   // the shared ones (everyone's)
+    std::map<uint32_t, Stroke> strokes;   // pens' lines
+    uint32_t strokesRevision = 0;         // (changed whenever they are: the game makes their mesh again)
     std::vector<std::pair<uint32_t, EntityPose>> worldPoses;   // the world's entities moved (taken by the game)
     struct PropPose {
         uint32_t prop = 0, entity = 0;
@@ -89,6 +97,10 @@ public:
     void updateScreen(const Screen& sc);
     void removeScreen(uint32_t id);
     void worldUse(int entity);
+    // a pen in hand (its prop id): points added to our stroke `key` (a number of ours, new for each line), and
+    // strokes rubbed out (all: every one drawn with it)
+    void drawStroke(uint32_t pen, uint32_t key, uint32_t rgba, float width, const std::vector<V3>& pts);
+    void eraseStrokes(uint32_t pen, const std::vector<uint32_t>& ids, bool all);
     void propUse(uint32_t prop, int entity);   // a .prop's button pressed
     void setHeight(float cm);                  // how tall I want my avatar (0: as made); the host answers with myHeightCm
     float myHeightCm = 0;                      // (the host's word on mine; 0 not yet told)

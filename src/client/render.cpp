@@ -1,5 +1,6 @@
 #include "client/render.hpp"
 #include "engine/image.hpp"
+#include <iostream>
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -453,6 +454,47 @@ out vec4 fragColor;
 void main() { fragColor = uColor; }
 )";
 
+const char* STROKE_VS = R"(#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aDir;
+layout(location = 2) in vec3 aCorner;   // (across, along, half the width)
+layout(location = 3) in vec4 aColor;
+uniform mat4 uViewProj;
+uniform vec4 uClip;
+uniform vec3 uEye;
+out vec2 vUv;
+out vec4 vColor;
+void main() {   // a ribbon (or a dot) turned to face the eye
+    vec3 toEye = uEye - aPos;
+    toEye = length(toEye) > 1e-5 ? normalize(toEye) : vec3(0.0, 0.0, 1.0);
+    vec3 along, across;
+    if (dot(aDir, aDir) > 1e-10) {
+        along = normalize(aDir);
+        across = cross(along, toEye);
+        across = dot(across, across) > 1e-8 ? normalize(across) : vec3(0.0, 1.0, 0.0);
+    } else {
+        across = cross(abs(toEye.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), toEye);
+        across = normalize(across);
+        along = cross(toEye, across);
+    }
+    vec3 p = aPos + (across * aCorner.x + along * aCorner.y) * aCorner.z + toEye * 0.0005;
+    vUv = aCorner.xy;
+    vColor = aColor;
+    gl_ClipDistance[0] = dot(vec4(p, 1.0), uClip);
+    gl_Position = uViewProj * vec4(p, 1.0);
+}
+)";
+const char* STROKE_FS = R"(#version 330 core
+in vec2 vUv;
+in vec4 vColor;
+out vec4 fragColor;
+void main() {   // flat, the colour chosen; a dot round; the edges a touch darker, so a line over a line still shows
+    float r = dot(vUv, vUv);
+    if (r > 1.0) discard;
+    fragColor = vec4(vColor.rgb * (1.0 - 0.18 * r * r), 1.0);
+}
+)";
+
 const char* PANEL_VS = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj;
@@ -594,6 +636,11 @@ bool Renderer::init() {
     panelProg_ = tryProgram(PANEL_VS, PANEL_FS);
     mirrorProg_ = tryProgram(MIRROR_VS, MIRROR_FS);
     overlayProg_ = tryProgram(OVERLAY_VS, OVERLAY_FS);
+    {
+        std::string slog;
+        strokeProg_ = tryProgram(STROKE_VS, STROKE_FS, &slog);
+        if (!strokeProg_) std::cerr << "[render] the pens' lines' shader: " << slog << "\n";
+    }
     shadowProg_ = tryProgram(MESH_VS, SHADOW_FS);
     if (!shadowProg_) std::fprintf(stderr, "the shadow shader doesn't compile: no shadows\n");
     if (!skyProg_ || !floorProg_ || !panelProg_ || !mirrorProg_ || !program("")) return false;
@@ -1149,6 +1196,45 @@ void Renderer::overlay(const std::vector<vec3>& tris, const float color[4]) {
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
+}
+
+void Renderer::strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot) {
+    if (shadowPass_ || !strokeProg_ || slot < 0 || slot > 1) return;
+    if (!strokeVao_[slot]) {
+        glGenVertexArrays(1, &strokeVao_[slot]);
+        glGenBuffers(1, &strokeVbo_[slot]);
+        glGenBuffers(1, &strokeEbo_[slot]);
+        glBindVertexArray(strokeVao_[slot]);
+        glBindBuffer(GL_ARRAY_BUFFER, strokeVbo_[slot]);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, strokeEbo_[slot]);
+        const GLsizei st = sizeof(StrokeVertex);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(StrokeVertex, pos));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(StrokeVertex, dir));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(StrokeVertex, corner));   // (corner, half)
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, st, (void*)offsetof(StrokeVertex, color));
+        glBindVertexArray(0);
+    }
+    if (revision != strokeRev_[slot]) {
+        glBindVertexArray(strokeVao_[slot]);
+        glBindBuffer(GL_ARRAY_BUFFER, strokeVbo_[slot]);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(StrokeVertex)), verts.empty() ? nullptr : verts.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, strokeEbo_[slot]);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(tris.size() * 4), tris.empty() ? nullptr : tris.data(), GL_DYNAMIC_DRAW);
+        glBindVertexArray(0);
+        strokeCount_[slot] = GLsizei(tris.size() / 3 * 3), strokeRev_[slot] = revision;
+    }
+    if (!strokeCount_[slot]) return;
+    glUseProgram(strokeProg_);
+    setMat(strokeProg_, "uViewProj", v_.proj * v_.view);
+    glUniform4f(glGetUniformLocation(strokeProg_, "uClip"), clip_[0], clip_[1], clip_[2], clipOn_ ? clip_[3] : 1.0f);
+    glUniform3f(glGetUniformLocation(strokeProg_, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
+    glBindVertexArray(strokeVao_[slot]);
+    glDrawElements(GL_TRIANGLES, strokeCount_[slot], GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(0);
 }
 
 void Renderer::board(const mat4& xf, const float color[4], Round rd) {

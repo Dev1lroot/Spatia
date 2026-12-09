@@ -702,7 +702,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         int boneOffset = 0;                                                            // ...whose bones start here
         bool solid = true;                                                             // (it and all it is in collide)
         int root = -1, inst = -1;                                                      // (its top-level instance, and its own: the bake's charts' keys)
-        float far = 0;                                                                 // (func_detail: how far it is drawn, by its size; 0 always)
+        float reach = 0;                                                                 // (func_detail: how far it is drawn, by its size; 0 always)
     };
     std::vector<Placed> placed;
     // the baked shadows (Forma's Bake Shadows): each page's picture, and each face's chart, by (top-level instance,
@@ -761,7 +761,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         }
         if (top < 0) top = inst;
         placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f});
-        if (in.detail) placed.back().far = detailReach(defs[size_t(in.def)], xf);
+        if (in.detail) placed.back().reach = detailReach(defs[size_t(in.def)], xf);
         if (in.water && out.water.size() < 64) {   // (its top face: the water's outline and level)
             const MeshData& wm = defs[size_t(in.def)];
             ModelWater w;
@@ -945,11 +945,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     const forma::Color white(1, 1, 1);
                     for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
                         const Side& sd = s == 0 ? f.front : f.back;
-                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.far)}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.reach)}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
-                            nb.material = sd.material, nb.part = p.part, nb.solid = p.solid, nb.lightmap = page, nb.farCut = p.far;
+                            nb.material = sd.material, nb.part = p.part, nb.solid = p.solid, nb.lightmap = page, nb.farCut = p.reach;
                         }
                         ModelBatch& batch = out.batches[it->second];
                         const ModelMaterial* mat = sd.material >= 0 ? &out.materials[size_t(sd.material)] : nullptr;
@@ -964,11 +964,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                         Side ls = f.front;
                         ls.uv = false, ls.material = L;
                         const ModelMaterial* mat = &out.materials[size_t(L)];
-                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.far)}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.reach)}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
-                            nb.material = L, nb.part = p.part, nb.solid = p.solid, nb.layer = true, nb.lightmap = page, nb.farCut = p.far;
+                            nb.material = L, nb.part = p.part, nb.solid = p.solid, nb.layer = true, nb.lightmap = page, nb.farCut = p.reach;
                         }
                         ModelBatch& batch = out.batches[it->second];
                         for (const auto& tr : tl) {
@@ -1036,11 +1036,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 return mv;
             };
             auto batchFor = [&](int material, bool layer) -> ModelBatch& {
-                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.far)}, out.batches.size());
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.reach)}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
-                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.far;
+                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.reach;
                 }
                 return out.batches[it->second];
             };
@@ -1092,12 +1092,12 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 const int page = chart ? chart->page : -1;
                 auto& keyed = shell ? shellOf : batchOf;
                 // (detail: grass and layers seen to kGrassReach, strewn things to kThingsReach)
-                const float far = pc.kind == forma::SurfacePiece::Things && !pc.cards ? kThingsReach : kGrassReach;
-                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(far)}, out.batches.size());
+                const float reach = pc.kind == forma::SurfacePiece::Things && !pc.cards ? kThingsReach : kGrassReach;
+                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(reach)}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
-                    nb.material = pc.material, nb.part = p.part, nb.solid = solid, nb.lightmap = page, nb.shell = shell, nb.farCut = far;
+                    nb.material = pc.material, nb.part = p.part, nb.solid = solid, nb.lightmap = page, nb.shell = shell, nb.farCut = reach;
                 }
                 ModelBatch& batch = out.batches[it->second];
                 const ModelMaterial* mat = &out.materials[size_t(pc.material)];

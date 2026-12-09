@@ -22,6 +22,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <set>
 #include <string>
@@ -187,6 +188,25 @@ public:
 private:
     uint32_t nextScreen_ = 1;
     void sendScreen(Peer& to, const Screen& sc);
+    // pens' strokes: lines drawn in the air with a pen prop, kept while the pen is
+    struct Stroke {
+        uint32_t id = 0, pen = 0, author = 0, key = 0, rgba = 0;
+        float width = 0.006f;
+        std::vector<V3> pts;
+    };
+    std::map<uint32_t, Stroke> strokes_;
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> strokeOf_;   // (pen, author, their number) -> id
+    uint32_t nextStroke_ = 1;
+    size_t strokePoints_ = 0;
+    void onStrokeDraw(Peer& p, Reader& r);
+    void onStrokeErase(Peer& p, Reader& r);
+    void sendStroke(Peer* to, const Stroke& s, uint32_t first);   // (to null: all who see its pen's owner and its author)
+    void eraseStrokes(const std::vector<uint32_t>& ids);
+public:
+    // limits: points a stroke, a pen, the host
+    static constexpr size_t MAX_STROKE_POINTS = 4096, MAX_PEN_POINTS = 15000, MAX_ALL_POINTS = 60000;
+    size_t strokeCount() const { return strokes_.size(); }
+private:
     BanList bans_;
     std::map<std::string, ModelStats> statsCache_;
     std::string adminUuid_;

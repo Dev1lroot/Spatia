@@ -119,6 +119,9 @@ void Policy::write(Writer& w) const {
     w.u8(propScripts);
     w.f32(minAvatarCm);
     w.f32(maxAvatarCm);
+    w.u8(mirrors);
+    w.u8(browsers);
+    w.u8(pens);
 }
 
 bool Policy::read(Reader& r) {
@@ -140,6 +143,9 @@ bool Policy::read(Reader& r) {
     p.propScripts = r.u8() != 0;
     p.minAvatarCm = std::clamp(r.f32(), 10.0f, 2000.0f);
     p.maxAvatarCm = std::clamp(r.f32(), p.minAvatarCm, 2000.0f);
+    p.mirrors = r.u8() != 0;
+    p.browsers = r.u8() != 0;
+    p.pens = r.u8() != 0;
     if (!r.ok) return false;
     *this = p;
     return true;

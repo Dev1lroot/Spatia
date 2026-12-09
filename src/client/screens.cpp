@@ -102,6 +102,34 @@ void App::buildWindows() {
         if (dialogOpen()) g.note("A file dialog is open.", theme::dim);
     };
 
+    // ---- the loading screen: what is being waited for, and how far along ----
+    {
+        Window& lw = window("loading", "", 800, 600);
+        lw.frameless = true, lw.closable = false, lw.resizable = false;
+        if (loading.on && !lw.open) openWindow("loading");
+        if (!loading.on && lw.open) closeWindow("loading");
+    }
+    draw("loading", "", 800, 600, [&](Gui& g) {
+        const float W = window("loading", "", 0, 0).w, H = window("loading", "", 0, 0).h;
+        g.backdrop({0.06f, 0.07f, 0.09f, 0.97f});
+        const float cw = std::min(560.0f, W - 80);
+        g.at(W / 2 - cw / 2, H / 2 - 90, cw);
+        g.centered(loading.title);
+        g.space(10);
+        g.centered(loading.step, theme::dim);
+        g.space(6);
+        g.progress(loading.progress, 14);
+        if (loading.progress >= 0) g.centered(std::to_string(int(loading.progress * 100 + 0.5f)) + "%", theme::dim);
+        else g.space(18);
+        g.space(18);
+        g.at(W / 2 - 90, g.cursorY(), 180);
+        if (loading.canSkip) {
+            if (g.button("Go in now", true, theme::accent)) goInNow_ = true;
+        } else if (g.button("Cancel")) {
+            leave("cancelled");
+        }
+    });
+
     // ---- the characters' circle: its overlay ----
     {
         Window& hw = window("home", "", 800, 600);
@@ -514,6 +542,9 @@ void App::buildWindows() {
         g.check("Avatars' own scripts run (sandboxed JavaScript)", p.avatarScripts);
         g.check("Props' scripts run (on the host: buttons, lids)", p.propScripts);
         g.check("Players may put up screens for everyone", p.screens);
+        g.check("Mirrors (anyone's, their own too)", p.mirrors);
+        g.check("Browsers (anyone's, their own too)", p.browsers);
+        g.check("3D pens (drawing in the air)", p.pens);
         g.row(2);
         g.label("Most players", theme::dim);
         g.number("maxp", maxPlayers, 1, 256);
@@ -1080,6 +1111,7 @@ void App::buildWindows() {
         if (placeSearch.empty()) {
             cells.push_back({"@mirror", "Mirror", "a floating mirror", Icon::Mirror}), cells.push_back({"@browser", "Browser", "a web page", Icon::Browser});
             cells.push_back({"@photo", "Photo", "a picture of yours", Icon::Photo}), cells.push_back({"@camera", "Camera", "photos and videos", Icon::Camera});
+            cells.push_back({"@pen", "3D Pen", "draw in the air", Icon::Pen});
         }
         for (const LibItem& it : listed(LibKind::Prop, cfg.assetsDir, placeSearch, now)) cells.push_back({it.path, it.name, it.builtIn ? "the game's" : "yours", Icon::Box});
         int sel = -1;
@@ -1104,10 +1136,18 @@ void App::buildWindows() {
             g.note("A camera everyone sees. Hold it: click (VR: its hand's trigger) for a photo, hold a second to record, again to stop. "
                    "Its screen shows what it sees (only to you). Desktop: right click turns it round.", theme::dim);
             if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
+        } else if (placeSel == "@pen") {
+            g.note("A pen anyone may pick up and draw in the air with, the lines seen by everyone. Hold it: click (VR: the trigger) "
+                   "draws with its tip; hold the right button (VR: the trigger with its back on a line) to rub out with its back; "
+                   "three quick clicks rub out all it drew. A palette of colours and widths floats beside you while you hold it "
+                   "(VR: by your other hand, touch a colour with the tip; desktop: aim at one and click).", theme::dim);
+            if (!pol.props || !pol.pens) g.note("This instance doesn't allow pens.", theme::bad);
         } else if (screenKind) {
             g.note("It goes up just for you. On its title bar: the eye shows it to everyone (or hides it again), the lock "
                    "keeps its use to you, the pin keeps it from moving.", theme::dim);
             if (!pol.screens) g.note("This instance doesn't allow screens for everyone.", theme::dim);
+            if ((placeSel == "@mirror" && !pol.mirrors) || (placeSel == "@browser" && !pol.browsers))
+                g.note(placeSel == "@mirror" ? "This instance doesn't allow mirrors." : "This instance doesn't allow browsers.", theme::bad);
         } else {
             if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
             char lim[200];
@@ -1118,12 +1158,14 @@ void App::buildWindows() {
         }
         g.row(2);
         if (g.button("Back")) closeWindow("place");
-        if (g.button(placeSel == "@photo" ? "Choose a picture..." : "Place it before me", sel >= 0 && (screenKind || pol.props), theme::accent)) {
+        const bool allowed = placeSel == "@mirror" ? pol.mirrors : placeSel == "@browser" ? pol.browsers : placeSel == "@pen" ? pol.props && pol.pens : pol.props;
+        if (g.button(placeSel == "@photo" ? "Choose a picture..." : "Place it before me", sel >= 0 && allowed, theme::accent)) {
             if (placeSel == "@photo") closeAll(), openWindow("photo");
             else {
                 if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, false);
                 else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, false);
                 else if (placeSel == "@camera") placePropBytes(cameraProp(), 1, "a camera");
+                else if (placeSel == "@pen") placePropBytes(penProp(), 1, "a pen");
                 else placeProp(placeSel, propScale);
                 closeAll();
             }

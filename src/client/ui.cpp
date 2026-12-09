@@ -514,6 +514,24 @@ void Gui::label(const std::string& s, Rgba c) {
     advance(p_.lineH());
 }
 
+void Gui::progress(float done, float height) {
+    const float y = (cols_ ? rowY_ : y_) + 4, x = cx(), w = colW_;
+    p_.rect(x, y, w, height, theme::field);
+    if (done >= 0) {
+        p_.rect(x, y, w * std::clamp(done, 0.0f, 1.0f), height, theme::accent);
+    } else {
+        const float seg = w * 0.28f, t = float(std::fmod(in_.time * 0.6, 1.0));
+        const float a = x - seg + (w + seg) * t, b = a + seg;
+        const float l = std::max(a, x), r = std::min(b, x + w);
+        if (r > l) p_.rect(l, y, r - l, height, theme::accent);
+    }
+    advance(height + 8);
+}
+
+void Gui::backdrop(Rgba c) {
+    if (win_) p_.rect(0, 0, win_->w, win_->h, c);
+}
+
 void Gui::note(const std::string& s, Rgba c) {
     // words to the width, line by line
     std::string line, word;

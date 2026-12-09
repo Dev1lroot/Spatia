@@ -642,6 +642,7 @@ void HostConfig::fromJson(const json& j) {
         take(p, "propScripts", policy.propScripts);
         take(p, "screens", policy.screens);
         take(p, "maxScreensPerPlayer", policy.maxScreensPerPlayer);
+        take(p, "mirrors", policy.mirrors), take(p, "browsers", policy.browsers), take(p, "pens", policy.pens);
     }
 }
 json HostConfig::toJson() const {
@@ -654,7 +655,7 @@ json HostConfig::toJson() const {
               {"maxPropBytes", p.maxPropBytes}, {"maxPropTriangles", p.maxPropTriangles},
               {"maxPropSize", {p.maxPropSize.x, p.maxPropSize.y, p.maxPropSize.z}}, {"maxPropsPerPlayer", p.maxPropsPerPlayer},
               {"customShaders", p.customShaders}, {"avatarScripts", p.avatarScripts}, {"propScripts", p.propScripts}, {"screens", p.screens},
-              {"maxScreensPerPlayer", p.maxScreensPerPlayer}}}};
+              {"maxScreensPerPlayer", p.maxScreensPerPlayer}, {"mirrors", p.mirrors}, {"browsers", p.browsers}, {"pens", p.pens}}}};
 }
 void HostConfig::load() {
     json j;

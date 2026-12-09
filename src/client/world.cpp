@@ -84,11 +84,12 @@ bool World::prop(Renderer& r, const std::vector<uint8_t>& bytes, std::string& er
     return ok;
 }
 
-bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error) {
+bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error, Model* read) {
     const bool asProp = asProp_;
     flat();
     Model full;
-    if (!loadModel(bytes, full, error)) return false;
+    if (read) full = std::move(*read);
+    else if (!loadModel(bytes, full, error)) return false;
     const std::vector<ModelSpawn> spawnPoints = full.spawns;   // (full is taken apart below)
     water_ = full.water;
     // the level itself: the archive's, or the .forma as it is
