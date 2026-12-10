@@ -128,6 +128,7 @@ private:
     GLuint program(const std::string& surface);   // the mesh program with this surface shader ("": the plain one)
     std::map<std::string, GLuint> programs_;
     std::map<std::string, bool> broken_;
+    std::map<std::string, std::vector<forma::ShaderProp>> shaderProps_;   // (a custom shader's sliders, by its source)
     GLuint boneTex_ = 0;
     int boneTexRows_ = 0;
     float clip_[4] = {0, 0, 0, 0};

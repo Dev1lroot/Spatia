@@ -259,7 +259,14 @@ void main() {
         s.alpha = 1.0;
         s.normal = normalize(vNormal);
     }
+    // a material's own shader sees Forma's coordinates (Z up), as in Forma and Materia: the same code, the same look
+    s.worldPos = vec3(s.worldPos.x, -s.worldPos.z, s.worldPos.y);
+    s.normal = vec3(s.normal.x, -s.normal.z, s.normal.y);
+    s.viewDir = vec3(s.viewDir.x, -s.viewDir.z, s.viewDir.y);
     surface(s);
+    s.worldPos = vec3(s.worldPos.x, s.worldPos.z, -s.worldPos.y);
+    s.normal = vec3(s.normal.x, s.normal.z, -s.normal.y);
+    s.viewDir = vec3(s.viewDir.x, s.viewDir.z, -s.viewDir.y);
     if (s.alpha < (uCutout > 0.5 || layer ? 0.5 : 0.02)) discard;
     if (layer) s.alpha = 1.0;
     if (uFoliage > 0.5) s.normal = vec3(0.0, 1.0, 0.0);
@@ -1104,6 +1111,22 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                             m ? m->occlusionStrength : 1.0f);
             }
             glUniform1f(glGetUniformLocation(p, "_Time"), time_);
+            if (!shadowPass_ && st.shaders && m && m->shaderOn) {   // its own shader's sliders and colours: as set in Forma, else their default()
+                auto props = shaderProps_.find(m->shader);
+                if (props == shaderProps_.end()) props = shaderProps_.emplace(m->shader, forma::parseShaderProps(m->shader)).first;
+                for (const forma::ShaderProp& sp : props->second) {
+                    const auto set = m->shaderProps.find(sp.name);
+                    const std::array<float, 4> val = set != m->shaderProps.end() ? set->second : sp.def;
+                    const GLint loc = glGetUniformLocation(p, sp.name.c_str());
+                    if (loc < 0) continue;
+                    switch (sp.components) {
+                    case 1: glUniform1f(loc, val[0]); break;
+                    case 2: glUniform2f(loc, val[0], val[1]); break;
+                    case 3: glUniform3f(loc, val[0], val[1], val[2]); break;
+                    default: glUniform4f(loc, val[0], val[1], val[2], val[3]); break;
+                    }
+                }
+            }
             glUniform3f(glGetUniformLocation(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
             glUniform3f(glGetUniformLocation(p, "uSun"), sun_.x, sun_.y, sun_.z);
             glUniform1f(glGetUniformLocation(p, "uAlpha"), st.alpha);
