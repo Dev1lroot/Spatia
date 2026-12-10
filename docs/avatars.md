@@ -180,7 +180,7 @@ reached by IK (and stepping); the fingers curled; the menu's turns; the scripts'
 
 ## Poses
 
-The quick panel's poses (Q, then Poses; P on the desktop) hold the body as a pose says (its tile again: stand up): **Crouch** (also C, or a click of a
+The quick panel's poses (Q, then Pose; P on the desktop) hold the body as a pose says (it again: stand up): **Crouch** (also C, or a click of a
 thumbstick in VR; again to stand), **Sit in the air**, **Sit on the floor**, **Lie face up**, **Lie face down**,
 **Crawl**, then the avatar's own. Walking gets you up from sitting and lying; crouching and crawling go slower. Everyone
 sees the pose (it travels in each pose: protocol 9).

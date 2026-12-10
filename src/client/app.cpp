@@ -1256,8 +1256,11 @@ void App::input(double dt) {
         if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
         // (the right hand holding: its stick rolls what it holds, it doesn't turn you)
-        const bool smooth = settings.vrSmoothTurn && std::fabs(R.stick[0]) > 0.2f && !holdingWith(1);
-        if (smooth || (!settings.vrSmoothTurn && !holdingWith(1) && std::fabs(R.stick[0]) > 0.7f && std::fabs(turnWas_) <= 0.7f)) {
+        // (the quick ring open: the right stick points at its options instead)
+        const bool ring = isOpen("emotions");
+        quickStick_[0] = ring ? R.stick[0] : 0, quickStick_[1] = ring ? R.stick[1] : 0;
+        const bool smooth = settings.vrSmoothTurn && std::fabs(R.stick[0]) > 0.2f && !holdingWith(1) && !ring;
+        if (smooth || (!settings.vrSmoothTurn && !holdingWith(1) && !ring && std::fabs(R.stick[0]) > 0.7f && std::fabs(turnWas_) <= 0.7f)) {
             // turned about the head, so the view turns in place (by steps, or smoothly: degrees x 3 a second)
             const vec3 headW = v(p.headPos);
             yaw_ -= smooth ? R.stick[0] * stepTurn * 3 * float(dt) : (R.stick[0] > 0 ? stepTurn : -stepTurn);
@@ -1276,14 +1279,21 @@ void App::input(double dt) {
             gripWas_[h] = g;
         }
         swimUp_ = R.upper;
-        swimDown_ = swimming_ && R.stick[1] < -0.7f && !holdingWith(1);   // (in water: the right stick pulled back dives)
+        swimDown_ = swimming_ && R.stick[1] < -0.7f && !holdingWith(1) && !ring;   // (in water: the right stick pulled back dives)
         if (R.upper && onGround_ && !swimming_) vy_ = JUMP;
-        static bool emoWas = false;   // (the right lower button: the quick panel, emotions, poses, toggles)
+        static bool emoWas = false;   // (the right lower button: the quick ring, on its four ways)
         if (R.lower && !emoWas) {
             if (isOpen("emotions")) closeWindow("emotions");
-            else closeAll(), openWindow("emotions");
+            else quickTab = -1, closeAll(), openWindow("emotions");
         }
         emoWas = R.lower;
+        {   // the ring's press: the right trigger with the stick pointing (not a click on what the ray meets), or the stick's click
+            static bool trigWas = false, clickWas = false;
+            const bool aimed = std::hypot(R.stick[0], R.stick[1]) > 0.5f;
+            if (isOpen("emotions") && ((R.trigger && !trigWas && aimed) || (R.stickClick && !clickWas))) quickPress_ = true;
+            if (isOpen("emotions") && R.trigger && aimed) trigBlocked_[1] = true;
+            trigWas = R.trigger, clickWas = R.stickClick;
+        }
         return;
     }
     // the desktop, browsing a page: the mouse over it (its ray through the view), its keys to it; Esc leaves
@@ -1349,7 +1359,7 @@ void App::input(double dt) {
         const bool q = held(win_, settings, Act::Emotions);
         if (q && !qWas) {
             if (isOpen("emotions")) closeWindow("emotions");
-            else closeAll(), openWindow("emotions");
+            else quickTab = -1, closeAll(), openWindow("emotions");
         }
         qWas = q;
         std::vector<size_t> faces;
@@ -2111,7 +2121,7 @@ void App::drawWindows2D(int sw, int sh) {
         else if (!captured_ && !std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; }))
             painter_.text(12, 10 + painter_.font().height(), "click in the world to look around, Esc for the menu", theme::dim);
         else if (!inVr() && quickOnly())
-            painter_.text(12, 10 + painter_.font().height(), "the game goes on: the keys walk, a click beside the panel looks around again", theme::dim);
+            painter_.text(12, 10 + painter_.font().height(), "the game goes on: the keys walk while the ring is open", theme::dim);
     }
     if (rec_.recording()) {   // (not in the recording itself: it is taken before this)
         const int secs = int(rec_.seconds(now));
@@ -2140,6 +2150,10 @@ void App::frame(double dt) {
     if (screen == Page::World) updatePen(dt);
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
+            if (s2 == 1 && screen == Page::World && isOpen("emotions")) {   // (the quick ring open: the right stick's click is its)
+                stickHeld_[1] = vr_->hands[1].stickClick ? 1e18 : -1;
+                continue;
+            }
             if (!vr_->hands[s2].stickClick) {   // (let go: a short click crouches, or stands up again)
                 if (stickHeld_[s2] >= 0 && stickHeld_[s2] < 1e17 && now - stickHeld_[s2] < 0.4 && screen == Page::World) toggleCrouch();
                 stickHeld_[s2] = -1;

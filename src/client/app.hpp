@@ -9,8 +9,8 @@
 //     Join Instance | Settings | Quit
 //   in the world: Esc (desktop) or the left controller's lower button (VR) opens the menu: Avatar (change it, its
 //     settings), Place (props, models, mirrors, browsers, photos, the camera), World (about it; the admin's settings,
-//     another world, kick and ban), Settings, Chat, Quit. Q (VR: the right lower button) the quick panel: emotions,
-//     poses, toggles; it doesn't stop the game
+//     another world, kick and ban), Settings, Chat, Quit. Q (VR: the right lower button) the quick panel: a ring,
+//     Place, Toggle, Emote, Pose (the last three a spiral of options); it doesn't stop the game
 //
 // Desktop: WASD and the mouse, Space jumps, E picks up (and lets go of) the model looked at, Delete takes away your
 // own (the host's: anyone's), T to chat, V to talk (push-to-talk), Esc the menu.
@@ -386,7 +386,12 @@ private:
 public:
     // how we hold ourselves (Pose::posture): 0 standing; the quick panel's poses; crouching toggled by C or a thumbstick's click
     uint8_t posture = 0;
-    int quickTab = 0;   // (the quick panel, "emotions": 0 its emotions, 1 the poses, 2 its toggles)
+    // the quick panel, "emotions": a ring (screens.cpp). quickTab -1 its four ways (Place, Toggle, Emote, Pose), 0 the
+    // emotions, 1 the poses, 2 the toggles; those three a spiral into the view (common/quick_ring), quickSpin_ where it is turned to
+    int quickTab = -1;
+    float quickSpin_ = 0, quickSpinShown_ = 0;   // (shown: gliding to it)
+    float quickStick_[2] = {0, 0};   // (VR: the right stick, while the ring is open: it points instead of turning)
+    bool quickPress_ = false;        // (VR: the right trigger, the stick pointing, or its click: the ring's press)
     // the avatar's own pictures (avatar.json "icon": its toggles', its poses'), made into textures as first shown (0: none)
     GLuint avatarIcon(const std::string& file);
     void setPosture(uint8_t p);

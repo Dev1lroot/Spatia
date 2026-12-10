@@ -73,10 +73,15 @@ Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the a
 **Place** (a grid of mirrors, browsers, photos, the camera, 3D pens, props and models), **World** (about it; for its admin, the
 one hosting: World settings, Change the world, and kick and ban in People), **Settings**, **Chat**, **Quit**.
 
-**The quick panel** (Q; VR: the right lower button) holds the avatar's **Emotions**, the **Poses** (P opens it on
-them) and its other **Toggles**, as big tiles (the avatar's own pictures where its avatar.json gives them). It doesn't
-stop the game: on the desktop the keys walk on while it is open, a click beside it looks around again, and a choice
-leaves it open for the next.
+**The quick panel** (Q; VR: the right lower button) is a ring over the view with four ways: **Emote** (up), **Toggle**
+(right), **Pose** (down; P opens it there) and **Place** (left: the Place menu). Emote, Toggle and Pose open a ring of
+the avatar's emotions, its other toggles or the poses (the avatar's own pictures where its avatar.json gives them),
+eight to a turn; more make a spiral going into the view: the next turns further off, smaller and half seen, those
+behind come towards you and fade, and going round takes you down it. Point
+with the mouse from the ring's middle (the wheel: a turn on or back) and click, or in VR push the right thumbstick
+the way you want and pull the trigger or click the stick; the circle in the middle shows which way is pointed. A press
+in the middle goes back (on the four ways: closes). While it is open the right stick points rather than turns. It
+doesn't stop the game: on the desktop the keys walk on while it is open, and a choice leaves it open for the next.
 
 - **Photos.** Place > Photo opens a window only you see, the game's own picture browser (so it shows in a headset too,
   never the system's dialog): Pictures, Desktop, Downloads, Home, their folders, and each PNG or JPEG as a thumbnail.

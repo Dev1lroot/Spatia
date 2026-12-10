@@ -16,6 +16,7 @@
 #include "common/api_server.hpp"
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
+#include "common/quick_ring.hpp"
 #include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
@@ -1709,7 +1710,34 @@ static void testPens() {
     std::printf("[ ok ] pens\n");
 }
 
+static void testQuickRing() {
+    // the quick ring: a direction points at a place (0 up, clockwise); a spiral of more than a turn follows the
+    // pointer round, the option under it always the one chosen, and stops at its ends
+    using namespace ring;
+    CHECK(std::fabs(slotOf(0, 1)) < 1e-4f && std::fabs(slotOf(1, 0) - 2) < 1e-4f && std::fabs(slotOf(0, -1) - 4) < 1e-4f &&
+          std::fabs(slotOf(-1, 0) - 6) < 1e-4f);
+    CHECK(at(slotOf(-0.1f, 1), 8) == 0);                       // (just left of the top: still the first)
+    CHECK(at(slotOf(1, 0), 2) == -1 && at(slotOf(1, 0), 3) == 2);   // (a ring not full: its empty places choose nothing)
+    CHECK(at(0, 0) == -1);
+    float spin = 0;
+    const int n = 20;
+    for (int step = 1; step <= 8 * 3; ++step) spin = follow(spin, std::fmod(float(step) * 0.5f, 8.0f), n);   // three turns round
+    CHECK(std::fabs(spin - 12) < 1e-4f && at(spin, n) == 12);
+    spin = follow(spin, 3.0f, n);                              // (back a little: 11, not 3 or 19)
+    CHECK(at(spin, n) == 11);
+    for (int step = 0; step < 22; ++step) spin = follow(spin, std::fmod(3.0f + float(step) * 0.5f, 8.0f), n);
+    CHECK(at(spin, n) == n - 1);                               // (on round, past the end: the last, no further)
+    for (int step = 0; step < 48; ++step) spin = follow(spin, std::fmod(805.5f - float(step) * 0.5f, 8.0f), n);
+    CHECK(at(spin, n) == 0);                                   // (and back round, past the start: the first)
+    // in depth: this turn whole, the next half seen and further off, the one behind faint and nearer, then none
+    CHECK(shown(12, 12, n) == 1 && shown(15, 12, n) == 1 && std::fabs(shown(16, 12, n) - 0.5f) < 1e-4f &&
+          std::fabs(shown(8, 12, n) - 0.2f) < 1e-4f && shown(5, 12, n) == 0 && shown(19, 0, n) > 0 && shown(19, 0, n) < 0.5f);
+    CHECK(scaleAt(0) == 1 && scaleAt(8) < scaleAt(4) && scaleAt(4) < 1 && scaleAt(-4) > 1);
+    std::printf("[ ok ] quick ring\n");
+}
+
 int main() {
+    testQuickRing();
     testRayPick();
     testCollisionAndSpawns();
     testFreshClientGetsAssets();

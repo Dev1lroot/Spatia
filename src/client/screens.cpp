@@ -8,6 +8,7 @@
 #include "client/app.hpp"
 #include "client/binds.hpp"
 #include "common/pack_check.hpp"
+#include "common/quick_ring.hpp"
 #include "engine/voice.hpp"
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -68,7 +69,8 @@ void App::buildWindows() {
         if (!win.open) return;
         if (win.frameless) {   // (an overlay: the whole screen on the desktop, a wide panel in VR)
             win.x = 0, win.y = 0;
-            win.w = inVr() ? 1600.0f : float(sw), win.h = inVr() ? 900.0f : float(sh);
+            const bool square = id == "emotions";   // (the quick ring: square in VR, not the overlays' wide panel)
+            win.w = inVr() ? (square ? 900.0f : 1600.0f) : float(sw), win.h = inVr() ? 900.0f : float(sh);
         } else {
             // its size: as its player sized it, else as it asks; never bigger than the screen (it scrolls)
             const float maxW = inVr() ? 1800.0f : float(sw) - 20, maxH = inVr() ? 1400.0f : float(sh) - 20;
@@ -1401,65 +1403,230 @@ void App::buildWindows() {
         }
     });
 
-    // the quick panel (Q; VR: the right controller's lower button; P opens it on its poses): the avatar's emotions, the
-    // poses, its toggles, as big tiles (its own pictures where avatar.json gives them). It doesn't hold the game up: on
-    // the desktop the keys walk on while it is open (App::input), and a choice leaves it open for the next
-    draw("emotions", "Emotions, poses, toggles", 760, 580, [&](Gui& g) {
+    // the quick panel (Q; VR: the right controller's lower button; P opens it on its poses): a ring over the view.
+    // Its four ways: Place (left), Toggle (right), Emote (up), Pose (down); Emote, Toggle and Pose open a ring of their
+    // options, eight to a turn, more a spiral that follows the pointer round (common/quick_ring). The mouse from the
+    // ring's middle points (on the desktop it is laid over the whole screen), or the right thumbstick in VR (its
+    // trigger or a click of the stick picks); the circle in the middle shows which way is pointed. A press in the
+    // middle goes back. It doesn't hold the game up: on the desktop the keys walk on while it is open (App::input),
+    // and a choice leaves it open for the next
+    {
+        Window& qw = window("emotions", "", 900, 900);
+        qw.frameless = true, qw.closable = false, qw.resizable = false;
+        if (!qw.open) quickPress_ = false;
+        if (!qw.placed) qw.vrScale = 0.75f;
+    }
+    draw("emotions", "", 900, 900, [&](Gui& g) {
+        Window& qw = window("emotions", "", 0, 0);
+        const float W = qw.w, H = qw.h, cx = W / 2, cy = H / 2;
+        const float S = std::clamp(std::min(W, H) / 900.0f, 0.55f, 1.4f);
+        const float rIn = 150 * S, rOut = 330 * S, stickR = 62 * S;
+        const UiInput& in = uiIn_["emotions"];
         Avatar& a = myAvatar_;
-        const int tab = g.tiles({{Icon::Face, "Emotions", quickTab == 0}, {Icon::Stand, "Poses", quickTab == 1}, {Icon::Switch, "Toggles", quickTab == 2}},
-                                150, 76);
-        if (tab >= 0) quickTab = tab;
-        g.separator();
-        if (quickTab == 1) {   // stand, the built-in poses, the avatar's own (avatar.json "poses", made in the Creator Companion)
-            std::vector<Tile> t;
-            std::vector<uint8_t> ids;
-            t.push_back({poseIcon(0), "Stand up", posture == 0}), ids.push_back(0);
-            for (size_t i = 0; i < builtinPoses().size(); ++i)
-                t.push_back({poseIcon(int(i + 1)), builtinPoses()[i].name, posture == i + 1}), ids.push_back(uint8_t(i + 1));
-            if (a.gpu)
-                for (size_t i = 0; i < a.gpu->model.avatar.poses.size() && i < 64; ++i) {
-                    const AvatarPose& ap = a.gpu->model.avatar.poses[i];
-                    Tile tl{Icon::Sparkle, ap.name, posture == 64 + i};
-                    tl.tex = avatarIcon(ap.icon);
-                    t.push_back(tl), ids.push_back(uint8_t(64 + i));
-                }
-            const int k = g.tiles(t, 120, 110);
-            if (k >= 0) setPosture(ids[size_t(k)] == posture ? 0 : ids[size_t(k)]);   // (the one held, again: stand up)
-            g.note(inVr() ? "Crouch: click a thumbstick (again: up). Walking gets you up from sitting and lying."
-                          : "Crouch: C (again: up). Walking gets you up from sitting and lying.",
-                   theme::dim);
-        } else {   // the emotions (faces), or the rest of its toggles
-            const bool faces = quickTab == 0;
-            std::vector<Tile> t;
-            std::vector<size_t> which;
-            if (a.gpu)
-                for (size_t i = 0; i < a.config.toggles.size(); ++i) {
-                    const AvatarToggle& tg = a.config.toggles[i];
-                    if (tg.expression != faces) continue;
-                    const std::string key = faces && which.size() < 9 && !inVr() ? std::to_string(which.size() + 1) + "  " : "";
-                    Tile tl{faces ? emotionIcon(tg.name) : Icon::Switch, key + tg.name, tg.on};
-                    tl.tex = avatarIcon(tg.icon);
-                    t.push_back(tl), which.push_back(i);
-                }
-            if (t.empty())
-                g.note(faces ? "This avatar has no emotions: toggles with \"expression\": true in its avatar.json."
-                             : "This avatar has nothing to switch: toggles in its avatar.json (docs/avatars.md).",
-                       theme::dim);
-            else {
-                const int c = g.tiles(t, 125, 110);
-                if (c >= 0) a.setToggle(which[size_t(c)], !a.config.toggles[which[size_t(c)]].on);
-            }
-            if (faces && !t.empty() && g.iconButton(Icon::Face, "All off")) {
-                for (size_t i : which) a.setToggle(i, false);
-                for (size_t i = 0; i < a.config.puppets.size(); ++i)
-                    if (a.config.puppets[i].name == "Eyes" || a.config.puppets[i].name == "Mouth") a.setPuppet(i, 0, 0);
-            }
+
+        // what points: the right stick (VR), else the mouse or a ray on the panel
+        float px = 0, py = 0, mag = 0;   // (its way, x right and y up, and how far: 1 at the ring)
+        if (std::hypot(quickStick_[0], quickStick_[1]) > 0.5f) {
+            mag = std::min(1.0f, std::hypot(quickStick_[0], quickStick_[1]));
+            px = quickStick_[0] / mag, py = quickStick_[1] / mag;
+            mag = std::max(mag, 0.8f);
+        } else if (in.over) {
+            const float dx = in.x - cx, dy = cy - in.y, r = std::hypot(dx, dy);
+            if (r > 0.5f) px = dx / r, py = dy / r, mag = r / rIn;
         }
-        g.separator();
-        g.note(inVr() ? "The game goes on while this is open. The right controller's lower button closes it."
-                      : "The game goes on: walk with the keys while this is open. Q or Esc closes it; 1 .. 9 switch the first emotions.",
-               theme::dim);
-        if (g.iconButton(Icon::Back, "Close")) closeWindow("emotions");
+        const bool pointing = mag > 0.55f;
+        const bool press = (in.pressed && in.over) || quickPress_;
+        quickPress_ = false;
+
+        // the spiral seen in perspective: a point r from the middle at an angle (clockwise from up), z further from the
+        // eye than the ring pointed at (which shows as it is, so the pointer's way is its option's); deeper points
+        // shrink towards the vanishing point, a little above the middle, as down a tunnel looked a little up into
+        const float vanX = 0, vanY = -70 * S;
+        auto proj = [&](float r, float ang, float z, float& x, float& y) {
+            const float k = 1 / std::max(0.2f, 1 + z);
+            x = cx + vanX + (r * std::sin(ang) - vanX) * k, y = cy + vanY + (-r * std::cos(ang) - vanY) * k;
+        };
+        auto polar = [&](float r, float ang, float& x, float& y) { proj(r, ang, 0, x, y); };
+        auto wedgeAt = [&](float a0, float a1, float r0, float r1, float z, Rgba c) {   // (a piece of a ring, z deep)
+            const int n = std::max(2, int((a1 - a0) / 0.05f));
+            for (int k = 0; k < n; ++k) {
+                const float t0 = a0 + (a1 - a0) * float(k) / float(n), t1 = a0 + (a1 - a0) * float(k + 1) / float(n);
+                float ix0, iy0, ox0, oy0, ix1, iy1, ox1, oy1;
+                proj(r0, t0, z, ix0, iy0), proj(r1, t0, z, ox0, oy0), proj(r0, t1, z, ix1, iy1), proj(r1, t1, z, ox1, oy1);
+                painter_.triangle(ix0, iy0, ox0, oy0, ox1, oy1, c);
+                painter_.triangle(ix0, iy0, ox1, oy1, ix1, iy1, c);
+            }
+        };
+        auto wedge = [&](float a0, float a1, float r0, float r1, Rgba c) { wedgeAt(a0, a1, r0, r1, 0, c); };
+        auto segment = [&](float x0, float y0, float x1, float y1, float w, Rgba c) {   // (a line, w thick)
+            const float dx = x1 - x0, dy = y1 - y0, l = std::max(1e-3f, std::hypot(dx, dy)), nx = -dy / l * w / 2, ny = dx / l * w / 2;
+            painter_.triangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c);
+            painter_.triangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+        };
+        auto disk = [&](float x, float y, float r, Rgba c) {
+            const int n = std::max(16, int(r / 2));
+            for (int k = 0; k < n; ++k) {
+                const float t0 = ring::TAU * float(k) / float(n), t1 = ring::TAU * float(k + 1) / float(n);
+                painter_.triangle(x, y, x + r * std::sin(t0), y - r * std::cos(t0), x + r * std::sin(t1), y - r * std::cos(t1), c);
+            }
+        };
+        auto textAt = [&](float x, float y, const std::string& s, Rgba c) {   // (centred on x, its top at y)
+            painter_.text(x - painter_.font().width(s) / 2, y, s, c);
+        };
+        auto fade = [](Rgba c, float k) { return c.a *= k, c; };
+        const Rgba face{0.10f, 0.12f, 0.16f, 0.82f}, lit{0.22f, 0.26f, 0.34f, 0.94f};
+
+        // an option on the ring: a piece of it at its place, its picture (or icon) in the middle of the piece
+        struct Option {
+            Icon icon = Icon::None;
+            GLuint tex = 0;
+            std::string label;
+            bool on = false;
+        };
+        auto option = [&](const Option& o, float mid, float half, float r0, float r1, bool chosen, float k, float z = 0) {
+            if (k <= 0.01f) return;
+            if (chosen) r0 += 4 * S, r1 += 14 * S;   // (the one pointed at: out a little, lit)
+            const float fog = std::clamp(1 - z * 0.6f, 0.55f, 1.0f);   // (deeper: darker, as into the dark)
+            Rgba base = chosen ? lit : face;
+            base.r *= fog, base.g *= fog, base.b *= fog;
+            wedgeAt(mid - half, mid + half, r0, r1, z, fade(base, k));
+            if (o.on) wedgeAt(mid - half, mid + half, r1 - 6 * S, r1, z, fade(theme::accent, k));   // (switched on: its outer edge lit)
+            if (chosen) wedgeAt(mid - half, mid + half, r0, r0 + 3 * S, z, fade(theme::text, k * 0.6f));
+            float x, y;
+            const float sc = 1 / std::max(0.2f, 1 + z);
+            const float rm = (r0 + r1) / 2, sz = std::min(70 * S, (r1 - r0) * 0.5f) * sc;
+            proj(rm, mid, z, x, y);
+            if (o.tex && k > 0.6f) painter_.image(x - sz / 2, y - sz / 2, sz, sz, o.tex, true, 8 * S * sc);
+            else g.icon(o.icon == Icon::None ? Icon::Sparkle : o.icon, x - sz / 2, y - sz / 2, sz, fade(o.on ? theme::text : theme::dim, k * fog));
+        };
+
+        disk(cx, cy, rOut + 26 * S, {0.02f, 0.03f, 0.05f, 0.35f});   // (a shade behind it all, so it reads over any world)
+        std::string title, chosenLabel, hint;
+        if (quickTab < 0) {   // ---- its four ways ----
+            static const Option ways[4] = {{Icon::Face, 0, "Emote"}, {Icon::Switch, 0, "Toggle"}, {Icon::Stand, 0, "Pose"}, {Icon::Box, 0, "Place"}};
+            const int pointed = pointing ? int(std::lround(ring::slotOf(px, py) / 2)) % 4 : -1;   // (up, right, down, left)
+            for (int i = 0; i < 4; ++i) {
+                const float mid = float(i) * ring::TAU / 4;
+                option(ways[i], mid, ring::TAU / 8 - 0.04f, rIn, rOut - 30 * S, i == pointed, 1);
+                float x, y;
+                polar(rOut - 8 * S + (i == pointed ? 14 * S : 0), mid, x, y);
+                textAt(x, y - painter_.font().height() / 2, ways[i].label, i == pointed ? theme::text : theme::dim);
+            }
+            title = "Quick";
+            if (pointed >= 0) chosenLabel = ways[pointed].label;
+            if (press) {
+                if (pointed == 3) closeAll(), openWindow("place");
+                else if (pointed >= 0) quickTab = pointed == 0 ? 0 : pointed == 1 ? 2 : 1, quickSpin_ = quickSpinShown_ = 0;
+                else closeWindow("emotions");   // (the middle: closed)
+            }
+            hint = inVr() ? "Right stick: point. Trigger or a stick click: choose. A click at rest closes."
+                          : "Point with the mouse, click to choose; the middle closes. Q or Esc closes.";
+        } else {   // ---- a ring (a spiral) of options: the emotions, the poses or the toggles ----
+            std::vector<Option> opts;
+            std::vector<std::function<void()>> acts;
+            if (quickTab == 1) {   // stand, the built-in poses, the avatar's own (avatar.json "poses")
+                title = "Pose";
+                auto pose = [&](Option o, uint8_t id) {
+                    o.on = posture == id;
+                    opts.push_back(o), acts.push_back([this, id] { setPosture(id == posture ? 0 : id); });   // (the one held, again: stand up)
+                };
+                pose({poseIcon(0), 0, "Stand up"}, 0);
+                for (size_t i = 0; i < builtinPoses().size(); ++i) pose({poseIcon(int(i + 1)), 0, builtinPoses()[i].name}, uint8_t(i + 1));
+                if (a.gpu)
+                    for (size_t i = 0; i < a.gpu->model.avatar.poses.size() && i < 64; ++i) {
+                        const AvatarPose& ap = a.gpu->model.avatar.poses[i];
+                        pose({Icon::Sparkle, avatarIcon(ap.icon), ap.name}, uint8_t(64 + i));
+                    }
+            } else {   // the emotions (faces), or the rest of its toggles
+                const bool faces = quickTab == 0;
+                title = faces ? "Emote" : "Toggle";
+                if (a.gpu) {
+                    std::vector<size_t> which;
+                    for (size_t i = 0; i < a.config.toggles.size(); ++i)
+                        if (a.config.toggles[i].expression == faces) which.push_back(i);
+                    if (faces && !which.empty()) {   // (first: every face off, the eyes and mouth back)
+                        opts.push_back({Icon::FaceCalm, 0, "All off"});
+                        acts.push_back([this, which] {
+                            for (size_t i : which) myAvatar_.setToggle(i, false);
+                            for (size_t i = 0; i < myAvatar_.config.puppets.size(); ++i)
+                                if (myAvatar_.config.puppets[i].name == "Eyes" || myAvatar_.config.puppets[i].name == "Mouth") myAvatar_.setPuppet(i, 0, 0);
+                        });
+                    }
+                    int key = 0;
+                    for (size_t i : which) {
+                        const AvatarToggle& tg = a.config.toggles[i];
+                        const std::string k = faces && key < 9 && !inVr() ? std::to_string(++key) + "  " : "";
+                        opts.push_back({faces ? emotionIcon(tg.name) : Icon::Switch, avatarIcon(tg.icon), k + tg.name, tg.on});
+                        acts.push_back([this, i] { myAvatar_.setToggle(i, !myAvatar_.config.toggles[i].on); });
+                    }
+                }
+            }
+            const int n = int(opts.size());
+            if (n > ring::PER_TURN && in.wheel != 0 && !inVr()) quickSpin_ = std::clamp(quickSpin_ - in.wheel * ring::PER_TURN, 0.0f, float(n - 1));
+            if (pointing) quickSpin_ = ring::follow(quickSpin_, ring::slotOf(px, py), n);
+            quickSpin_ = std::clamp(quickSpin_, 0.0f, float(std::max(0, n - 1)));
+            const int pointed = pointing ? ring::at(quickSpin_, n) : -1;
+            const float step = ring::TAU / float(ring::PER_TURN), half = step / 2 - 0.03f;
+            {   // the spiral shown goes on to where it is turned smoothly: going round, down it (and the wheel's turn) glides
+                static double last = now;
+                const float k = 1 - std::exp(-float(std::clamp(now - last, 0.0, 0.1)) * 14);
+                last = now;
+                quickSpinShown_ += (quickSpin_ - quickSpinShown_) * k;
+                if (std::fabs(quickSpin_ - quickSpinShown_) < 1e-3f) quickSpinShown_ = quickSpin_;
+            }
+            const bool deep = n > ring::PER_TURN;
+            const float spin = deep ? quickSpinShown_ : 0;
+            if (deep) {   // the spiral's thread, from the nearest shown down to the last: the way it goes into the view
+                const float t0 = std::max(-5.0f, -spin), t1 = std::min(20.0f, float(n - 1) - spin);
+                float lx = 0, ly = 0;
+                for (int j = 0; j <= 96; ++j) {
+                    const float t = t0 + (t1 - t0) * float(j) / 96;
+                    float x, y;
+                    proj(rOut + 10 * S, (spin + t) * step, ring::depth(t), x, y);
+                    const float a = 0.5f * std::max(0.0f, std::min(1.0f, 1 - std::fabs(t) / 20)) * (t < -2.5f ? std::max(0.0f, 1 + (t + 2.5f) / 2.5f) : 1);
+                    if (j > 0) segment(lx, ly, x, y, 3 * S * ring::scaleAt(t), {theme::accent.r, theme::accent.g, theme::accent.b, a});
+                    lx = x, ly = y;
+                }
+            }
+            // the options, the deepest first: what is nearer is laid over what is further off
+            std::vector<int> order;
+            for (int i = 0; i < n; ++i)
+                if (ring::shown(i, spin, n) > 0.01f) order.push_back(i);
+            std::sort(order.begin(), order.end(), [&](int x, int y) { return x > y; });
+            for (int i : order) {
+                const float t = deep ? float(i) - spin : 0;
+                const float k = ring::shown(i, spin, n);
+                option(opts[size_t(i)], float(i % ring::PER_TURN) * step, half, rIn, rOut, i == pointed, k, ring::depth(t));
+            }
+            if (n == 0)
+                textAt(cx, cy + rIn + 20 * S,
+                       quickTab == 0 ? "This avatar has no emotions (\"expression\": true toggles)."
+                                     : "This avatar has nothing to switch (toggles in its avatar.json).",
+                       theme::dim);
+            if (pointed >= 0) chosenLabel = opts[size_t(pointed)].label;
+            if (press) {
+                if (pointed >= 0) acts[size_t(pointed)]();
+                else if (!pointing) quickTab = -1;   // (the middle: back to the four ways)
+            }
+            if (n > ring::PER_TURN) title += "  " + std::to_string(std::clamp(int(std::lround(quickSpin_)), 0, n - 1) + 1) + " / " + std::to_string(n);
+            hint = inVr() ? "Turn the right stick round for more. Trigger or a stick click: choose. A click at rest: back."
+                          : n > ring::PER_TURN ? "Go round with the mouse for more (the wheel: a turn). Click to choose; the middle goes back."
+                                               : "Click to choose; the middle goes back. Q or Esc closes.";
+        }
+
+        // the middle: a thumbstick's circle, its knob the way pointed
+        disk(cx, cy, stickR, {0.05f, 0.06f, 0.09f, 0.9f});
+        wedge(0, ring::TAU, stickR - 3 * S, stickR, pointing ? theme::accent : theme::line);
+        const float knob = 18 * S, reach = (stickR - knob - 4 * S) * std::min(1.0f, mag);
+        disk(cx + px * reach, cy - py * reach, knob, pointing ? theme::accent : theme::dim);
+        textAt(cx, cy - stickR - 12 * S - painter_.font().height(), title, theme::dim);
+        if (!chosenLabel.empty()) textAt(cx, cy + stickR + 10 * S, chosenLabel, theme::text);
+        else if (!pointing) textAt(cx, cy + stickR + 10 * S, quickTab < 0 ? "Close" : "Back", theme::dim);
+        {   // (what to do, under the ring: on a shade of its own, so it reads over grass and sky)
+            const float tw = painter_.font().width(hint) + 24, th = painter_.font().height() + 10, ty = cy + rOut + 34 * S;
+            painter_.roundRect(cx - tw / 2, ty - 5, tw, th, {0.02f, 0.03f, 0.05f, 0.6f}, th / 2);
+            textAt(cx, ty, hint, theme::text);
+        }
     });
 
     // ---- a photo: the picture chosen here, from the game's own picture browser (this window is ours alone, and a
