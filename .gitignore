@@ -7,3 +7,4 @@ assets/avatars/*
 !assets/avatars/default.forma
 !assets/avatars/sample/
 tests/private/
+refs/*
