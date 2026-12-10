@@ -24,12 +24,11 @@ public:
     void draw(Renderer& r, const mat4& base = mat4()) const;
     // the ground under (x, z), the highest no higher than `fromY` (+ a step); -inf if nothing
     float groundAt(float x, float z, float fromY) const;
-    // the top of the water at (x, z) (the level's func_water: swum in), -inf where there is none
-    float waterAt(float x, float z) const {
-        float best = -std::numeric_limits<float>::infinity();
+    // the body of water p is in (the level's func_water: swum in, seen through its shader), nullptr where there is none
+    const ModelWater* waterAt(V3 p) const {
         for (const ModelWater& w : water_)
-            if (w.level > best && w.contains(x, z)) best = w.level;
-        return best;
+            if (w.contains(p)) return &w;
+        return nullptr;
     }
     // where a player comes in (one of the level's spawn points, at random, or its one place), and the way they face
     V3 spawn(float* yaw = nullptr) const;

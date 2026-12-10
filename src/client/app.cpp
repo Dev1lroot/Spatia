@@ -658,6 +658,11 @@ void App::cameraButton(bool down) {
     camWas_ = down;
 }
 
+void App::waterView(PostFx& fx, vec3 eye) {   // (the eye in a level's water: seen through its shader)
+    const ModelWater* w = screen == Page::World ? world_.waterAt({eye.x, eye.y, eye.z}) : nullptr;
+    fx.underwater(w, float(now), session.policy.customShaders && settings.showCustomShaders);
+}
+
 void App::renderCamera() {
     // the camera held (else the one recording): its lens's view, into its picture
     camShown_ = 0;
@@ -696,6 +701,7 @@ void App::renderCamera() {
     // the same effects as the view's (Settings > Video > Effects: anti-aliasing, AO, bloom), through a chain of its own
     // (its own TAA history). DLSS keeps one view's history (the window's): DLAA and DLSS take TAA here
     int pw = 0, ph = 0;
+    waterView(post_[2], cv.eye);
     const bool fx = post_[2].begin(W, H, settings, pw, ph, false);
     if (!fx) {
         glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -946,24 +952,27 @@ void App::updateWorld(double dt) {
     // standing, falling
     if (!inVr() || true) {
         const float g = world_.groundAt(feet_.x, feet_.z, feet_.y);
-        // in water (a level's func_water) deeper than the chest: floating, Jump held swims up to the top (the head
-        // out of it), let go it sinks slowly; it is walked out of up its bank
-        const float water = world_.waterAt(feet_.x, feet_.z);
+        // in water (a level's func_water: a volume) up to the chest: floating. Jump held swims up to its surface (the
+        // head out of it), Crouch held or looking down while moving dives, let go it sinks slowly; it is walked out of
+        // up its bank, and a tank in the air is fallen out of from its bottom
         const float body = std::max(bodyHeight(), 0.8f);
-        swimming_ = std::isfinite(water) && water > feet_.y + body * 0.6f && !(std::isfinite(g) && water < g + body * 0.6f);
+        const V3 chest{feet_.x, feet_.y + body * 0.6f, feet_.z};
+        const ModelWater* water = world_.waterAt(chest);
+        swimming_ = water != nullptr;
         if (swimming_) {
-            const float d = float(dt);
+            const float d = float(dt), surface = water->surfaceAbove(chest);
             if (swimUp_) vy_ = std::min(vy_ + 7.0f * d, 2.2f);
+            else if (swimDown_) vy_ = std::max(vy_ - 7.0f * d, -2.2f);
             else vy_ = std::max(vy_ - 2.0f * d, -1.2f);
             vy_ *= std::max(0.0f, 1.0f - 1.5f * d);   // (the water holds it back)
-            feet_.y += vy_ * d;
-            const float top = water - body * 0.82f;   // (as high as one floats: the head out of the water)
-            if (feet_.y > top && vy_ > 0) feet_.y = std::max(top, feet_.y - vy_ * d), vy_ = 0;
+            feet_.y += vy_ * d + swimDy_;
+            const float top = surface - body * 0.82f;   // (as high as one floats: the head out of the water)
+            if (std::isfinite(surface) && feet_.y > top && (vy_ > 0 || swimDy_ > 0)) feet_.y = std::max(top, feet_.y - std::max(vy_ * d + swimDy_, 0.0f)), vy_ = std::min(vy_, 0.0f);
             onGround_ = false;
             if (std::isfinite(g) && feet_.y < g) feet_.y = g, vy_ = std::max(vy_, 0.0f), onGround_ = true;
             // swum to the edge: up onto it (a pool's wall, a steep bank), as one pulls oneself out
             const float edge = world_.groundAt(feet_.x, feet_.z, feet_.y + body * 0.9f);
-            if (std::isfinite(edge) && edge > feet_.y + 0.3f && edge > water - 0.4f) feet_.y = edge, vy_ = 0, onGround_ = true, swimming_ = false;
+            if (std::isfinite(edge) && std::isfinite(surface) && edge > feet_.y + 0.3f && edge > surface - 0.4f) feet_.y = edge, vy_ = 0, onGround_ = true, swimming_ = false;
         } else if (std::isfinite(g) && feet_.y <= g + 0.02f && vy_ <= 0) feet_.y = g, vy_ = 0, onGround_ = true;
         else {
             vy_ -= GRAVITY * float(dt);
@@ -972,6 +981,7 @@ void App::updateWorld(double dt) {
             if (std::isfinite(g) && feet_.y < g) feet_.y = g, vy_ = 0, onGround_ = true;
         }
         if (feet_.y < -200) feet_ = world_.spawn(&yaw_), vy_ = 0;   // (fell out of the level)
+        swimDy_ = 0;
     }
     // the world's entities, where the host's scripts put them; and those we walk into
     for (const auto& [i, p] : session.worldPoses) world_.pose(renderer_, int(i), p);
@@ -1242,6 +1252,7 @@ void App::input(double dt) {
         if (walk > 0 && std::hypot(L.stick[0], L.stick[1]) > 0.3f) walk *= postureMoves();   // (crouched, crawling: slower; sitting, lying: up)
         const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt) * walk * (swimming_ ? 0.6f : 1.0f));
         feet_.x += mv.x, feet_.z += mv.z;
+        if (swimming_) swimDy_ = qrot(p.headRot, {0, 0, -1}).y * L.stick[1] * WALK * 0.6f * float(dt) * walk;   // (in water: the way the head looks)
         if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
         // (the right hand holding: its stick rolls what it holds, it doesn't turn you)
@@ -1265,6 +1276,7 @@ void App::input(double dt) {
             gripWas_[h] = g;
         }
         swimUp_ = R.upper;
+        swimDown_ = swimming_ && R.stick[1] < -0.7f && !holdingWith(1);   // (in water: the right stick pulled back dives)
         if (R.upper && onGround_ && !swimming_) vy_ = JUMP;
         static bool emoWas = false;   // (the right lower button: the quick panel, emotions, poses, toggles)
         if (R.lower && !emoWas) {
@@ -1373,6 +1385,7 @@ void App::input(double dt) {
         vec3 mv;
         if (held(win_, settings, Act::Forward)) mv += fwd;
         if (held(win_, settings, Act::Back)) mv += -fwd;
+        const float ahead = mv.x * fwd.x + mv.z * fwd.z;   // (in water: forward goes the way one looks, up or down)
         if (held(win_, settings, Act::Right)) mv += right;
         if (held(win_, settings, Act::Left)) mv += -right;
         if (length(mv) > 0) mv = normalize(mv) * ((run && posture == 0 && !swimming_ ? RUN : WALK) * float(dt) * postureMoves() * (swimming_ ? 0.6f : 1.0f));
@@ -1381,13 +1394,15 @@ void App::input(double dt) {
         const float g = world_.groundAt(next.x, next.z, feet_.y);
         if (!world_.isFlat() && std::isfinite(g) && g > feet_.y + 0.36f) mv = {};
         feet_.x += mv.x, feet_.z += mv.z;
+        if (swimming_ && ahead != 0) swimDy_ = std::sin(pitch_) * (ahead > 0 ? 1.0f : -1.0f) * WALK * 0.6f * float(dt) * postureMoves();
         world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         swimUp_ = held(win_, settings, Act::Jump);
+        swimDown_ = swimming_ && held(win_, settings, Act::Crouch);
         if (swimUp_ && onGround_ && !swimming_) vy_ = JUMP;
         static bool cWas = false, pWas = false;
         {   // C: crouch (again: up); P: the quick panel's poses (again, on them: closed)
             const bool c = held(win_, settings, Act::Crouch), pk = held(win_, settings, Act::Poses);
-            if (c && !cWas) toggleCrouch();
+            if (c && !cWas && !swimming_) toggleCrouch();   // (in water it dives instead)
             if (pk && !pWas) {
                 if (isOpen("emotions") && quickTab == 1) closeWindow("emotions");
                 else quickTab = 1, openWindow("emotions");
@@ -2239,6 +2254,7 @@ void App::frame(double dt) {
                     renderMirrors(view);
                     int pw = 0, ph = 0;
                     // (the effects: into a picture first; DLSS keeps one history, so the eyes take TAA in its place)
+                    waterView(post_[e], view.eye);
                     const bool fx = post_[e].begin(eye.width, eye.height, settings, pw, ph, false);
                     if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo), glViewport(0, 0, eye.width, eye.height);
                     View drawn = view;
@@ -2286,6 +2302,7 @@ void App::frame(double dt) {
         if (screen == Page::World) eye_ = 0, lastView_ = view, renderMirrors(view);
         // the effects (AO, bloom, anti-aliasing): the world drawn into a picture first, then through them
         int pw = 0, ph = 0;
+        waterView(post_[0], view.eye);
         const bool fx = post_[0].begin(fw, fh, settings, pw, ph);
         if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
         if (fx) view.width = pw, view.height = ph, post_[0].jitter(view);

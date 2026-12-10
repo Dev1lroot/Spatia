@@ -571,6 +571,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         M4 xf;
         bool hidden = false, collides = true;
         bool water = false;   // (func_water: plain geometry, walked into, swum in)
+        std::string waterShader, name;   // (its look from inside; its targetname)
         bool detail = false;  // (func_detail: drawn only while big enough on screen)
     };
     std::vector<Inst> insts;
@@ -584,7 +585,10 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 in.xf = mat(at(ij, "transform"));
                 in.hidden = flag(ij, "hidden");
                 in.collides = !(ij.contains("collision") && ij.at("collision").is_boolean() && !ij.at("collision").get<bool>());
-                if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_water") in.water = true, in.collides = false;
+                if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_water") {
+                    in.water = true, in.collides = false;
+                    in.waterShader = text(e, "shader").substr(0, 64 * 1024), in.name = text(e, "targetname").substr(0, 64);
+                }
                 if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_detail") in.detail = true;
             }
             if (in.def < 0 || in.def >= int(defs.size())) in.def = -1;
@@ -762,24 +766,37 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         if (top < 0) top = inst;
         placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f});
         if (in.detail) placed.back().reach = detailReach(defs[size_t(in.def)], xf);
-        if (in.water && out.water.size() < 64) {   // (its top face: the water's outline and level)
+        if (in.water && out.water.size() < 64) {   // (the volume: its faces' triangles, where they are)
             const MeshData& wm = defs[size_t(in.def)];
             ModelWater w;
+            w.shader = in.waterShader, w.name = in.name;
             float best = -1e30f;
+            int colourFrom = -1;
+            std::vector<int> t;
             for (const Face& f : wm.faces) {
-                if (f.outer.size() < 3 || f.outer.size() > 1024) continue;
-                std::vector<V3> pts;
+                if (f.outer.size() < 3) continue;
                 float y = 0;
-                for (int v : f.outer) {
-                    if (v < 0 || v >= int(wm.verts.size())) continue;
-                    const V3 p = v3(toSpatia(xf.point(wm.verts[size_t(v)])));
-                    pts.push_back(p), y += p.y;
-                }
-                if (pts.size() < 3) continue;
-                y /= float(pts.size());
-                if (y > best) best = y, w.outline = std::move(pts), w.level = y;
+                for (int v : f.outer)
+                    if (v >= 0 && v < int(wm.verts.size())) y += v3(toSpatia(xf.point(wm.verts[size_t(v)]))).y;
+                y /= float(f.outer.size());
+                if (y > best) best = y, colourFrom = f.front.material >= 0 ? f.front.material : f.back.material;   // (the top's)
+                t.clear();
+                triangulate(wm, f, t);
+                for (int v : t)
+                    if (v >= 0 && v < int(wm.verts.size()) && w.tris.size() < 300000) w.tris.push_back(v3(toSpatia(xf.point(wm.verts[size_t(v)]))));
             }
-            if (w.outline.size() >= 3) out.water.push_back(std::move(w));
+            w.tris.resize(w.tris.size() / 3 * 3);
+            if (!w.tris.empty()) {
+                w.min = w.max = w.tris[0];
+                for (const V3& p : w.tris)
+                    w.min = {std::min(w.min.x, p.x), std::min(w.min.y, p.y), std::min(w.min.z, p.z)},
+                    w.max = {std::max(w.max.x, p.x), std::max(w.max.y, p.y), std::max(w.max.z, p.z)};
+                w.level = w.max.y;
+                w.flat = w.max.y - w.min.y < 0.02f;   // (a face alone, as older files have it: the water under it)
+                if (colourFrom >= 0 && colourFrom < int(out.materials.size()))
+                    for (int c = 0; c < 3; ++c) w.color[c] = out.materials[size_t(colourFrom)].color[c];
+                out.water.push_back(std::move(w));
+            }
         }
         for (int k : kids[size_t(in.def)]) {
             bindingOf[size_t(k)] = offset >= 0 && rig.instBone[size_t(k)] >= 0 ? offset + rig.instBone[size_t(k)] : -1;
@@ -795,7 +812,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     // on the relief and bumps into the rocks)
     bool anySurface = false;
     for (const ModelMaterial& mm : out.materials)
-        if (mm.surface.geometry()) anySurface = true;
+        if (mm.surface.geometry() || (mm.shaderOn && forma::shaderDisplaces(mm.shader))) anySurface = true;
     std::vector<std::unique_ptr<forma::HeightImage>> heights(out.materials.size());
     std::vector<char> heightTried(out.materials.size(), 0);
     auto heightOf = [&](int i) -> const forma::HeightImage* {
@@ -879,6 +896,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             return forma::Vec2(out.materials[size_t(i)].texWorld[0], out.materials[size_t(i)].texWorld[1]);
         };
         sm.overlay = [&](int i) { return i >= 0 && i < int(out.materials.size()) && out.materials[size_t(i)].surfaceOnly; };
+        sm.displace = [&](int i) {   // (its own shader moves it: cut finely for that, as Forma cuts it)
+            if (i < 0 || i >= int(out.materials.size())) return 0.0;
+            const ModelMaterial& mt = out.materials[size_t(i)];
+            return mt.shaderOn ? forma::shaderDisplaceDetail(mt.shader, mt.shaderProps) : 0.0;
+        };
         if (!forma::surfaceNeeded(in, sm)) return nullptr;
         slot = std::make_unique<forma::SurfaceOut>();
         forma::generateSurface(in, sm, *slot);

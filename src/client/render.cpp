@@ -123,6 +123,7 @@ struct Surface {
     float seed;      // a thing's own random number
     float height;    // the surface's height here (stones' tops high, cracks low)
 };
+struct Vertex { vec3 position; vec3 normal; vec2 uv; float pinned; };   // (displace()'s: core/Material.h; it runs per vertex)
 float srf_hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec2 srf_hash2(vec2 p) { return vec2(srf_hash(p), srf_hash(p + vec2(17.31, 5.17))); }
 // a grass card's blades (Forma's Surface, part 3): s across it 0 .. 1, t up it 0 .. 1, its own seed. 1 on a blade
@@ -689,13 +690,50 @@ bool Renderer::init() {
     return true;
 }
 
+// the mesh's vertex shader; for a material whose own shader moves its surface (Forma's displace(), core/Material.h),
+// with that run on each vertex in the world, in Forma's coordinates (Z up) as Forma runs it
+std::string meshVertexSource(const std::string& surface) {
+    std::string vs = MESH_VS;
+    if (surface.empty() || !forma::shaderDisplaces(surface)) return vs;
+    const std::string at = "mat4 bone(uint b) {";
+    const std::string was = "    vWorld = wp.xyz;\n    vNormal = mat3(m) * aNormal;\n";
+    const size_t a = vs.find(at), w = vs.find(was);
+    if (a == std::string::npos || w == std::string::npos) return vs;
+    vs.replace(w, was.size(), R"(    vec3 nw = normalize(mat3(m) * aNormal);
+    Vertex v;
+    v.position = vec3(wp.x, -wp.z, wp.y);
+    v.normal = vec3(nw.x, -nw.z, nw.y);
+    v.uv = aUv;
+    v.pinned = aSurf.y < 0.5 ? aSurf.z : 0.0;   // (a cut surface's vertex: its seed says it is pinned)
+    displace(v);
+    wp = vec4(v.position.x, v.position.z, -v.position.y, 1.0);
+    vWorld = wp.xyz;
+    vNormal = vec3(v.normal.x, v.normal.z, -v.normal.y);
+)");
+    vs.insert(a, std::string(forma::shaderVertexDecls()) + "#line 1 1\n" + forma::shaderVertexCode(surface) + "\n#line 1 2\n");
+    return vs;
+}
+
+GLuint Renderer::shadowProgram(const std::string& surface) {
+    if (surface.empty() || !forma::shaderDisplaces(surface) || broken_.count(surface)) return shadowProg_;
+    if (auto it = shadowProgs_.find(surface); it != shadowProgs_.end()) return it->second ? it->second : shadowProg_;
+    const GLuint p = tryProgram(meshVertexSource(surface), SHADOW_FS);
+    if (shadowProgs_.size() > 32) {   // (too many kept: all go, made again as they are drawn)
+        for (auto& [k, q] : shadowProgs_)
+            if (q) glDeleteProgram(q);
+        shadowProgs_.clear();
+    }
+    shadowProgs_[surface] = p;
+    return p ? p : shadowProg_;
+}
+
 GLuint Renderer::program(const std::string& surface) {
     auto it = programs_.find(surface);
     if (it != programs_.end()) return it->second;
     if (broken_.count(surface)) return programs_[""];
     std::string log;
     const std::string fs = std::string(MESH_FS_HEAD) + (surface.empty() ? MESH_FS_PLAIN : "#line 1\n" + surface + "\n") + MESH_FS_TAIL;
-    const GLuint p = tryProgram(MESH_VS, fs, &log);
+    const GLuint p = tryProgram(meshVertexSource(surface), fs, &log);
     if (!p) {
         if (surface.empty()) {
             std::fprintf(stderr, "the mesh shader: %s\n", log.c_str());
@@ -1019,7 +1057,8 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             const bool clear = a < 0.999f || (m && m->blend);
             if (b.layer ? pass != 1 : clear != (pass == 2)) continue;
             if (shadowPass_ && (clear || b.layer || b.shell)) continue;   // (see-through things cast none; a layer's shadow is its surface's)
-            const GLuint p = shadowPass_ ? shadowProg_ : program(st.shaders && m && m->shaderOn ? m->shader : std::string());
+            const std::string& own = st.shaders && m && m->shaderOn ? m->shader : std::string();
+            const GLuint p = shadowPass_ ? shadowProgram(own) : program(own);
             if (!p) return;
             glUseProgram(p);
             setMat(p, "uViewProj", vp);
@@ -1111,7 +1150,7 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                             m ? m->occlusionStrength : 1.0f);
             }
             glUniform1f(glGetUniformLocation(p, "_Time"), time_);
-            if (!shadowPass_ && st.shaders && m && m->shaderOn) {   // its own shader's sliders and colours: as set in Forma, else their default()
+            if (st.shaders && m && m->shaderOn) {   // its own shader's sliders and colours: as set in Forma, else their default()
                 auto props = shaderProps_.find(m->shader);
                 if (props == shaderProps_.end()) props = shaderProps_.emplace(m->shader, forma::parseShaderProps(m->shader)).first;
                 for (const forma::ShaderProp& sp : props->second) {

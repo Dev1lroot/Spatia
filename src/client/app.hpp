@@ -423,6 +423,7 @@ private:
     Painter painter_;
     Gui gui_{painter_};
     Renderer renderer_;
+    void waterView(PostFx& fx, vec3 eye);   // (before fx.begin: the eye in a func_water's volume or not)
     PostFx post_[3];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
                        // the desktop's, or each VR eye's, TAA's history its own)
     World world_;
@@ -454,6 +455,8 @@ private:
     bool onGround_ = true;
     bool swimming_ = false;   // in water deeper than the chest: floating, Jump held swims up (swimUp_)
     bool swimUp_ = false;
+    bool swimDown_ = false;   // (Crouch held in water: down)
+    float swimDy_ = 0;        // (moving while looking up or down in water: that much up or down, this frame)
     double poseSent_ = 0, propSent_ = 0;
     // what is held: by hand (0 left, 1 right) the prop and where it is in the hand
     uint32_t held_[2] = {0, 0};

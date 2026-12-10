@@ -118,7 +118,12 @@ The shader is a **surface shader**: GLSL 3.30 defining `void surface(inout Surfa
 `viewDir` to read) and may sample the material's maps (`_BaseMap`, `_NormalMap`, `_MetallicMap`, `_RoughnessMap`,
 `_OcclusionMap`, `_HeightMap`, `_EmissionMap`, `_OpacityMap`) and `_Time`. A `uniform float _Speed; // range(0, 10)
 default(2)` (or `uniform vec3 _Tint; // color default(1, 1, 1)`) is a property: its value per material is in
-`shaderProps`. Forma and Spatia both run it.
+`shaderProps`. Forma and Spatia both run it, in Forma's coordinates (Z up: the ground is `worldPos.xy`).
+
+It may also define `void displace(inout Vertex v)`, run on each vertex (`position`, `normal` in the world, `uv`;
+`pinned` 1 where the surface meets a wall or a hard edge) to move the surface: waves, a Height map
+(`textureLod(_HeightMap, v.uv, 0.0)`). Faces with such a material are cut finely when loaded, as relief is, `_Detail`
+metres apart (its property, if declared; else 0.25). Nothing more is saved: the cut is made again wherever it is opened.
 
 `graph`: the node graph Materia made the shader from (Forma's core/MaterialGraph: the node types, and the compiler
 from a graph to the shader). Only editors read it: whatever draws needs `shaderFile` alone, which is always written
@@ -175,8 +180,10 @@ thumbnail.png         a picture of it (256 px) for file managers' previews; Form
 - `objects`: point, spot and directional lights, cameras, and **spawn points** (`"kind": "spawn"`: where players come
   into the world in Spatia, facing its `target`).
 - `entities`: what an instance does (doors, buttons, actors, their scripts, physics), by the instance's number.
-  `func_water` is water: its component's top face is the water's outline and level, walked into (`collision: false`)
-  and swum in (Spatia: Jump held swims up); it has no script and doesn't move.
+  `func_water` is water: its component is a closed volume (any shape), walked into (`collision: false`), swum in
+  and seen under (Spatia: Jump held up, Crouch held down); its optional `shader` (GLSL, at most 64 KB) is how the
+  world looks from inside it (empty: Strata's underwater look; Spatia/docs/water.md). A component of one flat face
+  alone (older files) is water everywhere under that face. It has no script and doesn't move.
   `func_detail` is detail (the Surface Painter plants its trees, bushes, rocks and crystals so): drawn only as near as
   its size makes worth it (Spatia: some 55 metres a metre of its height), fading out before; it is still walked on
   and into where it collides, has no script and doesn't move.

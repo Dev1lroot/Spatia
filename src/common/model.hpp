@@ -11,6 +11,8 @@
 // checked, no recursion a file can deepen), and the host counts a model's cost itself (modelStats) before anyone sees it.
 #include "common/types.hpp"
 #include <array>
+#include <cmath>
+#include <limits>
 #include <cstdint>
 #include "core/Material.h"   // (Forma's: its SurfaceSpec)
 #include <map>
@@ -110,17 +112,42 @@ struct ModelSpawn {
     float yaw = 0;
 };
 
-// A body of water (Forma's func_water): its top face, flat. Players walk into it and swim in it (Jump held: up).
+// A body of water (Forma's func_water): a volume, any closed shape (a box, a pond's basin, a tank in the air). Players
+// inside it swim in it (Jump held: up, Crouch held: down, looking up or down while moving: that way) and see through
+// its shader while their eyes are in it. From older files, a flat face alone: the water is everything under it.
 struct ModelWater {
-    std::vector<V3> outline;   // its edge, round the top (x, z: Spatia's axes)
+    std::vector<V3> tris;      // its triangles, three corners each (Spatia's axes)
+    V3 min, max;               // its bounds
+    bool flat = false;         // (one flat face: from its level down)
     float level = 0;           // its top's height
-    bool contains(float x, float z) const {
-        bool in = false;
-        for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
-            const V3 &a = outline[i], &b = outline[j];
-            if ((a.z > z) != (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) in = !in;
+    float color[3] = {0.16f, 0.36f, 0.42f};   // its material's colour (the default look under it tints by it)
+    std::string shader;        // GLSL: how it looks from inside (see docs/water.md); empty: Strata's underwater look
+    std::string name;          // (its targetname)
+    // where an upright line through (x, z) meets it: each height, in no order
+    template <class F> void crossings(float x, float z, F&& each) const {
+        x += 1.37e-4f, z += 0.91e-4f;   // (off any shared edge or corner, so a line through one counts it once)
+        for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+            const V3 &a = tris[i], &b = tris[i + 1], &c = tris[i + 2];
+            const float d = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+            if (std::fabs(d) < 1e-12f) continue;   // (upright: the line runs along it)
+            const float u = ((x - a.x) * (c.z - a.z) - (c.x - a.x) * (z - a.z)) / d;
+            const float v = ((b.x - a.x) * (z - a.z) - (x - a.x) * (b.z - a.z)) / d;
+            if (u < 0 || v < 0 || u + v > 1) continue;
+            each(a.y + u * (b.y - a.y) + v * (c.y - a.y));
         }
-        return outline.size() >= 3 && in;
+    }
+    // p inside it: the line up from it leaves through its surface an odd number of times (flat: p under the face)
+    bool contains(V3 p) const {
+        if (p.x < min.x || p.x > max.x || p.z < min.z || p.z > max.z || p.y > max.y || (!flat && p.y < min.y)) return false;
+        int n = 0;
+        crossings(p.x, p.z, [&](float y) { n += y > p.y; });
+        return flat ? n > 0 : (n & 1) != 0;
+    }
+    // the height of its surface over p (the first crossing up from it); -inf where there is none
+    float surfaceAbove(V3 p) const {
+        float best = std::numeric_limits<float>::infinity();
+        crossings(p.x, p.z, [&](float y) { if (y > p.y && y < best) best = y; });
+        return std::isfinite(best) ? best : -std::numeric_limits<float>::infinity();
     }
 };
 

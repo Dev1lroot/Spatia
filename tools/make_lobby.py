@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Spatia - makes the lobby world: a square kilometre of ground (plains in the middle, low hills round them, a forested
-# rim, four ponds), its textures and surfaces painted on, its ponds filled with water (func_water). Its materials and
+# rim, four ponds), its textures and surfaces painted on, its ponds filled with water (func_water volumes). Its materials and
 # surfaces are written by name only: Forma makes them the library's and plants the surfaces' trees and rocks:
 #
 #   tools/make_lobby.py lobby.scena
@@ -158,15 +158,23 @@ for v, (x, y, z) in enumerate(verts):
     for k, (w, sc) in srf.items():
         if w > 0.02: paint.append([v, M[k], round(w, 3)] + ([round(sc, 3)] if abs(sc - 1) > 0.01 else []))
 
-# ---- the ponds' water: a flat round face each (walked into, swum in)
+# ---- the ponds' water: a volume each, a round prism from the surface down under the bowl's bottom (swum in, seen
+# under through Spatia's underwater look)
 components, instances = [], []
 for n, (cx, cy, R) in enumerate(PONDS):
-    seg, rr = 40, R + 1.5
-    vs = [[cx + rr * math.cos(2 * math.pi * k / seg), cy + rr * math.sin(2 * math.pi * k / seg), 0] for k in range(seg)]
-    es = [{"v": [k, (k + 1) % seg]} for k in range(seg)]
+    seg, rr, down = 40, R + 1.5, 2.6
+    ring = [[cx + rr * math.cos(2 * math.pi * k / seg), cy + rr * math.sin(2 * math.pi * k / seg)] for k in range(seg)]
+    vs = [[x, y, 0] for (x, y) in ring] + [[x, y, -down] for (x, y) in ring]
+    es = [{"v": [k, (k + 1) % seg]} for k in range(seg)] + [{"v": [seg + k, seg + (k + 1) % seg]} for k in range(seg)] + \
+         [{"v": [k, seg + k]} for k in range(seg)]
+    W = {"material": M["Water"]}
+    fs = [{"outer": list(range(seg)), "normal": [0, 0, 1], "front": W, "back": W},
+          {"outer": [seg + k for k in reversed(range(seg))], "normal": [0, 0, -1], "front": W, "back": W}]
+    for k in range(seg):
+        a2 = 2 * math.pi * (k + 0.5) / seg
+        fs.append({"outer": [k, seg + k, seg + (k + 1) % seg, (k + 1) % seg], "normal": [round(math.cos(a2), 4), round(math.sin(a2), 4), 0], "front": W, "back": W})
     components.append({"name": "Pond %d" % (n + 1), "uid": "lobby-pond-%d" % (n + 1), "vertices": vs, "edges": es,
-                       "faces": [{"outer": list(range(seg)), "normal": [0, 0, 1], "front": {"material": M["Water"]}, "back": {"material": M["Water"]}}],
-                       "nextCurve": 0, "baked": None})
+                       "faces": fs, "nextCurve": 0, "baked": None})
     instances.append({"component": n, "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, water_level(n), 1], "collision": False,
                       "entity": {"classname": "func_water", "targetname": "pond%d" % (n + 1), "startState": "", "script": ""}})
 

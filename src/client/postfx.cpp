@@ -3,6 +3,7 @@
 #include "engine/vk/vkgl.hpp"
 #endif
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -223,6 +224,94 @@ void main() {   // (DLSS: how many pixels back each was last frame: the camera's
 }
 )";
 
+// ---- under water (a level's func_water, the eye inside it) ----
+// What every underwater shader is given (a func_water's own too: docs/water.md), put before its source unless that
+// starts with its own #version
+const char* UNDER_HEAD = R"(
+in vec2 vUV; out vec4 frag;
+uniform sampler2D uScene;   // the picture as drawn, its effects and all
+uniform mat4 uInvView;      // the view undone: view -> world
+uniform vec3 uEye;          // the eye, in the world (metres, Y up)
+uniform float uTime;        // seconds
+uniform float uSurface;     // the height (world Y) of the water's surface over the eye; 1e6 where it has none
+uniform vec3 uWaterColor;   // its material's colour
+uniform vec2 uTexel;        // one pixel, in uv
+uniform float uAspect;      // width / height
+// what the pixel shows: where it is in the world, how far from the eye, the way to it
+vec3 worldPos(vec2 uv) { return (uInvView * vec4(viewPos(uv), 1.0)).xyz; }
+float sceneDistance(vec2 uv) { return texture(uDepth, uv).r >= 1.0 ? 1e4 : length(viewPos(uv)); }
+vec3 viewDir(vec2 uv) { return normalize(mat3(uInvView) * viewPos(uv)); }
+)";
+// Strata's underwater look (its composite.frag's: everything wavering, the further the more; its colours split; light
+// falling through the surface in drifting rays; marine snow about the eye; the edges darker), and the water's murk,
+// which Strata's world shader adds: what is far fades into the water's colour, darker the deeper one is
+const char* UNDER_DEFAULT_FS = R"(
+float hash1(float n) { return fract(sin(n) * 43758.5453); }
+float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
+vec3 hash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+vec3 snow(vec3 dir, float maxT, float light) {
+    vec3 o = uEye;
+    ivec3 cell = ivec3(floor(o)), stp = ivec3(sign(dir));
+    vec3 tMax = (vec3(cell) + max(vec3(stp), 0.0) - o) / dir;
+    tMax = mix(tMax, vec3(1e9), lessThan(abs(dir), vec3(1e-6)));
+    vec3 tDelta = abs(1.0 / max(abs(dir), vec3(1e-6)));
+    float sum = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        vec3 h = hash3(vec3(cell));
+        if (h.x < 0.7) {
+            float fy = fract(h.y - uTime * (0.015 + 0.03 * h.z));   // (sinking through its block, round again)
+            vec3 pp = vec3(cell) + vec3(0.15 + 0.7 * h.z + 0.08 * sin(uTime * 0.5 + h.y * 30.0), fy,
+                                        0.15 + 0.7 * fract(h.x * 7.0) + 0.08 * cos(uTime * 0.4 + h.z * 20.0));
+            vec3 q = pp - o;
+            float tq = dot(q, dir);
+            if (tq > 0.05 && tq < maxT && pp.y < uSurface) {
+                float miss = length(q - dir * tq) / tq;   // (its angle off the ray: specks smaller further off)
+                sum += smoothstep(0.004, 0.0, miss) * (0.6 + 0.4 * h.z) * smoothstep(0.05, 0.4, tq) * (1.0 - smoothstep(4.0, 14.0, tq));
+            }
+        }
+        float t = min(tMax.x, min(tMax.y, tMax.z));
+        if (t > maxT) break;
+        if (tMax.x <= t) cell.x += stp.x, tMax.x += tDelta.x;
+        else if (tMax.y <= t) cell.y += stp.y, tMax.y += tDelta.y;
+        else cell.z += stp.z, tMax.z += tDelta.z;
+    }
+    return vec3(0.75, 0.85, 0.8) * sum * 0.35 * light;
+}
+void main() {
+    // everything wavers, and the further away, the more water bends it
+    float far = smoothstep(0.5, 24.0, -viewPos(vUV).z);
+    float t = uTime;
+    vec2 off = vec2(sin(vUV.y * 23.0 + t * 2.1) + sin((vUV.x + vUV.y) * 13.0 + t * 1.3) * 0.6,
+                    cos(vUV.x * 19.0 - t * 1.7) + cos((vUV.x - vUV.y) * 11.0 + t * 1.1) * 0.6);
+    off += vec2(sin(vUV.y * 61.0 - t * 3.3), cos(vUV.x * 53.0 + t * 2.9)) * 0.35;   // and a finer shimmer
+    off *= 0.0018 + 0.0055 * far;
+    vec2 uv = clamp(vUV + off, vec2(0.001), vec2(0.999));
+    vec3 col = vec3(texture(uScene, uv + off * 0.25).r, texture(uScene, uv).g, texture(uScene, uv - off * 0.25).b);
+    // the murk: what is far fades into the water, darker the deeper the eye
+    float depth = uSurface < 1e5 ? max(uSurface - uEye.y, 0.0) : 6.0;
+    float light = mix(0.25, 1.0, exp(-depth * 0.12));
+    vec3 murk = uWaterColor * (0.55 + 0.45 * light) * light;
+    float dist = sceneDistance(uv);
+    col = mix(col * mix(vec3(1.0), uWaterColor * 1.6, 0.35), murk, 1.0 - exp(-dist * 0.09));
+    vec3 dir = viewDir(uv);
+    // light falling through the surface in slanting, drifting rays (seen looking up)
+    float x = uv.x * 7.0 + dir.y * 1.8;
+    float rays = pow(noise1(x + uTime * 0.25), 3.0) * 0.7 + pow(noise1(x * 2.3 - uTime * 0.17 + 9.0), 4.0) * 0.5;
+    col += uWaterColor * light * rays * smoothstep(-0.2, 0.8, dir.y) * 0.9;
+    // marine snow, to the first thing in the way (none in the air above the surface)
+    float maxT = dist;
+    if (dir.y > 1e-4 && uSurface < 1e5) maxT = min(maxT, (uSurface - uEye.y) / dir.y);
+    col += snow(dir, maxT, light);
+    vec2 v = (vUV - 0.5) * vec2(uAspect, 1.0);
+    col *= mix(1.0, 0.65, smoothstep(0.4, 1.0, length(v)));   // darker towards the edges
+    frag = vec4(col, 1.0);
+}
+)";
+
 mat4 rigidInv(const mat4& m) {   // (a view: turned and moved, undone)
     mat4 r;
     for (int i = 0; i < 3; ++i)
@@ -231,14 +320,26 @@ mat4 rigidInv(const mat4& m) {   // (a view: turned and moved, undone)
     return r;
 }
 
-GLuint program(const char* fs, bool viewPos) {
-    const std::string src = std::string("#version 330 core\n") + (viewPos ? VIEW_POS : "") + fs;
+GLuint program(const char* fs, bool viewPos, const char* head = "") {
+    const std::string src = std::string("#version 330 core\n") + (viewPos ? VIEW_POS : "") + head + fs;
     try {
         return gl::compileProgram(VS, src.c_str());
     } catch (const std::exception& e) {
         std::fprintf(stderr, "post-processing: %s\n", e.what());
         return 0;
     }
+}
+// a func_water's own shader: given UNDER_HEAD first, unless it brings its own #version (then all of it is its own)
+GLuint underProgram(const std::string& own) {
+    if (own.find("#version") != std::string::npos) {
+        try {
+            return gl::compileProgram(VS, own.c_str());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "water shader: %s\n", e.what());
+            return 0;
+        }
+    }
+    return program(own.c_str(), true, UNDER_HEAD);
 }
 void uni(GLuint p, const char* n, float a) { glUniform1f(glGetUniformLocation(p, n), a); }
 void uni(GLuint p, const char* n, float a, float b) { glUniform2f(glGetUniformLocation(p, n), a, b); }
@@ -258,8 +359,11 @@ PostFx::~PostFx() {
     drop(ao_), drop(aoSmooth_), drop(mid_), drop(hist_[0]), drop(hist_[1]), drop(motionTex_), drop(dlssOut_);
     for (Tex& t : bloom_) drop(t);
     if (sceneFbo_) glDeleteFramebuffers(1, &sceneFbo_), glDeleteTextures(1, &sceneColor_), glDeleteTextures(1, &sceneDepth_);
-    for (GLuint p : {ssao_, aoBlur_, bright_, down_, up_, composite_, fxaa_, taa_, sharpen_, motion_})
+    for (GLuint p : {ssao_, aoBlur_, bright_, down_, up_, composite_, fxaa_, taa_, sharpen_, motion_, under_})
         if (p) glDeleteProgram(p);
+    for (const auto& [src, p] : ownUnder_)
+        if (p) glDeleteProgram(p);
+    drop(underPic_);
     if (vao_) glDeleteVertexArrays(1, &vao_);
 }
 
@@ -268,7 +372,8 @@ bool PostFx::init() {
     ssao_ = program(SSAO_FS, true), aoBlur_ = program(AO_BLUR_FS, true), bright_ = program(BRIGHT_FS, false), down_ = program(DOWN_FS, false);
     up_ = program(UP_FS, false), composite_ = program(COMPOSITE_FS, false), fxaa_ = program(FXAA_FS, false);
     taa_ = program(TAA_FS, false), sharpen_ = program(SHARPEN_FS, false), motion_ = program(MOTION_FS, false);
-    if (!ssao_ || !aoBlur_ || !bright_ || !down_ || !up_ || !composite_ || !fxaa_ || !taa_ || !sharpen_ || !motion_) return failed_ = true, false;
+    under_ = program(UNDER_DEFAULT_FS, true, UNDER_HEAD);
+    if (!ssao_ || !aoBlur_ || !bright_ || !down_ || !up_ || !composite_ || !fxaa_ || !taa_ || !sharpen_ || !motion_ || !under_) return failed_ = true, false;
     glGenVertexArrays(1, &vao_);
     return ready_ = true;
 }
@@ -339,8 +444,12 @@ void PostFx::jitter(View& v) {
     jittered_ = true;
 }
 
+void PostFx::underwater(const ModelWater* w, float time, bool ownShaders) {
+    water_ = w, time_ = time, ownShaders_ = ownShaders;
+}
+
 bool PostFx::begin(int w, int h, const Settings& s, int& drawW, int& drawH, bool allowDlss) {
-    if (!wanted(s) || !init()) return false;
+    if ((!wanted(s) && !water_) || !init()) return false;
     // DLAA, DLSS where NVIDIA's runs (else TAA in their place); TAA
     dlssOn_ = s.antialias >= 6 && allowDlss && dlssHere();
     taaOn_ = s.antialias == 5 || (s.antialias >= 6 && !dlssOn_);
@@ -389,6 +498,9 @@ void PostFx::pass(GLuint prog, Tex* to, int w, int h) {
 }
 
 void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& s) {
+    // under water: all of it into a picture of its own first, then through the water's shader onto the target
+    const GLuint finalTarget = target;
+    if (water_) fit(underPic_, w, h, true), target = underPic_.fbo;
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDepthMask(GL_FALSE);
@@ -511,6 +623,29 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
         glBindFramebuffer(GL_FRAMEBUFFER, target);
         pass(fx ? fxaa_ : composite_, nullptr, w, h);
     }
+    if (water_) {
+        GLuint prog = under_;
+        if (ownShaders_ && !water_->shader.empty()) {   // (its own, compiled once; one that fails: the default, said once)
+            auto it = ownUnder_.find(water_->shader);
+            if (it == ownUnder_.end()) it = ownUnder_.emplace(water_->shader, underProgram(water_->shader)).first;
+            if (it->second) prog = it->second;
+        }
+        glUseProgram(prog);
+        tex(prog, "uScene", 0, underPic_.tex);
+        tex(prog, "uDepth", 1, sceneDepth_);
+        glUniform4f(glGetUniformLocation(prog, "uProj"), P[0], P[1], P[2], P[3]);
+        glUniformMatrix4fv(glGetUniformLocation(prog, "uInvView"), 1, GL_FALSE, invView.m);
+        glUniform3f(glGetUniformLocation(prog, "uEye"), view.eye.x, view.eye.y, view.eye.z);
+        const float surface = water_->surfaceAbove({view.eye.x, view.eye.y, view.eye.z});
+        uni(prog, "uSurface", std::isfinite(surface) ? surface : 1e6f);
+        glUniform3f(glGetUniformLocation(prog, "uWaterColor"), water_->color[0], water_->color[1], water_->color[2]);
+        uni(prog, "uTime", time_);
+        uni(prog, "uTexel", 1.0f / float(w), 1.0f / float(h));
+        uni(prog, "uAspect", float(w) / float(std::max(1, h)));
+        glBindFramebuffer(GL_FRAMEBUFFER, finalTarget);
+        pass(prog, nullptr, w, h);
+    }
+    water_ = nullptr;   // (said again each frame, by who draws it)
     prevVP_ = (jittered_ ? proj_ : proj) * view.view, prevEye_ = view.eye;
     jittered_ = false;
     glBindVertexArray(0);

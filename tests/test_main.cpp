@@ -116,7 +116,26 @@ static void testModels() {
         Model r;
         CHECK(loadForma({s.begin(), s.end()}, r, err));
         CHECK(r.water.size() == 1 && std::fabs(r.water[0].level - 1.5f) < 1e-4f);
-        CHECK(r.water.size() == 1 && r.water[0].contains(1, -1) && !r.water[0].contains(3, -1) && !r.water[0].contains(1, 1));
+        CHECK(r.water.size() == 1 && r.water[0].flat && r.water[0].contains({1, 1, -1}) && !r.water[0].contains({1, 2, -1}));
+        CHECK(r.water.size() == 1 && !r.water[0].contains({3, 1, -1}) && !r.water[0].contains({1, 1, 1}));
+        // a volume (a box 2 x 2 x 2 from z = 1.5): in it only between its bottom and its top, its surface over it
+        nlohmann::json box = {{"name", "Tank"},
+                              {"vertices", {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {0, 2, 0}, {0, 0, 2}, {2, 0, 2}, {2, 2, 2}, {0, 2, 2}}},
+                              {"faces", {{{"outer", {0, 3, 2, 1}}, {"normal", {0, 0, -1}}}, {{"outer", {4, 5, 6, 7}}, {"normal", {0, 0, 1}}},
+                                         {{"outer", {0, 1, 5, 4}}, {"normal", {0, -1, 0}}}, {{"outer", {1, 2, 6, 5}}, {"normal", {1, 0, 0}}},
+                                         {{"outer", {2, 3, 7, 6}}, {"normal", {0, 1, 0}}}, {{"outer", {3, 0, 4, 7}}, {"normal", {-1, 0, 0}}}}}};
+        j["components"] = {box};
+        j["instances"][0]["entity"]["shader"] = "void main() { frag = vec4(1.0); }";
+        const std::string s2 = j.dump();
+        Model r2;
+        CHECK(loadForma({s2.begin(), s2.end()}, r2, err));
+        CHECK(r2.water.size() == 1 && !r2.water[0].flat && std::fabs(r2.water[0].level - 3.5f) < 1e-4f && !r2.water[0].shader.empty());
+        if (r2.water.size() == 1) {
+            const ModelWater& w = r2.water[0];
+            CHECK(w.contains({1, 2, -1}) /* (under its quads' diagonals) */ && w.contains({0.5f, 3.4f, -1.5f}) && w.contains({1, 1.6f, -1}));
+            CHECK(!w.contains({1, 1.4f, -1}) && !w.contains({1, 3.6f, -1}) && !w.contains({3, 2, -1}) && !w.contains({1, 2, 1}));
+            CHECK(std::fabs(w.surfaceAbove({1, 2, -1}) - 3.5f) < 1e-4f);
+        }
     }
     // detail (func_detail) gets a reach by its size; a level cut into chunks keeps every triangle, each chunk small
     {

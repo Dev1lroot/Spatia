@@ -12,7 +12,10 @@
 // and the result written where the world would have gone (the window, a headset's eye). Spatia lights and tone-maps
 // in each shader, so bloom picks the picture's near-white parts rather than an HDR frame's over-white ones.
 #include "client/render.hpp"
+#include "common/model.hpp"
 #include "common/store.hpp"
+#include <map>
+#include <string>
 #include "engine/gl.hpp"
 #include "engine/math.hpp"
 
@@ -32,6 +35,9 @@ public:
     void jitter(View& v);
     // the effects, into target (w x h; its framebuffer bound back): v, the view the world was drawn with
     void end(GLuint target, int w, int h, const View& v, const Settings& s);
+    // the eye is in this body of water (a level's func_water) for the next begin..end: the world is seen through its
+    // shader (its own if it has one and ownShaders, else Strata's underwater look), effects or none. Said each frame
+    void underwater(const ModelWater* w, float time, bool ownShaders);
 
 private:
     struct Tex {
@@ -57,6 +63,13 @@ private:
     void fitF(Tex& t, int w, int h, GLenum format);
     static constexpr int LEVELS = 5;
     Tex bloom_[LEVELS];
+    // under water
+    const ModelWater* water_ = nullptr;
+    float time_ = 0;
+    bool ownShaders_ = false;
+    GLuint under_ = 0;
+    Tex underPic_;
+    std::map<std::string, GLuint> ownUnder_;   // (func_waters' own shaders by their source: 0, one that failed)
 };
 
 } // namespace spatia
