@@ -1,8 +1,8 @@
 #include "common/forma_pack.hpp"
 #include "core/Bake.h"
 #include "common/forma_state.hpp"
+#include "render/MeshDraw.h"
 #include "core/Components.h"
-#include "core/Triangulate.h"
 #include "engine/image.hpp"
 #include <tuple>
 #include <limits>
@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <unordered_map>
 
 namespace spatia {
 
@@ -294,163 +295,122 @@ void formaToSpatia(const Mat4& m, float out[16]) {
     }
 }
 
-size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool solid, const std::function<const BakeChart*(Id face)>& chartOf) {
-    std::map<std::tuple<int, int, bool, int, bool>, size_t> batchOf;   // (material, lightmap page, a painted layer, mask page, colour)
-    size_t tris = 0;
-    auto toS = [](const Vec3& p) { return std::array<float, 3>{float(p.x), float(p.z), float(-p.y)}; };
-    // smooth normals as Forma's renderer makes them: round each vertex, the faces joined through soft or smooth edges
-    // (turned the same way) share one, their normals by area
-    std::map<std::pair<Id, Id>, Vec3> smoothN;
-    {
-        std::vector<char> smoothV(m.vertices.size(), 0);
-        for (const Edge& e : m.edges)
-            if (e.alive && (e.soft || e.smooth) && e.v[0] >= 0 && e.v[1] >= 0) smoothV[size_t(e.v[0])] = smoothV[size_t(e.v[1])] = 1;
-        for (Id v = 0; v < Id(m.vertices.size()); ++v) {
-            if (!smoothV[size_t(v)] || !m.vertices[size_t(v)].alive) continue;
-            std::vector<Id> fs;
-            for (Id e : m.vertexEdges(v))
-                for (Id f : m.edgeFaces(e))
-                    if (m.faces[size_t(f)].alive && std::find(fs.begin(), fs.end(), f) == fs.end()) fs.push_back(f);
-            if (fs.size() < 2 || fs.size() > 256) continue;
-            std::vector<int> parent(fs.size());
-            for (size_t i = 0; i < fs.size(); ++i) parent[i] = int(i);
-            std::function<int(int)> find = [&](int x) { return parent[size_t(x)] == x ? x : parent[size_t(x)] = find(parent[size_t(x)]); };
-            auto idx = [&](Id f) { return int(std::find(fs.begin(), fs.end(), f) - fs.begin()); };
-            for (Id e : m.vertexEdges(v)) {
-                const Edge& E = m.edges[size_t(e)];
-                if (!E.alive || !(E.soft || E.smooth)) continue;
-                const auto& ef = m.edgeFaces(e);
-                if (ef.size() != 2 || m.faces[size_t(ef[0])].normal.dot(m.faces[size_t(ef[1])].normal) < -0.2) continue;
-                parent[size_t(find(idx(ef[0])))] = find(idx(ef[1]));
-            }
-            std::map<int, Vec3> sum;
-            for (size_t i = 0; i < fs.size(); ++i) sum[find(int(i))] += m.faces[size_t(fs[i])].normal * (m.faceArea(fs[i]) + 1e-9);
-            for (size_t i = 0; i < fs.size(); ++i) smoothN[{v, fs[i]}] = sum[find(int(i))].normalized();
-        }
+// Spatia's materials as Animus' builder reads them: their colours, their tiles' size, how they are drawn
+std::vector<Material> drawMaterials(const std::vector<ModelMaterial>& in) {
+    static const auto picture = std::make_shared<const std::vector<uint8_t>>(1, uint8_t(0));   // (its tiles are texWorld's)
+    std::vector<Material> out;
+    out.reserve(in.size());
+    for (const ModelMaterial& mt : in) {
+        Material m;
+        m.name = mt.name;
+        m.color = Color(mt.color[0], mt.color[1], mt.color[2], 1);
+        m.opacity = mt.color[3] * mt.opacity;
+        m.texture.data = picture;
+        m.texture.worldWidth = std::max(1e-6, double(mt.texWorld[0])), m.texture.worldHeight = std::max(1e-6, double(mt.texWorld[1]));
+        m.pbr = mt.pbr, m.blend = mt.blend, m.cutout = mt.cutout, m.foliage = mt.foliage, m.surfaceOnly = mt.surfaceOnly;
+        out.push_back(std::move(m));
     }
-    for (Id fid = 0; fid < Id(m.faces.size()); ++fid) {
-        const Face& f = m.faces[size_t(fid)];
-        if (!f.alive || f.hidden || f.outer.size() < 3) continue;
-        // the face flat in its own plane, its loops triangulated by Forma's own
-        const Vec3 n = f.normal.length2() > 0.5 ? f.normal : Vec3(0, 0, 1);
-        Vec3 u, v;
-        planeBasis(n, u, v);
-        std::vector<std::vector<Vec2>> loops;
-        std::vector<Id> ids;
-        auto add = [&](const std::vector<Id>& L) {
-            std::vector<Vec2> l;
-            for (Id i : L) l.push_back({m.vertices[size_t(i)].p.dot(u), m.vertices[size_t(i)].p.dot(v)}), ids.push_back(i);
-            loops.push_back(std::move(l));
-        };
-        add(f.outer);
-        for (const auto& h : f.holes) add(h);
-        const std::vector<std::array<int, 3>> t = triangulatePolygon(loops);
-        const BakeChart* chart = chartOf ? chartOf(fid) : nullptr;
-        const int page = chart ? chart->page : -1;
-        // a corner (a vertex of the face): placed, its normal (smoothed), its texture's place as Forma lays it (in
-        // the mesh's own coordinates), its baked shadows' place (in the world's, as baked)
-        auto corner = [&](Id vid, int s, const FaceSide& sd, const ModelMaterial* mm, float cover) {
-            const Vec3 lp = m.vertices[size_t(vid)].p;
-            const Vec3 wp = xf.transformPoint(lp);
-            auto sn = smoothN.find({vid, fid});
-            const Vec3 ln = sn != smoothN.end() ? sn->second : n;
-            const Vec3 nw = transformCovector(xf, s == 0 ? ln : ln * -1.0).normalized();
-            ModelVertex mv{};
-            const auto P = toS(wp), N = toS(nw);
-            std::copy(P.begin(), P.end(), mv.pos), std::copy(N.begin(), N.end(), mv.normal);
-            if (sd.tex.valid) {
-                const Vec3 d = lp - sd.tex.origin;
-                mv.uv[0] = float(d.dot(sd.tex.u)), mv.uv[1] = float(d.dot(sd.tex.v));
-            } else {   // (Forma's default projection: along the side's axis, else its normal; a tile its texture's size)
-                Vec3 pu, pv;
-                planeBasis(sd.axis.length2() > 0.5 ? sd.axis : (s == 0 ? n : n * -1.0), pu, pv);
-                mv.uv[0] = float(lp.dot(pu) / (mm ? std::max(1e-6f, mm->texWorld[0]) : 1.0f));
-                mv.uv[1] = float(lp.dot(pv) / (mm ? std::max(1e-6f, mm->texWorld[1]) : 1.0f));
-            }
-            mv.uv[1] = 1.0f - mv.uv[1];   // (Forma's v runs up from the picture's bottom row; Spatia's pictures are top row first)
-            mv.paint = cover;
-            if (chart) {
-                const Vec3 d = wp - chart->origin;
-                mv.uv2[0] = float(d.dot(chart->u)), mv.uv2[1] = float(d.dot(chart->v));
-            }
-            return mv;
-        };
-        auto batchFor = [&](int mat, bool layer, int maskPage = -1, bool colour = false) -> ModelBatch& {
-            auto [it, fresh] = batchOf.try_emplace({mat, page, layer, maskPage, colour}, out.batches.size());
-            if (fresh) {
-                out.batches.emplace_back();
-                ModelBatch& nb = out.batches.back();
-                nb.material = mat, nb.part = part, nb.solid = solid, nb.layer = layer, nb.lightmap = page;
-                nb.maskPage = maskPage, nb.maskColour = colour;
-            }
-            return out.batches[it->second];
-        };
-        for (int s = 0; s < 2; ++s) {
-            const FaceSide& sd = s == 0 ? f.front : f.back;
-            if (s == 1 && (sd.material == kNone || sd.material == f.front.material)) break;
-            const int mat = sd.material >= 0 && sd.material < Id(out.materials.size()) ? int(sd.material) : -1;
-            ModelBatch& b = batchFor(mat, false);
-            const ModelMaterial* mm = mat >= 0 ? &out.materials[size_t(mat)] : nullptr;
-            for (const auto& tri : t) {
+    return out;
+}
+
+size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool solid, const std::function<const BakeChart*(Id face)>& chartOf) {
+    // its faces as Forma draws them (Animus' render/MeshDraw), turned Y up and put in batches by material
+    const std::vector<Material> mats = drawMaterials(out.materials);
+    MeshDrawSource src;
+    src.mesh = &m;
+    src.materials = &mats;
+    src.surfaces = false;   // (what surfaces make: forma_model, as the file is read)
+    src.placeMask = [&](Id, const FaceMask& mk) { return out.masks.add(mk); };
+    const MeshDraw drawn = buildMeshDraw(src);
+
+    std::map<std::tuple<int, int, bool, int, bool>, size_t> batchOf;   // (material, lightmap page, a painted layer, mask page, colour)
+    auto batchFor = [&](int mat, int page, bool layer, int maskPage = -1, bool colour = false) -> ModelBatch& {
+        auto [it, fresh] = batchOf.try_emplace({mat, page, layer, maskPage, colour}, out.batches.size());
+        if (fresh) {
+            out.batches.emplace_back();
+            ModelBatch& nb = out.batches.back();
+            nb.material = mat, nb.part = part, nb.solid = solid, nb.layer = layer, nb.lightmap = page;
+            nb.maskPage = maskPage, nb.maskColour = colour;
+        }
+        return out.batches[it->second];
+    };
+    auto materialOf = [&](Id id) { return id >= 0 && id < Id(out.materials.size()) ? int(id) : -1; };
+    auto toS = [](const Vec3& p) { return std::array<float, 3>{float(p.x), float(p.z), float(-p.y)}; };
+    std::unordered_map<Id, const BakeChart*> charts;
+    auto chartFor = [&](Id f) -> const BakeChart* {
+        if (!chartOf) return nullptr;
+        auto [it, fresh] = charts.try_emplace(f, nullptr);
+        if (fresh) it->second = chartOf(f);
+        return it->second;
+    };
+    // a corner: placed, its normal, its picture's place (Spatia's pictures are top row first), its baked shadows'
+    auto corner = [&](const DrawVertex& v, bool back, float cover) {
+        ModelVertex mv{};
+        const Vec3 wp = xf.transformPoint(v.p);
+        const Vec3 nw = transformCovector(xf, back ? v.n * -1.0 : v.n).normalized();
+        const auto P = toS(wp), N = toS(nw);
+        std::copy(P.begin(), P.end(), mv.pos), std::copy(N.begin(), N.end(), mv.normal);
+        const Vec2 uv = back ? v.uvB : v.uvF;
+        mv.uv[0] = float(uv.x), mv.uv[1] = 1.0f - float(uv.y);
+        mv.paint = cover;
+        if (const BakeChart* ch = chartFor(v.face)) {
+            const Vec3 d = wp - ch->origin;
+            mv.uv2[0] = float(d.dot(ch->u)), mv.uv2[1] = float(d.dot(ch->v));
+        }
+        return mv;
+    };
+    size_t tris = 0;
+    for (const DrawBatch& db : drawn.batches) {
+        for (size_t t = 0; t + 2 < db.verts.size(); t += 3) {
+            const DrawVertex* v = &db.verts[t];
+            const Face& F = m.faces[size_t(v[0].face)];
+            const BakeChart* ch = chartFor(v[0].face);
+            const int page = ch ? ch->page : -1;
+            if (db.mask) {   // a mask's layer: its material's (its slot, and those up to it), or the colour's
+                int k = 0, below = 0;
+                for (int j = 0; j < kMaskSlots; ++j) {
+                    if (v[0].maskSel[j] > 0.5f) k = j;
+                    if (v[0].maskBelow[j] > 0.5f) below |= 1 << j;
+                }
+                const int L = db.maskColour ? -1 : materialOf(db.matFront);
+                if (!db.maskColour && L < 0) continue;
+                ModelBatch& b = batchFor(L, page, true, db.maskPage, db.maskColour);
+                const float info = db.maskColour ? 0.0f : float(k + 4 * below);
                 for (int c = 0; c < 3; ++c) {
-                    const int k = s == 0 ? c : 2 - c;
                     b.indices.push_back(uint32_t(b.verts.size()));
-                    b.verts.push_back(corner(ids[size_t(tri[size_t(k)])], s, sd, mm, 1));
+                    b.verts.push_back(corner(v[c], false, 1));
+                    b.maskVerts.push_back({v[c].maskUv[0], v[c].maskUv[1], v[c].maskRegion[0], v[c].maskRegion[1], v[c].maskRegion[2], info});
                 }
                 ++tris;
+                continue;
             }
-        }
-        // its painted layers (the Texture Brush): each material painted on its corners a layer over it, in material order
-        std::vector<Id> layers;
-        for (Id vid : ids)
-            for (const PaintWeight& w : m.vertices[size_t(vid)].paint)
-                if (std::find(layers.begin(), layers.end(), w.material) == layers.end()) layers.push_back(w.material);
-        std::sort(layers.begin(), layers.end());
-        for (Id L : layers) {
-            if (L < 0 || L >= Id(out.materials.size()) || out.materials[size_t(L)].surfaceOnly) continue;
-            auto alphaAt = [&](Id vid) {
-                const auto& P = m.vertices[size_t(vid)].paint;
-                double rest = 1;
-                for (const PaintWeight& w : P) rest -= w.weight;
-                double cum = std::max(rest, 0.0);
-                for (Id mat = -1;;) {
-                    Id next = std::numeric_limits<Id>::max();
-                    float wn = 0;
-                    for (const PaintWeight& w : P)
-                        if (w.material > mat && w.material < next) next = w.material, wn = w.weight;
-                    if (next == std::numeric_limits<Id>::max()) return 0.0f;
-                    cum += wn;
-                    if (next == L) return cum > 1e-9 ? float(wn / cum) : 0.0f;
-                    mat = next;
-                }
-            };
-            FaceSide ls = f.front;
-            ls.tex.valid = false, ls.material = L;
-            const ModelMaterial* mm = &out.materials[size_t(L)];
-            ModelBatch* b = nullptr;
-            for (const auto& tri : t) {
-                float a[3];
-                for (int c = 0; c < 3; ++c) a[c] = alphaAt(ids[size_t(tri[size_t(c)])]);
-                if (a[0] <= 0 && a[1] <= 0 && a[2] <= 0) continue;
-                if (!b) b = &batchFor(int(L), true);
+            if (db.paint) {   // a painted layer over the face: how much of it shows at each corner
+                const int L = materialOf(db.matFront);
+                if (L < 0) continue;   // (a material the file doesn't have)
+                ModelBatch& b = batchFor(L, page, true);
                 for (int c = 0; c < 3; ++c) {
-                    b->indices.push_back(uint32_t(b->verts.size()));
-                    b->verts.push_back(corner(ids[size_t(tri[size_t(c)])], 0, ls, mm, a[c]));
+                    b.indices.push_back(uint32_t(b.verts.size()));
+                    b.verts.push_back(corner(v[c], false, v[c].cover));
+                }
+                ++tris;
+                continue;
+            }
+            // the face: its front in its front's material; its back, where it has a material of its own, turned round
+            const int front = materialOf(F.front.material);
+            ModelBatch& b = batchFor(front, page, false);
+            for (int c = 0; c < 3; ++c) {
+                b.indices.push_back(uint32_t(b.verts.size()));
+                b.verts.push_back(corner(v[c], false, 1));
+            }
+            ++tris;
+            if (F.back.material != kNone && F.back.material != F.front.material) {
+                ModelBatch& bb = batchFor(materialOf(F.back.material), page, false);
+                for (int c = 2; c >= 0; --c) {
+                    bb.indices.push_back(uint32_t(bb.verts.size()));
+                    bb.verts.push_back(corner(v[c], true, 1));
                 }
                 ++tris;
             }
-        }
-        // and the paint on its mask (the Texture Brush's now): its layers over its front, by the default projection
-        if (f.mask && !f.mask->tiles.empty()) {
-            auto vid = [&](size_t k) { return ids[size_t(t[k / 3][k % 3])]; };
-            tris += appendMaskLayers(
-                out, *f.mask, t.size() * 3, [&](size_t k) { return m.vertices[size_t(vid(k))].p; },
-                [&](size_t k, int L) {
-                    FaceSide ls = f.front;
-                    ls.tex.valid = false, ls.material = L;
-                    return corner(vid(k), 0, ls, L >= 0 ? &out.materials[size_t(L)] : nullptr, 1);
-                },
-                [&](int L, int maskPage, bool colour) -> ModelBatch& { return batchFor(L, true, maskPage, colour); });
         }
     }
     return tris;

@@ -1144,6 +1144,16 @@ void App::updateWorld(double dt) {
             if (std::string(std::getenv("SPATIA_SHOT_PEN")) == "moved") penPalPlaced_ = true, penPalOffset_ = vec3(0.2f, -0.12f, -0.55f);
         }
     }
+    if (const char* sv = std::getenv("SPATIA_SHOT_VIEW"); sv && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        float e[5] = {0, 0, 0, 0, 0};   // (dev aid: stood at x y (Forma's: Z up), looking at tx ty tz)
+        if (std::sscanf(sv, "%f,%f,%f,%f,%f", &e[0], &e[1], &e[2], &e[3], &e[4]) == 5) {
+            feet_.x = e[0], feet_.z = -e[1];
+            if (const float g = world_.groundAt(feet_.x, feet_.z, 1e6f); std::isfinite(g)) feet_.y = g;
+            const Pose p = localPose();
+            const float dx = e[2] - p.headPos.x, dy = e[4] - p.headPos.y, dz = -e[3] - p.headPos.z;
+            pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
+        }
+    }
     if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static int step = 0;   // (dev aid: a camera placed, then picked up, its picture taken: its viewfinder seen)
         if (step == 0) placePropBytes(cameraProp(), 1, "a camera"), step = 1;
@@ -2515,7 +2525,14 @@ void App::shoot(int fw, int fh) {
         if (shots_ + 1 == at * 2 / 3) since = t;
         if (shots_ + 1 == at && since > 0) std::fprintf(stderr, "[shot] %.2f ms a frame\n", (t - since) * 1000 / (at - at * 2 / 3));
     }
+    if (std::getenv("SPATIA_SHOT_CLEAN") && shots_ + 30 >= at && menusOpen()) closeAll();   // (dev aid: no window in the picture)
     if (++shots_ != at) return;   // dev aid: the window's picture, a moment in
+    {   // (dev aid: where the picture was taken from, in Forma's coordinates (Z up), for its --view)
+        const Pose p = localPose();
+        const float cx = std::cos(pitch_), fx = -std::sin(yaw_) * cx, fy = std::sin(pitch_), fz = -std::cos(yaw_) * cx;
+        std::fprintf(stderr, "[shot] from %.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", p.headPos.x, -p.headPos.z, p.headPos.y, p.headPos.x + fx, -(p.headPos.z + fz),
+                     p.headPos.y + fy);
+    }
     Image img;
     img.w = fw, img.h = fh;
     img.rgba.resize(size_t(fw) * size_t(fh) * 4);

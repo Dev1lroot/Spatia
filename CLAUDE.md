@@ -53,7 +53,8 @@ Spatia from beside it (or fetched) and into Forma the same way. Change it there,
 physics (server/physics.cpp) only says what Spatia's props, players and parts are to Animus' PhysicsEngine; what
 bodies do (shapes, rolling, water, throws) belongs in Animus, so that Forma's Game Mode does the same. Likewise how
 a surface is lit (render/Shading.h: Forma's look): client/render.cpp only adds Spatia's own (skinning, exposure, fog,
-baked shadows, its shadow map) around those chunks, so models look in Spatia as they do in Forma.
+baked shadows, its shadow map) around those chunks, so models look in Spatia as they do in Forma. A Forma mesh's
+triangles come from Animus' render/MeshDraw.h (common/forma_state.cpp's appendFormaMesh).
 
 ## Engine code is Strata's
 
