@@ -30,6 +30,9 @@ struct GpuModel {
         bool still = false;           // nothing in it moves: left out when its box is out of view
         float farCut = 0;             // detail: drawn only this near the eye, fading out before it (ModelBatch::farCut)
         int lightmap = -1;            // its baked shadows' page (GpuModel::lightmaps)
+        int maskPage = -1;            // a Texture Brush layer's mask page (GpuModel::maskCover/maskColor), -1 none
+        bool maskColour = false;      // (the colour painted, not its material: ModelBatch::maskColour)
+        GLuint maskVbo = 0;           // its vertices' mask data (ModelBatch::maskVerts)
         GLuint morphTex = 0;          // its morphs' offsets: a row block each, `morphWidth` vertices a row
         int morphWidth = 1, morphRows = 0;
         std::map<int, int> morphRow;  // morph -> its first row
@@ -39,6 +42,8 @@ struct GpuModel {
     std::vector<GLuint> emissionMaps;
     std::vector<std::array<GLuint, 4>> pbrMaps;   // by material: normal, roughness, metallic, occlusion (0: none)
     std::vector<GLuint> lightmaps;                // its baked shadows' pages (Model::lightmaps)
+    std::vector<GLuint> maskCover, maskColor;     // its Texture Brush paint's pages (Model::masks), and their index
+    GLuint maskIndex = 0;
     mutable std::vector<GLuint> extraTextures; // what an avatar's choices swap in (Model::extraTextures: made when first shown)
     Model model;                       // (its materials, bones, parts, morphs and box: the geometry itself is on the GPU)
     bool ownsTextures = true;          // (false: another model's, shared)

@@ -1,5 +1,6 @@
 #include "common/forma_pack.hpp"
 #include "common/model.hpp"
+#include "common/forma_state.hpp"
 #include "core/SurfaceGen.h"
 #include "engine/image.hpp"
 #include <memory>
@@ -112,27 +113,7 @@ M4 mat(const json& j) {
     return m;
 }
 
-std::vector<uint8_t> base64(const std::string& s) {
-    static int8_t T[256];
-    static bool made = false;
-    if (!made) {
-        std::fill(T, T + 256, int8_t(-1));
-        const char* A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; ++i) T[uint8_t(A[i])] = int8_t(i);
-        made = true;
-    }
-    std::vector<uint8_t> out;
-    out.reserve(s.size() * 3 / 4);
-    uint32_t acc = 0;
-    int bits = 0;
-    for (unsigned char c : s) {
-        if (T[c] < 0) continue;
-        acc = acc << 6 | uint32_t(T[c]);
-        bits += 6;
-        if (bits >= 8) bits -= 8, out.push_back(uint8_t(acc >> bits & 0xFF));
-    }
-    return out;
-}
+std::vector<uint8_t> base64(const std::string& s) { return fromBase64(s); }
 
 struct Side {
     int material = -1;
@@ -158,6 +139,7 @@ struct Face {
     bool hidden = false;
     Side front, back;
     int file = -1;   // (its number in the file: what the bake's charts name)
+    std::shared_ptr<const forma::FaceMask> mask;   // (the Texture Brush's paint on it)
 };
 struct MeshData {
     std::vector<D3> verts;
@@ -231,7 +213,7 @@ void MeshData::smooth() {
     }
 }
 
-bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim, size_t& vertsSoFar, std::string& error) {
+bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim, size_t& vertsSoFar, size_t& maskTiles, std::string& error) {
     auto vs = o.find("vertices");
     if (vs != o.end() && vs->is_array()) {
         if (vertsSoFar + vs->size() > lim.maxVertices) return error = "too many vertices", false;
@@ -268,6 +250,7 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
         f.hidden = flag(fj, "hidden");
         f.front = side(at(fj, "front"), materials);
         f.back = side(at(fj, "back"), materials);
+        if (const json& mj = at(fj, "mask"); mj.is_object()) f.mask = readFormaMask(mj, materials, maskTiles);
         m.faces.push_back(std::move(f));
     }
     if (auto es = o.find("edges"); es != o.end() && es->is_array())
@@ -558,13 +541,14 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     // geometry: the loose mesh, the component definitions
     size_t vertsSoFar = 0;
     MeshData loose;
-    if (!readMesh(root, loose, nmat, lim, vertsSoFar, error)) return false;
+    size_t maskTiles = 8192;   // (the Texture Brush's paint, all told: as forma_state's)
+    if (!readMesh(root, loose, nmat, lim, vertsSoFar, maskTiles, error)) return false;
     std::vector<MeshData> defs;
     if (auto cs = root.find("components"); cs != root.end() && cs->is_array()) {
         if (cs->size() > lim.maxInstances) return error = "too many components", false;
         defs.resize(cs->size());
         for (size_t i = 0; i < cs->size(); ++i)
-            if ((*cs)[i].is_object() && !readMesh((*cs)[i], defs[i], nmat, lim, vertsSoFar, error)) return false;
+            if ((*cs)[i].is_object() && !readMesh((*cs)[i], defs[i], nmat, lim, vertsSoFar, maskTiles, error)) return false;
     }
     struct Inst {
         int def = -1, parent = -1;
@@ -908,8 +892,9 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     };
 
     // triangles, batched by material; the box
-    std::map<std::tuple<int, int, bool, bool, int, int>, size_t> batchOf;   // (material, part, solid, a painted layer, lightmap page)
-    std::map<std::tuple<int, int, bool, bool, int, int>, size_t> shellOf;   // (the same, for layers over surfaces)
+    // (material, part, solid, a painted layer, lightmap page, reach, mask page, the mask's colour)
+    std::map<std::tuple<int, int, bool, bool, int, int, int, bool>, size_t> batchOf;
+    std::map<std::tuple<int, int, bool, bool, int, int, int, bool>, size_t> shellOf;   // (the same, for layers over surfaces)
     bool any = false;
     D3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
     size_t tris = 0;
@@ -967,7 +952,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     const forma::Color white(1, 1, 1);
                     for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
                         const Side& sd = s == 0 ? f.front : f.back;
-                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.reach)}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.reach), -1, false}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
@@ -986,7 +971,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                         Side ls = f.front;
                         ls.uv = false, ls.material = L;
                         const ModelMaterial* mat = &out.materials[size_t(L)];
-                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.reach)}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.reach), -1, false}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
@@ -1057,12 +1042,13 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 if (!skinned && p.bone >= 0) mv.bone[0] = uint16_t(p.bone), mv.weight[0] = 1;
                 return mv;
             };
-            auto batchFor = [&](int material, bool layer) -> ModelBatch& {
-                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.reach)}, out.batches.size());
+            auto batchFor = [&](int material, bool layer, int maskPage = -1, bool colour = false) -> ModelBatch& {
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.reach), maskPage, colour}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
                     nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.reach;
+                    nb.maskPage = maskPage, nb.maskColour = colour;
                 }
                 return out.batches[it->second];
             };
@@ -1093,6 +1079,22 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     }
                 }
             }
+            // the paint on its mask (the Texture Brush's now): its layers over its front, by the default projection
+            if (f.mask) {
+                const size_t added = appendMaskLayers(
+                    out, *f.mask, t.size() - t.size() % 3,
+                    [&](size_t k) {
+                        const D3& q = p.mesh->verts[size_t(t[k])];
+                        return forma::Vec3(q.x, q.y, q.z);
+                    },
+                    [&](size_t k, int L) {
+                        Side ls = f.front;
+                        ls.uv = false, ls.material = L;
+                        return vertex(t[k], 0, ls, L >= 0 ? &out.materials[size_t(L)] : nullptr, 1);
+                    },
+                    [&](int L, int maskPage, bool colour) -> ModelBatch& { return batchFor(L, true, maskPage, colour); });
+                if ((tris += added) > lim.maxTriangles) return error = "too many triangles", false;
+            }
         }
         // the layers and things the surface made: seen (layers, tufts) or solid too (rocks, pebbles)
         if (so)
@@ -1115,7 +1117,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 auto& keyed = shell ? shellOf : batchOf;
                 // (detail: grass and layers seen to kGrassReach, strewn things to kThingsReach)
                 const float reach = pc.kind == forma::SurfacePiece::Things && !pc.cards ? kThingsReach : kGrassReach;
-                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(reach)}, out.batches.size());
+                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(reach), -1, false}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();

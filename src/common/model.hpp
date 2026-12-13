@@ -15,6 +15,7 @@
 #include <limits>
 #include <cstdint>
 #include "core/Material.h"   // (Forma's: its SurfaceSpec)
+#include "core/PaintMask.h"  // (Forma's: its Texture Brush's paint, laid out for drawing)
 #include <map>
 #include <string>
 #include <vector>
@@ -85,9 +86,16 @@ struct ModelBatch {
     // it (by its size: what is small on screen is not drawn); 0 always drawn
     float farCut = 0;
     int lightmap = -1;                 // its baked shadows' page (Model::lightmaps), -1 none
+    // a painted layer of Forma's Texture Brush over its faces' masks (Model::masks): drawn as `layer`, its cover from
+    // the mask page (the materials' channels; maskColour: the colour painted over them, not its material)
+    int maskPage = -1;
+    bool maskColour = false;
     std::vector<ModelVertex> verts;
     std::vector<uint32_t> indices;     // three a triangle
     std::vector<ModelMorphDelta> morphs;
+    // (a mask layer's) by vertex: its texel from its tiles' box (2), the box's run of the index: first, across,
+    // down (3), and its material's slot + 4 x the slots of those up to it, as bits (1) (core/PaintMask.h)
+    std::vector<std::array<float, 6>> maskVerts;
 };
 
 struct BonePhysics {                   // a passive bone (a tail, ears, hair): it swings after its parent
@@ -291,6 +299,8 @@ struct Model {
     std::vector<ModelWater> water;                   // (a level's: Forma's func_water, at most 64)
     // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's
     std::vector<std::vector<uint8_t>> lightmaps;
+    // a level's Texture Brush paint (Forma's face masks): pages and their index, as the mask layers' batches use them
+    forma::MaskAtlas masks;
     AvatarConfig avatar;
     V3 min, max;                       // its box
     ModelStats stats;                  // (bytes: of what it was read from)

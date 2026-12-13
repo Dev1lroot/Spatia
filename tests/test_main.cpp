@@ -20,6 +20,7 @@
 #include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
+#include "common/forma_state.hpp"
 #include "core/MaterialGraph.h"
 #include "common/ground.hpp"
 #include "engine/sockets.hpp"
@@ -239,6 +240,80 @@ static void testModels() {
     testPrivateAvatar();   // (an avatar of the user's own, kept out of the public repository)
 #endif
     std::printf("[ ok ] models\n");
+}
+
+// Forma's Texture Brush paint (a face's mask, Forma/src/core/PaintMask.h) read by both readers, as layers over the
+// face: a material's (its slot and those below it) and the colour's, over the mask's pages and their index
+static void testFormaMasks() {
+    // a tile: the material in slot 0 over its left half, red paint on one texel
+    Image img;
+    img.w = forma::kMaskTile, img.h = 2 * forma::kMaskTile;
+    img.rgba.assign(size_t(img.w) * img.h * 4, 0);
+    for (int y = 0; y < forma::kMaskTile; ++y)
+        for (int x = 0; x < forma::kMaskTile / 2; ++x) img.px(x, y)[0] = 255;
+    img.px(40, forma::kMaskTile + 10)[0] = 255, img.px(40, forma::kMaskTile + 10)[3] = 255;
+    const std::string path = (fs::temp_directory_path() / "spatia-mask-test.png").string();
+    CHECK(savePng(path, img));
+    const std::vector<uint8_t> png = readFile(path);
+    fs::remove(path);
+    std::string b64;
+    {
+        static const char* A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        size_t i = 0;
+        for (; i + 2 < png.size(); i += 3) {
+            const uint32_t v = uint32_t(png[i]) << 16 | uint32_t(png[i + 1]) << 8 | png[i + 2];
+            b64 += A[v >> 18 & 63], b64 += A[v >> 12 & 63], b64 += A[v >> 6 & 63], b64 += A[v & 63];
+        }
+        if (i < png.size()) {
+            const uint32_t v = uint32_t(png[i]) << 16 | (i + 1 < png.size() ? uint32_t(png[i + 1]) << 8 : 0);
+            b64 += A[v >> 18 & 63], b64 += A[v >> 12 & 63], b64 += i + 1 < png.size() ? A[v >> 6 & 63] : '=', b64 += '=';
+        }
+    }
+    const nlohmann::json mask = {{"origin", {0, 0, 0}}, {"u", {100, 0, 0}}, {"v", {0, 100, 0}}, {"mats", {0, -1, -1, -1}},
+                                 {"tiles", {{0, 0}}}, {"pictures", {{{"data", b64}}}}};
+    const nlohmann::json j = {{"format", "Forma"},
+                              {"vertices", {{0, 0, 0}, {0.6, 0, 0}, {0.6, 0.6, 0}, {0, 0.6, 0}}},
+                              {"faces", {{{"outer", {0, 1, 2, 3}}, {"normal", {0, 0, 1}}, {"mask", mask}}}},
+                              {"materials", {{{"name", "Brick"}}}}};
+    const std::string s = j.dump();
+    std::string err;
+    auto check = [&](const Model& m, const char* how) {
+        int mat = 0, colour = 0, other = 0;
+        bool sized = true, info = true;
+        for (const ModelBatch& b : m.batches) {
+            if (b.maskPage < 0) { ++other; continue; }
+            sized = sized && b.layer && b.maskVerts.size() == b.verts.size() && !b.verts.empty();
+            if (b.maskColour) ++colour, info = info && b.material == -1;
+            else {
+                ++mat;
+                for (const auto& mv : b.maskVerts) info = info && mv[5] == 4.0f && mv[3] == 1.0f && mv[4] == 1.0f;   // (slot 0, below it: slot 0; one tile)
+            }
+        }
+        CHECK(mat == 1 && colour == 1 && other == 1 && sized && info);
+        CHECK(m.masks.cover.size() == 1 && m.masks.color.size() == 1 && m.masks.indexRows() == 1);
+        // the tile's texel (10, 10), through the index: its cell's, on the page
+        const uint8_t* e = m.masks.index.data();
+        CHECK(e[3] == 255);
+        const int px = e[0] * forma::kMaskCell + 1 + 10, py = e[1] * forma::kMaskCell + 1 + 10;
+        CHECK(m.masks.cover[0][(size_t(py) * forma::kMaskPageSize + px) * 4] == 255);
+        if (!(mat == 1 && colour == 1)) std::printf("  (masks read by %s)\n", how);
+    };
+    Model r;
+    CHECK(loadForma({s.begin(), s.end()}, r, err));
+    check(r, "loadForma");
+    forma::ModelState st;
+    CHECK(readFormaState({s.begin(), s.end()}, st, err));
+    CHECK(st.mesh.faces.size() == 1 && st.mesh.faces[0].mask && st.mesh.faces[0].mask->tiles.size() == 1);
+    Model shown;
+    shown.materials = r.materials;
+    appendFormaMesh(st.mesh, forma::Mat4(), -1, shown);
+    check(shown, "appendFormaMesh");
+    // a mask that is no picture, or too many tiles: read as none
+    nlohmann::json bad = j;
+    bad["faces"][0]["mask"]["pictures"][0]["data"] = "AAAA";
+    const std::string sb = bad.dump();
+    Model rb;
+    CHECK(loadForma({sb.begin(), sb.end()}, rb, err) && rb.masks.cover.empty());
 }
 
 static void testPolicy() {
@@ -1757,6 +1832,7 @@ int main() {
     testMadeProps();
     testLipsync();
     testModels();
+    testFormaMasks();
     testPolicy();
     testSessions();
     std::printf("%d passed, %d failed\n", passed, failed);

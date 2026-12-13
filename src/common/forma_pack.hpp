@@ -20,5 +20,7 @@ bool isFormaName(const std::string& path);
 bool isFormaPack(const std::vector<uint8_t>& bytes);   // (a zip with scene.json or model.json and no package's manifest)
 // the .forma's JSON: as it is, or unwrapped from its zip (limits: a model's own: 512 MB at most all told)
 bool formaJson(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& json, std::string& error);
+// the bytes of a file written into the JSON ("data": base64; what isn't base64 skipped)
+std::vector<uint8_t> fromBase64(const std::string& s);
 
 } // namespace spatia

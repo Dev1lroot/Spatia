@@ -2,6 +2,7 @@
 #include "common/archive.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <functional>
@@ -30,6 +31,27 @@ std::string base64(const std::vector<uint8_t>& in) {
     return out;
 }
 } // namespace
+
+std::vector<uint8_t> fromBase64(const std::string& s) {
+    static const std::array<int8_t, 256> T = [] {
+        std::array<int8_t, 256> t;
+        t.fill(int8_t(-1));
+        const char* A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i) t[uint8_t(A[i])] = int8_t(i);
+        return t;
+    }();
+    std::vector<uint8_t> out;
+    out.reserve(s.size() * 3 / 4);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned char c : s) {
+        if (T[c] < 0) continue;
+        acc = acc << 6 | uint32_t(T[c]);
+        bits += 6;
+        if (bits >= 8) bits -= 8, out.push_back(uint8_t(acc >> bits & 0xFF));
+    }
+    return out;
+}
 
 // A .scena put back together as the one model's JSON (as Forma's scenaToJson does): the body, its bones, each
 // material from its .materia (that material's files joined to the scene's, under its own name), the scene's keys

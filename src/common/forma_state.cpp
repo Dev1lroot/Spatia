@@ -3,6 +3,7 @@
 #include "common/forma_state.hpp"
 #include "core/Components.h"
 #include "core/Triangulate.h"
+#include "engine/image.hpp"
 #include <tuple>
 #include <limits>
 #include <functional>
@@ -44,8 +45,10 @@ FaceSide side(const json& o) {
     if (at(o, "axis").is_array()) s.axis = vec(at(o, "axis")).normalized();
     return s;
 }
+constexpr size_t kMaxMaskTiles = 8192;   // a model's Texture Brush paint: 2048 m² at 128 px/m (8 pages of each)
+
 // (fileFaces: each face's id by its number in the file, kNone where it couldn't be read: the bake's charts name them so)
-void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = nullptr) {
+void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = nullptr, size_t* maskTiles = nullptr) {
     m = Mesh();
     for (const json& v : at(root, "vertices").is_array() ? at(root, "vertices") : json::array()) {
         Vertex vx;
@@ -85,6 +88,7 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
         f.back = side(at(fj, "back"));
         if (f.front.material >= materials) f.front.material = kNone;
         if (f.back.material >= materials) f.back.material = kNone;
+        if (maskTiles && at(fj, "mask").is_object()) f.mask = readFormaMask(at(fj, "mask"), int(materials), *maskTiles);
         m.faces.push_back(std::move(f));
     }
     m.compact();
@@ -93,6 +97,75 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
     m.touch();
 }
 } // namespace
+
+std::shared_ptr<const FaceMask> readFormaMask(const json& o, int materials, size_t& tilesLeft) {
+    auto mk = std::make_shared<FaceMask>();
+    mk->origin = vec(at(o, "origin")), mk->u = vec(at(o, "u")), mk->v = vec(at(o, "v"));
+    const double du = mk->u.length(), dv = mk->v.length();
+    if (!(du > 1e-3 && du < 1e5 && dv > 1e-3 && dv < 1e5)) return nullptr;
+    const json& mats = at(o, "mats");
+    for (int i = 0; i < kMaskSlots; ++i)
+        if (mats.is_array() && size_t(i) < mats.size() && mats[size_t(i)].is_number_integer()) {
+            const int m = mats[size_t(i)].get<int>();
+            mk->mats[i] = m >= 0 && m < materials ? m : -1;
+        }
+    // its tiles, in pictures of up to 1024 (32 a row; a tile: its materials' channels above its colour, 64 x 128)
+    constexpr int across = 32, perPicture = 1024;
+    const json& keys = at(o, "tiles");
+    const json& pictures = at(o, "pictures");
+    if (!keys.is_array() || keys.empty() || keys.size() > tilesLeft || !pictures.is_array() ||
+        pictures.size() != (keys.size() + perPicture - 1) / perPicture)
+        return nullptr;
+    for (size_t p = 0; p < pictures.size(); ++p) {
+        const json& data = at(pictures[p], "data");
+        Image img;
+        if (!data.is_string() || !decodePng(fromBase64(data.get_ref<const std::string&>()), img)) return nullptr;
+        const int first = int(p) * perPicture, n = std::min(perPicture, int(keys.size()) - first);
+        if (img.w != kMaskTile * std::min(n, across) || img.h != 2 * kMaskTile * ((n + across - 1) / across)) return nullptr;
+        for (int i = 0; i < n; ++i) {
+            const json& k = keys[size_t(first + i)];
+            if (!k.is_array() || k.size() != 2 || !k[0].is_number_integer() || !k[1].is_number_integer()) continue;
+            auto t = std::make_shared<MaskTile>();
+            const int x = (i % across) * kMaskTile, y = (i / across) * 2 * kMaskTile;
+            for (int r = 0; r < kMaskTile; ++r) {
+                std::copy_n(img.px(x, y + r), kMaskTile * 4, t->cover.data() + size_t(r) * kMaskTile * 4);
+                std::copy_n(img.px(x, y + kMaskTile + r), kMaskTile * 4, t->color.data() + size_t(r) * kMaskTile * 4);
+            }
+            t->revision = 1;
+            mk->tiles[{k[0].get<int>(), k[1].get<int>()}] = std::move(t);
+        }
+    }
+    tilesLeft -= mk->tiles.size();
+    return mk->tiles.empty() ? nullptr : mk;
+}
+
+size_t appendMaskLayers(Model& out, const FaceMask& mask, size_t corners, const std::function<Vec3(size_t)>& pointAt,
+                        const std::function<ModelVertex(size_t, int)>& corner, const std::function<ModelBatch&(int, int, bool)>& batchFor) {
+    size_t tris = 0;
+    for (const MaskAtlas::Region& r : out.masks.add(mask)) {
+        auto layer = [&](int material, bool colour, float info) {
+            ModelBatch& b = batchFor(material, r.page, colour);
+            for (size_t k = 0; k < corners; ++k) {
+                b.indices.push_back(uint32_t(b.verts.size()));
+                b.verts.push_back(corner(k, material));
+                float t[2];
+                maskCornerTexel(mask, r, pointAt(k), t);
+                b.maskVerts.push_back({t[0], t[1], float(r.base), float(r.w), float(r.h), info});
+            }
+            tris += corners / 3;
+        };
+        for (int k = 0; k < kMaskSlots; ++k) {   // (each material's, in id order as drawn: its slot, and those up to it)
+            const int L = mask.mats[k];
+            if (L < 0 || L >= int(out.materials.size()) || !r.has[k] || out.materials[size_t(L)].surfaceOnly) continue;
+            int below = 0;
+            for (int j = 0; j < kMaskSlots; ++j)
+                if (mask.mats[j] >= 0 && mask.mats[j] <= L) below |= 1 << j;
+            layer(L, false, float(k + 4 * below));
+        }
+        if (r.colour) layer(-1, true, 0);
+    }
+    return tris;
+}
 
 bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::string& error) {
     std::vector<uint8_t> text;   // (a zipped .forma: its JSON, its files in it)
@@ -108,13 +181,14 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
     const Id nm = Id(st.materials.size());
     std::vector<Id> looseFaces;
     std::vector<std::vector<Id>> defFaces;
-    mesh(root, st.mesh, nm, &looseFaces);
+    size_t maskTiles = kMaxMaskTiles;   // (its Texture Brush paint, all told)
+    mesh(root, st.mesh, nm, &looseFaces, &maskTiles);
     const json& comps = at(root, "components");
     if (comps.is_array() && comps.size() > 100000) return error = "too many components", false;
     for (const json& cj : comps.is_array() ? comps : json::array()) {
         ComponentDef d;
         defFaces.emplace_back();
-        mesh(cj, d.mesh, nm, &defFaces.back());
+        mesh(cj, d.mesh, nm, &defFaces.back(), &maskTiles);
         d.name = str(at(cj, "name"));
         d.uid = str(at(cj, "uid"));
         if (d.uid.empty()) d.uid = newComponentUid();
@@ -221,7 +295,7 @@ void formaToSpatia(const Mat4& m, float out[16]) {
 }
 
 size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool solid, const std::function<const BakeChart*(Id face)>& chartOf) {
-    std::map<std::tuple<int, int, bool>, size_t> batchOf;   // (material, lightmap page, a painted layer)
+    std::map<std::tuple<int, int, bool, int, bool>, size_t> batchOf;   // (material, lightmap page, a painted layer, mask page, colour)
     size_t tris = 0;
     auto toS = [](const Vec3& p) { return std::array<float, 3>{float(p.x), float(p.z), float(-p.y)}; };
     // smooth normals as Forma's renderer makes them: round each vertex, the faces joined through soft or smooth edges
@@ -301,12 +375,13 @@ size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool
             }
             return mv;
         };
-        auto batchFor = [&](int mat, bool layer) -> ModelBatch& {
-            auto [it, fresh] = batchOf.try_emplace({mat, page, layer}, out.batches.size());
+        auto batchFor = [&](int mat, bool layer, int maskPage = -1, bool colour = false) -> ModelBatch& {
+            auto [it, fresh] = batchOf.try_emplace({mat, page, layer, maskPage, colour}, out.batches.size());
             if (fresh) {
                 out.batches.emplace_back();
                 ModelBatch& nb = out.batches.back();
                 nb.material = mat, nb.part = part, nb.solid = solid, nb.layer = layer, nb.lightmap = page;
+                nb.maskPage = maskPage, nb.maskColour = colour;
             }
             return out.batches[it->second];
         };
@@ -364,6 +439,18 @@ size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool
                 }
                 ++tris;
             }
+        }
+        // and the paint on its mask (the Texture Brush's now): its layers over its front, by the default projection
+        if (f.mask && !f.mask->tiles.empty()) {
+            auto vid = [&](size_t k) { return ids[size_t(t[k / 3][k % 3])]; };
+            tris += appendMaskLayers(
+                out, *f.mask, t.size() * 3, [&](size_t k) { return m.vertices[size_t(vid(k))].p; },
+                [&](size_t k, int L) {
+                    FaceSide ls = f.front;
+                    ls.tex.valid = false, ls.material = L;
+                    return corner(vid(k), 0, ls, L >= 0 ? &out.materials[size_t(L)] : nullptr, 1);
+                },
+                [&](int L, int maskPage, bool colour) -> ModelBatch& { return batchFor(L, true, maskPage, colour); });
         }
     }
     return tris;

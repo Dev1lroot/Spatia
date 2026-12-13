@@ -7,6 +7,8 @@
 #include "core/Bake.h"
 #include "core/Document.h"
 #include <functional>
+#include <memory>
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 #include <vector>
 
@@ -22,5 +24,15 @@ size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part,
                        const std::function<const forma::BakeChart*(forma::Id face)>& chartOf = {});
 // Forma's coordinates (Z up) to Spatia's (Y up), for a matrix: C * m (C: (x, y, z) -> (x, z, -y))
 void formaToSpatia(const forma::Mat4& m, float out[16]);
+
+// A face's Texture Brush paint (its "mask": core/PaintMask.h) as Forma writes it, its picture inlined ("data"); null
+// if there is none or it can't be read. tilesLeft: how many more tiles the model may have (taken from as read).
+std::shared_ptr<const forma::FaceMask> readFormaMask(const nlohmann::json& o, int materials, size_t& tilesLeft);
+// A face's mask as layers over it (laid out on out.masks): over its triangles' corners, three a triangle, each made by
+// corner(k, material) (its place, normal, uv ...: as the face's own) at pointAt(k) (the mesh's own coordinates, as
+// the mask's); batchFor(material, page, colour) the batch each layer goes in (material -1: the colour's). Returns
+// its triangles.
+size_t appendMaskLayers(Model& out, const forma::FaceMask& mask, size_t corners, const std::function<forma::Vec3(size_t)>& pointAt,
+                        const std::function<ModelVertex(size_t, int)>& corner, const std::function<ModelBatch&(int, int, bool)>& batchFor);
 
 } // namespace spatia

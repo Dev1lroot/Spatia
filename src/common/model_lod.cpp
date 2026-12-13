@@ -33,7 +33,7 @@ void chunkModel(Model& m, float cell) {
             if (fresh) {
                 ModelBatch nb;
                 nb.material = b.material, nb.part = b.part, nb.solid = b.solid, nb.layer = b.layer, nb.shell = b.shell;
-                nb.lightmap = b.lightmap, nb.farCut = b.farCut;
+                nb.lightmap = b.lightmap, nb.farCut = b.farCut, nb.maskPage = b.maskPage, nb.maskColour = b.maskColour;
                 out.push_back(std::move(nb));
                 remap.emplace_back();
             }
@@ -42,7 +42,10 @@ void chunkModel(Model& m, float cell) {
             for (int k = 0; k < 3; ++k) {
                 const uint32_t v = b.indices[t + size_t(k)];
                 auto [r, added] = rm.try_emplace(v, uint32_t(nb.verts.size()));
-                if (added) nb.verts.push_back(b.verts[v]);
+                if (added) {
+                    nb.verts.push_back(b.verts[v]);
+                    if (v < b.maskVerts.size()) nb.maskVerts.push_back(b.maskVerts[v]);   // (a mask layer's: beside it)
+                }
                 nb.indices.push_back(r->second);
             }
         }
