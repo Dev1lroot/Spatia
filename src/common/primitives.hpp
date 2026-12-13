@@ -7,8 +7,9 @@
 #include <string>
 #include <vector>
 
-namespace forma {
-class Mesh;
+#include "core/Animus.h"
+namespace animus {
+class Mesh;   // (core/Mesh.h)
 }
 
 namespace spatia {

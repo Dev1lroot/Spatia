@@ -2,7 +2,7 @@
 // Drawing the world: Forma models (levels, avatars, props) with their materials and textures, skinned by their bones
 // on the GPU; the flat world's floor and the sky; the windows' panels and the controllers' rays in VR.
 //
-// A material's own shader (Forma's custom surface shader: `void surface(inout Surface s)`, Forma/src/core/Material.h)
+// A material's own shader (Forma's custom surface shader: `void surface(inout Surface s)`, Animus/src/core/Material.h)
 // runs only where the host allows custom shaders, this player has them on, and has them on for the model's owner;
 // otherwise, or when it doesn't compile, the material is drawn plainly. In Spatia s.worldPos is Y up.
 // It is all GLSL 3.30 through OpenGL calls: on Vulkan by Strata's translation (engine/vk), as Strata draws.

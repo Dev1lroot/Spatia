@@ -83,7 +83,7 @@ in vec4 vSurf;
 in vec3 vTint;
 centroid in vec2 vMaskUv;
 flat in vec4 vMaskRegion;
-uniform float uMask;           // a Texture Brush layer (Forma's face masks: Forma/src/core/PaintMask.h), drawn as Forma does
+uniform float uMask;           // a Texture Brush layer (Forma's face masks: Animus/src/core/PaintMask.h), drawn as Forma does
 uniform float uMaskColour;     // (its colour, not its material)
 uniform sampler2D uMaskTex;    // its page: the materials' channels, or the colour
 uniform sampler2D uMaskIndex;  // its tiles' cells on the page

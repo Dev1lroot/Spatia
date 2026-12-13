@@ -1,6 +1,6 @@
 #pragma once
-// A .forma read into Forma's own model (forma::ModelState, Forma/src/core: no Qt), as Forma's NativeFormat reads it,
-// for what only Forma's kernel can do with it: a world's entities (doors, buttons, actors) split into moving parts and
+// A .forma read into Forma's own model (animus::ModelState, Animus/src/core: no Qt), as Forma's NativeFormat reads it,
+// for what only Forma's kernel (Animus) can do with it: a world's entities (doors, buttons, actors) split into moving parts and
 // posed between their states as Forma's Game Mode does (core/Animation.h). And Forma's meshes into Spatia's batches,
 // Y up, to draw them.
 #include "common/model.hpp"

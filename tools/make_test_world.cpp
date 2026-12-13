@@ -4,8 +4,9 @@
 // by itself, a light; and a pillar (pillar.forma) for world.json to place.
 //
 // Built against Forma's build (Qt), not part of Spatia's:
-//   g++ -std=c++20 -fPIC -I../Forma/src $(pkg-config --cflags Qt6Core Qt6Gui) tools/make_test_world.cpp \
-//       -L../Forma/build -lforma_io -lforma_core $(pkg-config --libs Qt6Core Qt6Gui) -Wl,-rpath,../Forma/build -o /tmp/mtw
+//   g++ -std=c++20 -fPIC -I../Forma/src -I../Animus/src $(pkg-config --cflags Qt6Core Qt6Gui) tools/make_test_world.cpp \
+//       -L../Forma/build -L../Forma/build/animus -lforma_io -lanimus $(pkg-config --libs Qt6Core Qt6Gui) \
+//       -Wl,-rpath,../Forma/build:../Forma/build/animus -o /tmp/mtw
 //   /tmp/mtw assets/worlds/test assets/props/buttonbox
 // (the second: the button box, a .prop's model: press its red button and its flag goes up)
 #include "core/Document.h"

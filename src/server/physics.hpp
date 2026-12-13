@@ -1,7 +1,8 @@
 #pragma once
 // The host's physics: one world for everyone, run on the host (so two props thrown by two players meet the same way
-// for all, and a held club hits a ball where the host has both). Built on Jolt Physics (Jorrit Rouwe and
-// contributors, MIT licence: github.com/jrouwe/JoltPhysics), stepped 60 times a second on a pool of its own threads.
+// for all, and a held club hits a ball where the host has both). Animus' physics engine (../Animus: the one Forma's
+// Game Mode runs on, on Jolt Physics: Jorrit Rouwe and contributors, MIT licence), stepped 60 times a second on a
+// pool of its own threads; this says what Spatia's props, players and level parts are to it.
 //
 // What is in it:
 //   the level         its solid triangles, as they are (a mesh); the flat world: a floor at y = 0

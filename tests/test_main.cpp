@@ -246,7 +246,7 @@ static void testModels() {
     std::printf("[ ok ] models\n");
 }
 
-// Forma's Texture Brush paint (a face's mask, Forma/src/core/PaintMask.h) read by both readers, as layers over the
+// Forma's Texture Brush paint (a face's mask, Animus/src/core/PaintMask.h) read by both readers, as layers over the
 // face: a material's (its slot and those below it) and the colour's, over the mask's pages and their index
 static void testFormaMasks() {
     // a tile: the material in slot 0 over its left half, red paint on one texel
@@ -1367,7 +1367,7 @@ static void testCollisionAndSpawns() {
         sz["scene.json"].assign(sj.begin(), sj.end());
         sz["body.forma"].assign(bj.begin(), bj.end());
         sz["materials/00-Painted.materia"] = writeZip(mz);
-        // a material made in Materia: a node graph, and the shader compiled from it (Forma's core, built in), which is all Spatia draws
+        // a material made in Materia: a node graph, and the shader compiled from it (Animus' core/MaterialGraph, built in), which is all Spatia draws
         std::string glow;
         CHECK(forma::compileGraph(forma::graphTemplate("Glow Pulse"), glow));
         const std::string gj = nlohmann::json{{"format", "Materia"}, {"version", 1}, {"name", "Glow"}, {"color", {1, 1, 1, 1}}, {"pbr", true},

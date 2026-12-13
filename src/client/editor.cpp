@@ -1,7 +1,7 @@
 // The quick ring's Place: its models (the history of those placed, the most used first), its primitives (Forma's,
 // made props once and kept in the cache) and the editor, switched on and off there.
 //
-// The editor shapes props with Forma's own kernel (Forma/src/core: booleans, split, push/pull, its Line's drawing and
+// The editor shapes props with Forma's own kernel (Animus/src/core: booleans, split, push/pull, its Line's drawing and
 // face finding). What it may touch: our own props (any, as the host) that lie within EDIT_REACH of us (a square 6 m
 // across, as high), never the world. Each prop's shape is its .forma body (primitives', and what the editor made) or,
 // for any other model, its triangles. An edit makes new props from the shapes and takes the old ones away: the host

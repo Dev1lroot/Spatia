@@ -16,8 +16,8 @@ The formats are declared once, in the ecosystem's root FORMATS.md (a copy in doc
 same). Forma saves a `.scena` (a zip: scene.json, body.forma, skeleton.spina, materials/*.materia, lightmaps/);
 `.forma` is now a body alone, and the older whole-model `.forma` (plain JSON, or format 2's zip of model.json) is still
 read. Spatia reads all of them through common/forma_pack, which puts a scene back together into the one JSON model, so
-every reader parses JSON only; go by content (isFormaPack) or isFormaName, never by `.forma` alone. Baked shadows (Forma's
-core/Bake.h, built into Spatia with the rest of Forma's core) come as charts per (top-level instance, instance, face) by
+every reader parses JSON only; go by content (isFormaPack) or isFormaName, never by `.forma` alone. Baked shadows (Animus'
+core/Bake.h, built into Spatia with the rest of Animus) come as charts per (top-level instance, instance, face) by
 their numbers in the file, and pages; both readers (forma_model.cpp, forma_state.cpp's appendFormaMesh) apply them.
 
 When Forma's format gains something (as it gained "skeleton" and bone physics), add it on both sides:
@@ -42,6 +42,15 @@ both refuse what is wrong. World scripts are Forma's: keep world_scripts.cpp's p
 Everything a player brings is checked by the host, from the bytes, against its Policy: avatars, props, their
 sizes and shaders. A client may check first, to tell its player at once, but the host never trusts a client's
 count. A new limit is applied to what is already there (Host::recheck).
+
+## Animus is shared with Forma
+
+Forma's geometry kernel and the physics are Animus (../Animus, its own repository: src/core, src/physics), built into
+Spatia from beside it (or fetched) and into Forma the same way. Change it there, for both: run its tests
+(`../Animus/build.sh test`), and build and test Forma and Spatia after a change. It is in `namespace animus`
+(`forma::` still reaches it); declare its types ahead in `namespace animus`, with core/Animus.h included. The host's
+physics (server/physics.cpp) only says what Spatia's props, players and parts are to Animus' PhysicsEngine; what
+bodies do (shapes, rolling, water, throws) belongs in Animus, so that Forma's Game Mode does the same.
 
 ## Engine code is Strata's
 

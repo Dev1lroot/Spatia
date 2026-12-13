@@ -229,7 +229,7 @@ Forma's ground (z = 0).
    are put at a default person's height.
 3. Anything else can be bound to a bone as well: select it, pick the bone and press **Bind Selection**. A body made
    of loose geometry can follow several bones by weight: add bones for it (`hips`, `spine`, `upper_arm.L` ...: the
-   names in `Forma/src/core/Skeleton.h`, `humanoid`) and press **Auto Weights** to give each vertex to its nearest
+   names in `Animus/src/core/Skeleton.h`, `humanoid`) and press **Auto Weights** to give each vertex to its nearest
    bones. A body that is a component is skinned the same way: select the whole **Skeleton** (in the Hierarchy) and the
    component and press **Bind Selection**, or drag the Skeleton onto the component in the Hierarchy. The bones then
    live inside the component, so a copy of it is a whole rigged character; in Spatia each copy gets its own bones.

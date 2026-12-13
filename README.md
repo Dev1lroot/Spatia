@@ -198,9 +198,9 @@ the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
 ([LICENSE](LICENSE)) for more details.
 
 Under the AGPL, anyone who runs a modified Spatia (a client or a server) for other people over a network must offer
-them its source code. Spatia builds in Forma's core ([Forma](https://github.com/Dev1lroot/Forma), GNU GPL v3, which
-the AGPL allows to be combined with it). The third-party libraries it uses and the bundled Lato font keep
-their own licenses (`assets/fonts/LICENSE-lato.txt`: SIL OFL 1.1). The host's physics is
-[Jolt Physics](https://github.com/jrouwe/JoltPhysics) by Jorrit Rouwe and its contributors (MIT licence; its notice
+them its source code. Spatia builds in Animus ([Animus](https://github.com/Dev1lroot/Animus): the engine it shares with
+[Forma](https://github.com/Dev1lroot/Forma), GNU AGPL v3 as well). The third-party libraries it uses and the bundled Lato font keep
+their own licenses (`assets/fonts/LICENSE-lato.txt`: SIL OFL 1.1). The host's physics is Animus'
+physics engine, on [Jolt Physics](https://github.com/jrouwe/JoltPhysics) by Jorrit Rouwe and its contributors (MIT licence; its notice
 is copied beside the programs, `licenses/JoltPhysics-LICENSE.txt`). Content made by players (avatars, props, worlds)
 belongs to its makers.
