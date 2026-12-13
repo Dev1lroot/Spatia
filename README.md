@@ -76,7 +76,7 @@ GLFW is used from the system if it is there, and fetched if not. DLSS (Linux, Vu
 SDK: the build fetches it from github.com/NVIDIA/DLSS into the build tree (never into the repository; its licence is
 there, `_deps/dlss-sdk/LICENSE.txt`) and puts its library beside the game. Without it, DLSS is off and TAA takes its
 place (`-DSPATIA_DLSS=OFF` skips it). The other libraries are fetched by CMake: glslang,
-VMA, Opus, SpeexDSP, miniaudio, Monocypher, nlohmann/json, stb, earcut, ufbx, cgltf, QuickJS-ng and miniz.
+VMA, Opus, SpeexDSP, miniaudio, Monocypher, nlohmann/json, stb, earcut, ufbx, cgltf, QuickJS-ng, miniz and Jolt Physics.
 
 ```sh
 ./build.sh                # Release build: programs and assets in build/<os>_<arch>/portable/
@@ -200,5 +200,7 @@ the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
 Under the AGPL, anyone who runs a modified Spatia (a client or a server) for other people over a network must offer
 them its source code. Spatia builds in Forma's core ([Forma](https://github.com/Dev1lroot/Forma), GNU GPL v3, which
 the AGPL allows to be combined with it). The third-party libraries it uses and the bundled Lato font keep
-their own licenses (`assets/fonts/LICENSE-lato.txt`: SIL OFL 1.1). Content made by players (avatars, props, worlds)
+their own licenses (`assets/fonts/LICENSE-lato.txt`: SIL OFL 1.1). The host's physics is
+[Jolt Physics](https://github.com/jrouwe/JoltPhysics) by Jorrit Rouwe and its contributors (MIT licence; its notice
+is copied beside the programs, `licenses/JoltPhysics-LICENSE.txt`). Content made by players (avatars, props, worlds)
 belongs to its makers.

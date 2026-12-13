@@ -107,6 +107,17 @@ goes back.
   their boxes, as turned), and players walk against it. A prop.json may say `"physics": {"collision": true}`, and
   `"wand": true` makes a prop a phys wand.
 
+Protocol 14 gave the host a physics world (server/physics, on Jolt Physics): props with gravity are simulated
+there, and those held move by their holder's `PropMove` (pushing what they meet). `PropPhysics` gained f32 friction
+and f32 bounce after its flags, both ways.
+
+- `PropStates` (S->C: u16 n, n x (u32 prop, transform, V3 velocity, V3 spin)): the props that moved on their own
+  since the last, to each who sees their owner, at most 30 times a second and 1000 to a message. One that came to
+  rest is sent once more, its velocity and spin 0. A player draws each a little ahead by its speed and spin
+  (at most a tenth of a second), smoothing towards it.
+- The host takes a player's `Pose` as their body in the physics (a capsule from their feet to the top of their head,
+  and in VR their tracked hands): it pushes props with gravity and is never pushed.
+
 ## The world changed
 
 The admin may move everyone to another world while they are there (World > Change the world). The host reads the new

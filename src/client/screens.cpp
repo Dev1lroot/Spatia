@@ -1741,10 +1741,12 @@ void App::buildWindows() {
     });
 
     // ---- the phys wand's (open while one is in hand: client/wand.cpp): what it gives what it points at ----
-    draw("wand", "Phys Wand", 320, 330, [&](Gui& g) {
+    draw("wand", "Phys Wand", 320, 430, [&](Gui& g) {
         g.slider("Mass", wandMass_, 0.1f, 200, "%.1f kg");
         g.check("Gravity (it falls, and can be thrown)", wandGravity_);
-        g.check("Collision (others land on it, players bump into it)", wandCollide_);
+        g.check("Collision (fixed: others land on it, players bump into it)", wandCollide_);
+        g.slider("Friction", wandFriction_, 0, 1, "%.2f");
+        g.slider("Bounce", wandBounce_, 0, 1, "%.2f");
         g.note(inVr() ? "Point the wand at a model and pull the trigger." : "Look at a model and click. (Alt frees the mouse for this window.)", theme::dim);
         if (!session.policy.physWand) g.note("The host doesn't let you use the phys wand.", theme::bad);
         note(g);

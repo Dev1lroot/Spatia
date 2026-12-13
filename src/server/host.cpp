@@ -29,6 +29,7 @@ bool Host::start(const HostConfig& cfg, std::string& error, const std::string& b
         std::string derr;
         if (modelStats(defaultAvatarForma(), ds, derr) && ds.size.y > 0.1f) defaultMadeCm_ = ds.size.y * 100;
     }
+    phys_ = std::make_unique<Physics>();
     if (!loadLevel(cfg_.level, error)) return false;
     if (!listener_.listen(bindAddr, cfg_.port, error)) return false;
     if (log) log("hosting \"" + cfg_.policy.serverName + "\" on port " + std::to_string(port()) + (cfg_.password.empty() ? "" : " (password)"));
@@ -39,7 +40,7 @@ bool Host::start(const HostConfig& cfg, std::string& error, const std::string& b
 bool Host::loadLevel(const std::string& path, std::string& error) {
     levelHash_.clear(), levelSize_ = 0;
     world_.reset();
-    ground_ = Ground(), flat_ = true;
+    if (path.empty()) physicsLevel({}, Model());
     if (!path.empty()) {   // the level: into the assets, by its hash
         std::vector<uint8_t> bytes;
         if (!packModelFile(path, bytes, error)) return error = "can't read the level " + path + ": " + error, false;
@@ -47,7 +48,6 @@ bool Host::loadLevel(const std::string& path, std::string& error) {
         if (!loadModel(bytes, full, error)) return error = "the level: " + error, false;
         levelHash_ = assets::put(bytes);
         levelSize_ = bytes.size();
-        ground_.build(full), flat_ = false;
         // its entities and scripts: run here, for everyone
         std::map<std::string, std::vector<uint8_t>> files;
         std::string levelName, werr;
@@ -71,8 +71,90 @@ bool Host::loadLevel(const std::string& path, std::string& error) {
             log("the world: " + std::to_string(world_->count()) + " entities, " + std::to_string(scripts.size()) + " world script(s)");
             for (const std::string& e : world_->errors) log("script error: " + e);
         }
+        physicsLevel(files, std::move(full));
     }
     return true;
+}
+
+// what props meet: the level as it stands (its moving parts apart, each where its entity has it), and its water
+void Host::physicsLevel(const Files& files, Model&& full) {
+    if (!phys_) return;
+    static const WorldEntities none;
+    const WorldEntities& ents = world_ ? world_->world() : none;
+    phys_->clearParts();
+    levelParts_.clear();
+    if (full.batches.empty() && ents.entities.empty()) return phys_->setLevel({}, {});   // (the flat world)
+    Model shown;
+    std::string err;
+    std::vector<float> tris;
+    if (!staticLevel(ents, files, std::move(full), shown, err) && log) log("the level's physics: " + err);
+    solidTriangles(shown, tris);
+    if (tris.empty()) tris = {-1e4f, -1e4f, -1e4f, -1e4f, -1e4f, -1e4f + 1, -1e4f + 1, -1e4f, -1e4f};   // (nothing solid: nothing to stand on)
+    phys_->setLevel(tris, shown.water);
+    levelParts_ = levelParts(ents);
+    for (size_t i = 0; i < levelParts_.size(); ++i) {
+        std::vector<float> t;
+        partTriangles(ents, levelParts_[i], t);
+        float m[16];
+        partPlacement(ents, levelParts_[i], m);
+        phys_->addPart(int(i), t, m);
+    }
+    if (log) log("physics: the level's " + std::to_string(tris.size() / 9) + " triangles, " + std::to_string(levelParts_.size()) + " moving parts");
+}
+
+// a prop into the physics as it is now (its shape read once, by its model's hash)
+void Host::physicsProp(const Prop& pr, V3 vel, V3 spin) {
+    if (!phys_) return;
+    if ((pr.cfg.gravity || pr.cfg.collide) && !phys_->hasShape(pr.hash)) {
+        std::vector<uint8_t> bytes;
+        Model m;
+        std::string err;
+        if (!assets::get(pr.hash, bytes) || !loadModel(bytes, m, err)) m = Model();   // (unreadable: a box its size)
+        if (m.batches.empty()) {
+            ModelBatch b;
+            const V3 lo = pr.stats.lo, hi{lo.x + pr.stats.size.x, lo.y + pr.stats.size.y, lo.z + pr.stats.size.z};
+            for (int i = 0; i < 8; ++i) {
+                ModelVertex v{};
+                v.pos[0] = i & 1 ? hi.x : lo.x, v.pos[1] = i & 2 ? hi.y : lo.y, v.pos[2] = i & 4 ? hi.z : lo.z;
+                b.verts.push_back(v);
+            }
+            b.indices = {0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3};
+            m.batches.push_back(std::move(b));
+        }
+        phys_->addShape(pr.hash, m);
+    }
+    Physics::PropBody b;
+    b.xf = pr.xf, b.mass = pr.cfg.mass, b.friction = pr.cfg.friction, b.bounce = pr.cfg.bounce;
+    b.gravity = pr.cfg.gravity, b.collide = pr.cfg.collide, b.holder = pr.holder;
+    phys_->setProp(pr.id, pr.hash, b, vel, spin);
+}
+
+// the props that moved on their own, to each who sees them (their owner not blocked), at most 1000 a message
+void Host::sendStates() {
+    for (auto& q : peers_) {
+        if (q->stage != Peer::Joined || q->closing) continue;
+        std::vector<const Prop*> list;
+        for (const auto& [id, rest] : statesDue_) {
+            auto it = props_.find(id);
+            if (it == props_.end() || it->second.holder) continue;
+            const Peer* owner = find(it->second.owner);
+            if (owner && owner != q.get() && !sees(*q, *owner)) continue;
+            list.push_back(&it->second);
+        }
+        for (size_t at = 0; at < list.size(); at += 1000) {
+            const size_t n = std::min<size_t>(1000, list.size() - at);
+            Writer w;
+            w.u16(uint16_t(n));
+            for (size_t k = at; k < at + n; ++k) {
+                w.u32(list[k]->id);
+                writeTransform(w, list[k]->xf);
+                writeV3(w, list[k]->vel);
+                writeV3(w, list[k]->spin);
+            }
+            q->conn->send(Msg::PropStates, w);
+        }
+    }
+    statesDue_.clear();
 }
 
 bool Host::setLevel(const std::string& path, std::string& error) {
@@ -80,10 +162,8 @@ bool Host::setLevel(const std::string& path, std::string& error) {
     const std::string hash = levelHash_;
     const uint64_t size = levelSize_;
     std::unique_ptr<WorldScripts> world = std::move(world_);
-    Ground ground = std::move(ground_);
-    const bool flat = flat_;
-    if (!loadLevel(path, error)) {
-        levelHash_ = hash, levelSize_ = size, world_ = std::move(world), ground_ = std::move(ground), flat_ = flat;
+    if (!loadLevel(path, error)) {   // (the physics is changed only by a level read whole: the old one stands)
+        levelHash_ = hash, levelSize_ = size, world_ = std::move(world);
         return false;
     }
     cfg_.level = path;
@@ -97,7 +177,6 @@ bool Host::setLevel(const std::string& path, std::string& error) {
         for (int i = 0; i < world_->count(); ++i) all.insert(i);
         sendWorldPoses(nullptr, all);
     }
-    for (auto& [id, pr] : props_) pr.falling = pr.cfg.gravity && !pr.holder;   // (onto the new floors)
     if (log) log(path.empty() ? "the world is now the flat world" : "the world is now " + path);
     return true;
 }
@@ -115,7 +194,8 @@ void Host::stop() {
     screens_.clear();
     world_.reset();
     lastTick_ = -1;
-    ground_ = Ground(), flat_ = true;
+    phys_.reset();
+    levelParts_.clear(), statesDue_.clear();
     listener_.close();
 }
 
@@ -179,6 +259,7 @@ void Host::drop(Peer& p, Msg type, const std::string& why) {
 void Host::leave(Peer& p) {
     if (p.closing) return;
     p.closing = true;
+    if (phys_) phys_->removePlayer(p.id);
     if (p.stage != Peer::Joined) return;
     if (world_)
         for (int i : p.touching) world_->touch(i, false);
@@ -198,9 +279,11 @@ void Host::leave(Peer& p) {
             Writer g;
             g.u32(it->first);
             toAll(Msg::PropGone, g, &p, &p);
+            if (phys_) phys_->removeProp(it->first);
+            statesDue_.erase(it->first);
             it = props_.erase(it);
         } else {
-            if (it->second.holder == p.id) it->second.holder = 0;
+            if (it->second.holder == p.id) it->second.holder = 0, physicsProp(it->second);   // (dropped)
             ++it;
         }
     }
@@ -235,6 +318,12 @@ void Host::tick(double now) {
             if (log) log("script error: " + world_->errors[k]);
         const std::set<int> moved = world_->takeChanged();
         if (!moved.empty()) sendWorldPoses(nullptr, moved);
+        if (!moved.empty() && phys_)   // (the level's moving parts where their entities are now: a lift carries, a door pushes)
+            for (size_t i = 0; i < levelParts_.size(); ++i) {
+                float m[16];
+                partPlacement(world_->world(), levelParts_[i], m);
+                phys_->movePart(int(i), m, now);
+            }
     }
     {   // the props: their scripts, and those let go falling
         const double dt = propTick_ < 0 ? 0 : std::min(0.1, now - propTick_);
@@ -296,6 +385,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         Pose pose = readPose(r);
         if (!r.ok) break;
         p.pose = pose, p.posed = true;
+        if (phys_) phys_->setPlayer(p.id, pose, now);
         Writer w;
         w.u32(p.id);
         writePose(w, pose);
@@ -328,8 +418,9 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         const uint32_t id = r.u32();
         const float mass = r.f32();
         const uint8_t flags = r.u8();
+        const float friction = r.f32(), bounce = r.f32();
         auto it = props_.find(id);
-        if (!r.ok || it == props_.end() || !std::isfinite(mass)) break;
+        if (!r.ok || it == props_.end() || !std::isfinite(mass) || !std::isfinite(friction) || !std::isfinite(bounce)) break;
         Prop& pr = it->second;
         const Abilities ab = abilitiesOf(p.uuid);
         if (!ab.physWand || !ab.interact || !cfg_.policy.props) break;
@@ -340,7 +431,9 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         if (!pr.cfg.grab && pr.owner != p.id && p.uuid != adminUuid_) break;   // (as moving it: a prop that says so, its owner's only)
         pr.cfg.mass = std::clamp(mass, 0.01f, 10000.0f);
         pr.cfg.gravity = flags & 1, pr.cfg.collide = (flags & 2) != 0;
-        pr.falling = pr.cfg.gravity && !pr.holder, pr.vel = {};
+        pr.cfg.friction = std::clamp(friction, 0.0f, 1.0f), pr.cfg.bounce = std::clamp(bounce, 0.0f, 1.0f);
+        pr.vel = {}, pr.spin = {};
+        physicsProp(pr);
         sendPhysics(nullptr, pr);
         if (log) log(p.name + " set a prop's physics");
         break;
@@ -366,26 +459,42 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         }
         if (pr.holder && pr.holder != p.id && find(pr.holder)) break;   // (someone else has it in hand)
         if (!pr.cfg.grab && pr.owner != p.id && p.uuid != adminUuid_) break;   // (a prop that says so: only its owner moves it)
-        const bool letGo = !held && pr.holder == p.id;
+        const bool letGo = !held && pr.holder == p.id, wasHeld = pr.holder == p.id;
         if (held) {   // (where the hand has it: how fast it goes when let go)
-            pr.prevPos = pr.lastPos, pr.prevAt = pr.lastAt;
-            pr.lastPos = xf.pos, pr.lastAt = now;
-            pr.falling = false, pr.vel = {};
+            pr.prevPos = pr.lastPos, pr.prevRot = pr.lastRot, pr.prevAt = pr.lastAt;
+            pr.lastPos = xf.pos, pr.lastRot = xf.rot, pr.lastAt = now;
         }
-        if (letGo && pr.cfg.gravity) {   // thrown: as fast as the hand moved it (a heavy one less), then it falls
+        V3 vel, spin;
+        if (letGo && pr.cfg.gravity) {   // thrown: as fast as the hand moved it (a heavy one less), turning as it turned it
             const double dt = pr.lastAt - pr.prevAt;
             if (pr.prevAt > 0 && dt > 0.004 && now - pr.lastAt < 0.25) {
                 const float k = std::clamp(1.6f / std::sqrt(pr.cfg.mass), 0.15f, 1.0f) / float(dt);
-                pr.vel = {(pr.lastPos.x - pr.prevPos.x) * k, (pr.lastPos.y - pr.prevPos.y) * k, (pr.lastPos.z - pr.prevPos.z) * k};
-                const float sp = std::sqrt(pr.vel.x * pr.vel.x + pr.vel.y * pr.vel.y + pr.vel.z * pr.vel.z);
-                if (sp > 15) pr.vel = {pr.vel.x * 15 / sp, pr.vel.y * 15 / sp, pr.vel.z * 15 / sp};
+                vel = {(pr.lastPos.x - pr.prevPos.x) * k, (pr.lastPos.y - pr.prevPos.y) * k, (pr.lastPos.z - pr.prevPos.z) * k};
+                const float sp = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+                if (sp > 25) vel = {vel.x * 25 / sp, vel.y * 25 / sp, vel.z * 25 / sp};
+                // (its turn between the last two: last * prev^-1, as an axis times its angle, a second)
+                const spatia::Quat a = pr.lastRot, b = pr.prevRot;
+                spatia::Quat dq{a.w * -b.x + a.x * b.w + a.y * -b.z - a.z * -b.y, a.w * -b.y - a.x * -b.z + a.y * b.w + a.z * -b.x,
+                                a.w * -b.z + a.x * -b.y - a.y * -b.x + a.z * b.w, a.w * b.w - a.x * -b.x - a.y * -b.y - a.z * -b.z};
+                if (dq.w < 0) dq = {-dq.x, -dq.y, -dq.z, -dq.w};
+                const float s = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
+                if (s > 1e-5f && std::isfinite(s)) {
+                    const float angle = 2 * std::atan2(s, dq.w), w = std::min(angle / float(dt), 40.0f) / s;
+                    spin = {dq.x * w, dq.y * w, dq.z * w};
+                }
             }
-            pr.falling = true;
             pr.lastAt = pr.prevAt = -1;
         }
         pr.xf = xf;
         pr.xf.scale = it->second.xf.scale;   // (moved, not resized)
         pr.holder = held ? p.id : 0;
+        pr.vel = vel, pr.spin = spin;
+        if (phys_) {   // (in hand: it goes where the hand has it, pushing what it meets; let go: as thrown)
+            if (held && wasHeld) phys_->holdAt(id, pr.xf, now);
+            else physicsProp(pr, vel, spin);
+            if (letGo) phys_->thrownBy(id, p.id, now);
+        }
+        statesDue_.erase(id);
         Writer w;
         w.u32(id);
         writeTransform(w, pr.xf);
@@ -1034,9 +1143,9 @@ void Host::spawnProp(Peer& p, const PendingProp& pp, const ModelStats& s) {
                     if (log) log("prop script error: " + e);
             } else if (!err.empty() && log) log("a prop's scripts: " + err);
         }
-        pr.falling = pr.cfg.gravity;
     }
     props_[pr.id] = pr;
+    physicsProp(pr);
     for (auto& q : peers_)
         if (q->stage == Peer::Joined && !q->closing && sees(*q, p)) sendProp(*q, pr);
 }
@@ -1134,6 +1243,8 @@ bool Host::removeProp(uint32_t id) {
     w.u32(id);
     toAll(Msg::PropGone, w, owner);
     props_.erase(it);
+    if (phys_) phys_->removeProp(id);
+    statesDue_.erase(id);
     std::vector<uint32_t> drawn;   // (a pen's lines go with it)
     for (const auto& [sid, s] : strokes_)
         if (s.pen == id) drawn.push_back(sid);
@@ -1197,6 +1308,8 @@ void Host::sendPhysics(Peer* to, const Prop& pr) {
     w.u32(pr.id);
     w.f32(pr.cfg.mass);
     w.u8(uint8_t((pr.cfg.gravity ? 1 : 0) | (pr.cfg.collide ? 2 : 0)));
+    w.f32(pr.cfg.friction);
+    w.f32(pr.cfg.bounce);
     if (to) to->conn->send(Msg::PropPhysics, w);
     else toAll(Msg::PropPhysics, w, find(pr.owner));
 }
@@ -1253,20 +1366,6 @@ void Host::sendPropMoved(const Prop& pr) {
     toAll(Msg::PropMoved, w, find(pr.owner));
 }
 
-// a prop's box in the world, upright (its own box as it is turned and scaled)
-static void propBox(const Transform& xf, const ModelStats& s, V3& lo, V3& hi) {
-    lo = {1e30f, 1e30f, 1e30f}, hi = {-1e30f, -1e30f, -1e30f};
-    const Quat& q = xf.rot;
-    for (int c = 0; c < 8; ++c) {
-        const float x = s.lo.x + (c & 1 ? s.size.x : 0), y = s.lo.y + (c & 2 ? s.size.y : 0), z = s.lo.z + (c & 4 ? s.size.z : 0);
-        const float tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
-        const float rx = x + q.w * tx + (q.y * tz - q.z * ty), ry = y + q.w * ty + (q.z * tx - q.x * tz), rz = z + q.w * tz + (q.x * ty - q.y * tx);
-        const V3 w{xf.pos.x + rx * xf.scale, xf.pos.y + ry * xf.scale, xf.pos.z + rz * xf.scale};
-        lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
-        hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
-    }
-}
-
 void Host::stepProps(double now, double dt) {
     for (auto& [id, pr] : props_) {
         if (pr.scripts) {
@@ -1277,25 +1376,20 @@ void Host::stepProps(double now, double dt) {
             const std::set<int> moved = pr.scripts->takeChanged();
             if (!moved.empty()) sendPropPoses(nullptr, pr, moved);
         }
-        if (!pr.falling || pr.holder || !pr.cfg.gravity || dt <= 0) continue;
-        // falling: gravity, then onto the ground, bouncing, sliding (common/prop: the creator's viewport does the same)
-        // (one that collides lands on the others that do: their boxes' tops, as they stand)
-        const uint32_t self = id;
-        const Prop& me = pr;
-        const bool rested = stepPropFall(pr.xf, pr.vel, pr.cfg, pr.stats, float(dt), [&](float x, float z, float fromY) {
-            float g = flat_ ? 0.0f : ground_.at(x, z, fromY, 0.3f);
-            if (!me.cfg.collide) return g;
-            for (const auto& [oid, o] : props_) {
-                if (oid == self || !o.cfg.collide || o.holder) continue;
-                V3 lo, hi;
-                propBox(o.xf, o.stats, lo, hi);
-                if (x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z && hi.y <= fromY && (!std::isfinite(g) || hi.y > g)) g = hi.y;
-            }
-            return g;
-        });
-        if (rested) pr.falling = false;
-        if (rested || now - pr.sentAt > 0.05) pr.sentAt = now, sendPropMoved(pr);
     }
+    // the physics: a step (or a few), what moved on its own kept, and sent 30 times a second
+    if (!phys_) return;
+    phys_->step(dt, now);
+    std::vector<Physics::Moved> moved;
+    phys_->takeMoved(moved);
+    for (const Physics::Moved& m : moved) {
+        auto it = props_.find(m.id);
+        if (it == props_.end() || it->second.holder) continue;
+        Prop& pr = it->second;
+        pr.xf.pos = m.xf.pos, pr.xf.rot = m.xf.rot, pr.vel = m.vel, pr.spin = m.spin;
+        statesDue_[m.id] = m.resting;
+    }
+    if (!statesDue_.empty() && now - statesAt_ >= 1.0 / 30) statesAt_ = now, sendStates();
 }
 
 } // namespace spatia

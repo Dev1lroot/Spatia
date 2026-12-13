@@ -31,6 +31,7 @@
 #include <atomic>
 #include "engine/identity.hpp"
 #include "server/host.hpp"
+#include "server/physics.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
@@ -1613,6 +1614,8 @@ static void testFreshClientGetsAssets() {
     cfg.port = 0, cfg.lan = false, cfg.level = H + "/test.world";
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
+    // (its physics: the level as it stands, and its door and lift each a body of its own, moved as they move)
+    CHECK(host.physics() && host.physics()->bodies() >= 3);
     Session sa, sb;
     as(A);
     CHECK(ca && sa.connect("127.0.0.1", host.port(), "A", ca->keyPath(), "", err));
@@ -1655,6 +1658,13 @@ static void testFreshClientGetsAssets() {
     CHECK(assets::get(avHash, got) && got == av);
     CHECK(assets::get(propHash, got) && got == pd);
     CHECK(fs::exists(A + "/cache/assets/" + avHash + ".forma"));   // (in A's own cache)
+    // the button box (it has physics) fell onto the level's floor, and stays there: it didn't go through it
+    CHECK(run([&] {
+        if (sa.props.empty()) return false;
+        const Session::Prop& p = sa.props.begin()->second;
+        return p.movedAt > 0 && p.vel.x == 0 && p.vel.y == 0 && p.vel.z == 0 && p.xf.pos.y < 0.45f;
+    }));
+    CHECK(sa.props.begin()->second.xf.pos.y > -0.3f);
     as(H);
     host.stop();
     std::error_code ec;
@@ -1916,13 +1926,13 @@ static void testAbilities() {
     uint32_t target = 0;
     for (const auto& [id, pr] : sa.props)
         if (pr.owner == sa.myId && id != wid) target = id;
-    sb.setPropPhysics(target, 3, true, true);   // (B: no wand, not theirs to change)
-    sa.setPropPhysics(target, 3, true, true);   // (A: no wand in hand yet)
+    sb.setPropPhysics(target, 3, true, true, 0.5f, 0.3f);   // (B: no wand, not theirs to change)
+    sa.setPropPhysics(target, 3, true, true, 0.5f, 0.3f);   // (A: no wand in hand yet)
     pump(host, {&sa, &sb}, [] { return false; }, 0.2);
     CHECK(!sb.props[target].gravity && !sb.props[target].collide);
     sa.moveProp(wid, sa.props[wid].xf, 1);
     pump(host, {&sa, &sb}, [] { return false; }, 0.1);
-    sa.setPropPhysics(target, 3, true, true);
+    sa.setPropPhysics(target, 3, true, true, 0.5f, 0.3f);
     CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[target].gravity && sb.props[target].collide && std::fabs(sb.props[target].mass - 3) < 1e-4f; }));
     CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[target].xf.pos.y < 0.5f; }, 3));   // (it fell)
     // someone joining later is told its physics too
@@ -1934,6 +1944,197 @@ static void testAbilities() {
     std::error_code ec;
     fs::remove_all(dir, ec);
     std::printf("[ ok ] abilities\n");
+}
+
+// ---- the host's physics (server/physics, on Jolt) ----
+static Model primitiveModel(int i) {
+    forma::Mesh m;
+    primitiveMesh(i, m);
+    const float grey[3] = {0.8f, 0.8f, 0.8f};
+    const std::string body = formaBodyJson(m, grey);
+    Model out;
+    std::string err;
+    loadModel(std::vector<uint8_t>(body.begin(), body.end()), out, err);
+    return out;
+}
+
+// a primitive as a prop with physics (it falls, bounces)
+static std::vector<uint8_t> physicsProp(int primitive, float mass, float bounce) {
+    forma::Mesh m;
+    primitiveMesh(primitive, m);
+    const float grey[3] = {0.8f, 0.8f, 0.8f};
+    const std::string body = formaBodyJson(m, grey);
+    const std::string cfg = nlohmann::json{{"model", "model.forma"}, {"name", "Ball"}, {"grab", true},
+                                           {"physics", {{"mass", mass}, {"bounce", bounce}, {"friction", 0.5}}}}.dump();
+    Files f;
+    f["model.forma"] = std::vector<uint8_t>(body.begin(), body.end());
+    f["prop.json"] = std::vector<uint8_t>(cfg.begin(), cfg.end());
+    return writeZip(f);
+}
+
+static void testPhysics() {
+    std::map<uint32_t, Physics::Moved> last;
+    std::set<uint32_t> rested;
+    double now = 0;
+    auto run = [&](Physics& ph, double seconds, const std::function<void(double)>& each = {}) {
+        std::vector<Physics::Moved> mv;
+        for (double t = 0; t < seconds; t += Physics::STEP) {
+            if (each) each(t);
+            now += Physics::STEP;
+            ph.step(Physics::STEP, now);
+            ph.takeMoved(mv);
+            for (const auto& m : mv) {
+                last[m.id] = m;
+                if (m.resting) rested.insert(m.id);
+                else rested.erase(m.id);
+            }
+        }
+    };
+    auto body = [](V3 pos, bool gravity, bool collide, float mass = 1, float bounce = 0.2f, float scale = 1, uint32_t holder = 0) {
+        Physics::PropBody b;
+        b.xf.pos = pos, b.xf.scale = scale, b.gravity = gravity, b.collide = collide, b.mass = mass, b.bounce = bounce, b.holder = holder;
+        return b;
+    };
+    const Model ballModel = primitiveModel(1), boxModel = primitiveModel(0);
+    CHECK(!ballModel.batches.empty() && !boxModel.batches.empty());
+    const float ballR = (ballModel.max.y - ballModel.min.y) / 2;
+    {
+        Physics ph(2);
+        ph.addShape("ball", ballModel), ph.addShape("box", boxModel);
+        // a ball dropped onto the flat world's floor: it comes to rest on it (standing on its base: y 0)
+        ph.setProp(1, "ball", body({0, 2, 0}, true, false));
+        CHECK(ph.inWorld(1));
+        run(ph, 4);
+        CHECK(last.count(1) && std::fabs(last[1].xf.pos.y) < 0.01f && rested.count(1));
+        // pushed along the floor: a ball rolls on, a box slides to a stop (a sphere's shape, not a hull's flats)
+        ph.setProp(2, "ball", body({0, 0.001f, 5}, true, false), {3, 0, 0});
+        ph.setProp(3, "box", body({0, 0.001f, 8}, true, false), {3, 0, 0});
+        run(ph, 3);
+        CHECK(last[2].xf.pos.x > 2 && last[3].xf.pos.x > 0.3f && last[3].xf.pos.x < 2);
+        // two thrown at each other: they meet in the air and bounce back (each would have flown past the other's start)
+        ph.setProp(4, "ball", body({-2, 3, 12}, true, false, 1, 0.8f), {6, 2, 0});
+        ph.setProp(5, "ball", body({2, 3, 12}, true, false, 1, 0.8f), {-6, 2, 0});
+        run(ph, 0.8);
+        CHECK(last[4].xf.pos.x < -0.2f && last[5].xf.pos.x > 0.2f);
+        // golf: a little ball at rest, a club (a box that collides, held) swung through it: the ball goes
+        ph.setProp(6, "ball", body({0, 0.001f, 20}, true, false, 0.05f, 0.5f, 0.12f));
+        run(ph, 1);
+        const float before = last.count(6) ? last[6].xf.pos.x : 0;
+        ph.setProp(7, "box", body({-1, 0.003f, 20 - 0.18f}, false, true, 1, 0.2f, 1, 99));
+        float fastest = 0;
+        run(ph, 0.6, [&](double t) {
+            static int k = 0;
+            if (++k % 3 == 0) {   // (the hand's word, 20 times a second, as the holder sends it)
+                Transform xf;
+                xf.pos = {float(-1 + 4 * t), 0.003f, 20 - 0.18f};
+                ph.holdAt(7, xf, now);
+            }
+            if (last.count(6)) fastest = std::max(fastest, last[6].vel.x);
+        });
+        ph.removeProp(7);
+        run(ph, 3);
+        CHECK(fastest > 3 && last[6].xf.pos.x > before + 2);
+        // a player walking into a ball kicks it (their body pushes; nothing pushes them)
+        ph.setProp(8, "ball", body({0, 0.001f, 30}, true, false));
+        run(ph, 0.5);
+        run(ph, 1, [&](double t) {
+            Pose p;
+            p.root = {float(-1.5 + 2.5 * t), 0, 30}, p.headPos = {p.root.x, 1.6f, 30};
+            ph.setPlayer(7, p, now);
+        });
+        run(ph, 0.5);
+        CHECK(last[8].xf.pos.x > 0.3f);
+        ph.removePlayer(7);
+        // one that falls out of the world comes back where it was put
+        ph.setProp(9, "ball", body({0, 5, 40}, true, false));
+        ph.setLevel({-1, 0, 39, 1, 0, 39, -1, 0, 41}, {});   // (a little floor elsewhere: nothing under it)
+        ph.setProp(9, "ball", body({50, 5, 40}, true, false));
+        run(ph, 8);
+        CHECK(last.count(9) && last[9].xf.pos.y > -50);
+        ph.removeProp(9);
+        // a level's triangles: a floor at y 1, the ball rests on it
+        const float y = 1;
+        ph.setLevel({-5, y, -5, -5, y, 5, 5, y, 5, -5, y, -5, 5, y, 5, 5, y, -5}, {});
+        ph.setProp(10, "ball", body({0, 3, 0}, true, false));
+        run(ph, 3);
+        CHECK(std::fabs(last[10].xf.pos.y - y) < 0.01f);
+        // water (a pool from 0 up to 1, on the flat world): a light box floats, a heavy one sinks
+        ModelWater w;
+        w.flat = true, w.level = 1, w.min = {-10, -1, 50}, w.max = {10, 1, 70};
+        ph.setLevel({}, {w});
+        ph.setProp(11, "box", body({0, 0.6f, 55}, true, false, 1));
+        ph.setProp(12, "box", body({3, 0.6f, 55}, true, false, 300));
+        run(ph, 5);
+        CHECK(last[11].xf.pos.y > 0.6f && last[12].xf.pos.y < 0.05f);
+        // not in the world: no gravity, no collision (a model as it is); fixed: in it, and never moved
+        ph.setProp(13, "box", body({0, 0, 80}, false, false));
+        ph.setProp(14, "box", body({5, 0, 80}, false, true));
+        CHECK(!ph.inWorld(13) && ph.inWorld(14));
+    }
+    {   // many at once: 400 boxes dropped in a heap, stepped on the threads (how long a step takes, at worst)
+        Physics ph;
+        ph.addShape("box", boxModel);
+        for (uint32_t i = 0; i < 400; ++i) ph.setProp(100 + i, "box", body({float(i % 10) * 0.37f, 0.5f + float(i / 100) * 0.4f, float((i / 10) % 10) * 0.37f}, true, false));
+        const auto t0 = std::chrono::steady_clock::now();
+        run(ph, 4);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (4 / Physics::STEP);
+        std::printf("  physics: 400 boxes, %.2f ms a step\n", ms);
+        CHECK(ms < 16);
+        int resting = 0;
+        for (uint32_t i = 0; i < 400; ++i) resting += rested.count(100 + i) ? 1 : 0;
+        CHECK(resting > 300);   // (a heap settles: asleep, sent no more)
+    }
+    (void)ballR;
+    std::printf("[ ok ] physics\n");
+}
+
+static void testPhysicsSession() {
+    // two players throw a ball each at the other: the host has both, they meet in the air, and both players see them
+    // bounce back (each as the host says, smoothed)
+    const std::string dir = (fs::temp_directory_path() / ("spatia-physics-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    cfg.defaults = Abilities::unlimited();
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined; }));
+    const std::vector<uint8_t> ballA = physicsProp(1, 0.5f, 0.8f), ballB = physicsProp(1, 0.6f, 0.8f);
+    Transform xa, xb;
+    xa.pos = {-1.5f, 2, 0}, xb.pos = {1.5f, 2, 0};
+    sa.placeProp(ballA, xa), sb.placeProp(ballB, xb);
+    uint32_t ia = 0, ib = 0;
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& [id, pr] : sb.props) (pr.owner == sa.myId ? ia : ib) = id;
+        return sb.props.size() == 2 && sa.props.size() == 2;
+    }));
+    // both take theirs in hand (it stays where held), then swing it at the other and let go together
+    for (int k = 0; k < 4; ++k) {
+        xa.pos = {-1.5f + 0.3f * float(k), 2, 0}, xb.pos = {1.5f - 0.3f * float(k), 2, 0};
+        sa.moveProp(ia, xa, 1), sb.moveProp(ib, xb, 1);
+        pump(host, {&sa, &sb}, [] { return false; }, 0.05);
+    }
+    sa.moveProp(ia, xa, 0), sb.moveProp(ib, xb, 0);
+    bool flew = false;
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        flew = flew || sb.props[ia].vel.y < -1;   // (falling, as the host's physics has it)
+        return flew && sb.props[ia].vel.x == 0 && sa.props[ib].vel.x == 0 && sb.props[ia].vel.y == 0;
+    }, 15));
+    // they bounced off each other (else A's would be far past where B threw from) and came to rest on the floor
+    CHECK(flew && sb.props[ia].xf.pos.x < 0 && sa.props[ib].xf.pos.x > 0);
+    CHECK(sb.props[ia].xf.pos.y < 0.45f && std::fabs(sa.props[ia].xf.pos.x - sb.props[ia].xf.pos.x) < 1e-4f);   // (on the floor; its origin at its base, turned as it lies)
+    // drawn there, smoothed
+    for (int k = 0; k < 60; ++k) sb.smooth(clock0(), 1.0 / 60);
+    CHECK(std::fabs(sb.props[ia].shown.pos.x - sb.props[ia].xf.pos.x) < 0.01f);
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] physics in a session\n");
 }
 
 static void testEditor() {
@@ -2092,6 +2293,8 @@ int main() {
     testQuickRing();
     testEditor();
     testAbilities();
+    testPhysics();
+    testPhysicsSession();
     testRayPick();
     testCollisionAndSpawns();
     testFreshClientGetsAssets();

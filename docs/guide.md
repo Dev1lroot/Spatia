@@ -88,10 +88,10 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 **Primitives** (left).
 
 - **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera or the **Phys Wand**, put up before you.
-  Holding the wand, its window floats beside you: a mass, **Gravity** (it falls, and can be thrown) and **Collision**
-  (other models that collide land on it, and players bump into it). Point the wand at a model (desktop: look at it)
-  and pull the trigger (click) to give it those. Only where the host lets you (off by default), and only to what
-  you could move.
+  Holding the wand, its window floats beside you: a mass, **Gravity** (it falls, rolls, bounces and is knocked
+  about), **Collision** (without gravity: fixed, solid; the others land on it and players walk against it),
+  **Friction** and **Bounce**. Point the wand at a model (desktop: look at it) and pull the trigger (click) to give
+  it those. Only where the host lets you (off by default), and only to what you could move.
 - **Models**: a spiral whose first place is **+** (a window only you see, the game's own model browser, so it
   shows in a headset too: choose a `.prop` or any model Spatia reads; it goes into your props and up before you),
   then the models you have placed, as pictures, the most used first. A click places one; held (the click or the
@@ -146,6 +146,20 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
   the host, which checks them against its limits and passes them to everyone. Pick it up with a hand (VR: grip;
   desktop: E) and carry it. A `.prop` with physics falls when let go and can be thrown; its buttons are pressed
   with E or the trigger.
+- **Physics.** The host runs one physics world for everyone ([Jolt Physics](https://github.com/jrouwe/JoltPhysics),
+  stepped 60 times a second on its own threads), so what happens is the same for all: two balls thrown by two
+  players meet in the air and bounce off each other, and everyone sees it so.
+  - A model with gravity falls, rolls, slides and bounces, on the level (its triangles as they are), on its doors
+    and lifts (a lift carries it, a door pushes it), and on the others. A round one rolls as a ball (its shape
+    taken as a sphere), a boxy one as a box, anything else as the hull round its points.
+  - What you hold pushes what it meets, as hard as you swing it: hold a club (a model given Collision with the
+    wand) and hit a ball (a small one given Gravity). Your body and, in VR, your hands push models with gravity
+    too: walk into a ball to kick it, bat it with your hand.
+  - A model with Collision and no gravity is fixed and solid, its triangles exactly (a green with a hole in it).
+  - In the level's water a light model floats and a heavy one sinks (by its mass against its size). One that falls
+    out of the world comes back where it was put.
+  - The host tells everyone 30 times a second where each moving model is and how fast; the game draws it smoothly
+    between, going on by its speed.
 - **Your avatar's height** (Avatar > Avatar settings > Height) is set in cm; the character keeps it, and the model is scaled to it.
   The host keeps every avatar between its shortest and tallest (100 to 200 cm unless the admin changes them). An
   avatar made, or set, outside them is scaled to the nearest limit, and when the limits change everyone is

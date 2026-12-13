@@ -335,9 +335,12 @@ void Session::handle(const Packet& pk, double now) {
         const uint32_t id = r.u32();
         const float mass = r.f32();
         const uint8_t flags = r.u8();
+        const float friction = r.f32(), bounce = r.f32();
         auto it = props.find(id);
         if (!r.ok || it == props.end()) break;
-        it->second.mass = std::isfinite(mass) ? mass : 1, it->second.gravity = flags & 1, it->second.collide = (flags & 2) != 0;
+        Prop& pr = it->second;
+        pr.mass = std::isfinite(mass) ? mass : 1, pr.gravity = flags & 1, pr.collide = (flags & 2) != 0;
+        pr.friction = std::isfinite(friction) ? friction : 0.5f, pr.bounce = std::isfinite(bounce) ? bounce : 0.2f;
         break;
     }
     case Msg::PropRejected: {
@@ -353,8 +356,28 @@ void Session::handle(const Packet& pk, double now) {
         const uint32_t holder = r.u32();
         auto it = props.find(id);
         if (!r.ok || it == props.end()) break;
-        it->second.xf = xf;
-        it->second.holder = holder;
+        Prop& pr = it->second;
+        // (in someone's hand: how fast it goes, from where it was, so it is drawn going on between their moves)
+        const double dt = now - pr.movedAt;
+        if (holder && holder == pr.holder && dt > 0.01 && dt < 0.3)
+            pr.vel = {float((xf.pos.x - pr.xf.pos.x) / dt), float((xf.pos.y - pr.xf.pos.y) / dt), float((xf.pos.z - pr.xf.pos.z) / dt)};
+        else pr.vel = {};
+        pr.spin = {}, pr.movedAt = now;
+        pr.xf = xf;
+        pr.holder = holder;
+        break;
+    }
+    case Msg::PropStates: {
+        const uint16_t n = r.u16();
+        for (uint16_t k = 0; k < n && r.ok; ++k) {
+            const uint32_t id = r.u32();
+            const Transform xf = readTransform(r);
+            const V3 vel = readV3(r), spin = readV3(r);
+            auto it = props.find(id);
+            if (!r.ok || it == props.end() || (it->second.holder == myId && myId)) continue;   // (ours in hand: ours)
+            Prop& pr = it->second;
+            pr.xf.pos = xf.pos, pr.xf.rot = xf.rot, pr.vel = vel, pr.spin = spin, pr.movedAt = now, pr.holder = 0;
+        }
         break;
     }
     case Msg::PeerParams: {
@@ -484,13 +507,46 @@ uint32_t Session::placeProp(const std::vector<uint8_t>& forma, const Transform& 
     return req;
 }
 
-void Session::setPropPhysics(uint32_t id, float mass, bool gravity, bool collide) {
+void Session::setPropPhysics(uint32_t id, float mass, bool gravity, bool collide, float friction, float bounce) {
     if (!conn_) return;
     Writer w;
     w.u32(id);
     w.f32(mass);
     w.u8(uint8_t((gravity ? 1 : 0) | (collide ? 2 : 0)));
+    w.f32(friction);
+    w.f32(bounce);
     conn_->send(Msg::PropPhysics, w);
+}
+
+void Session::smooth(double now, double dt) {
+    const float k = 1 - std::exp(-float(std::clamp(dt, 0.0, 0.1)) * 20);   // (most of the way in a twentieth of a second)
+    for (auto& [id, pr] : props) {
+        if (!pr.shownSet || (pr.holder && pr.holder == myId)) {   // (ours in hand: where our hand has it, as it is)
+            pr.shown = pr.xf, pr.shownSet = true;
+            continue;
+        }
+        // where it is now: where it was told, gone on by its speed and spin for as long as since (at most a tenth)
+        const float age = float(std::clamp(now - pr.movedAt, 0.0, 0.1));
+        const V3 at{pr.xf.pos.x + pr.vel.x * age, pr.xf.pos.y + pr.vel.y * age, pr.xf.pos.z + pr.vel.z * age};
+        Quat to = pr.xf.rot;
+        if (const float w = std::sqrt(pr.spin.x * pr.spin.x + pr.spin.y * pr.spin.y + pr.spin.z * pr.spin.z) * age; w > 1e-5f) {
+            const float s = std::sin(w / 2) / (w / age), c = std::cos(w / 2);   // (the turn: about spin's axis, w radians)
+            const Quat d{pr.spin.x * s, pr.spin.y * s, pr.spin.z * s, c}, q = to;
+            to = {d.w * q.x + d.x * q.w + d.y * q.z - d.z * q.y, d.w * q.y - d.x * q.z + d.y * q.w + d.z * q.x,
+                  d.w * q.z + d.x * q.y - d.y * q.x + d.z * q.w, d.w * q.w - d.x * q.x - d.y * q.y - d.z * q.z};
+        }
+        Transform& sh = pr.shown;
+        const float dx = at.x - sh.pos.x, dy = at.y - sh.pos.y, dz = at.z - sh.pos.z;
+        if (dx * dx + dy * dy + dz * dz > 4) sh.pos = at;   // (far off: there at once)
+        else sh.pos = {sh.pos.x + dx * k, sh.pos.y + dy * k, sh.pos.z + dz * k};
+        // (the turn: the nearer way, by as much, made unit again)
+        const float dot = sh.rot.x * to.x + sh.rot.y * to.y + sh.rot.z * to.z + sh.rot.w * to.w;
+        if (dot < 0) to = {-to.x, -to.y, -to.z, -to.w};
+        Quat q{sh.rot.x + (to.x - sh.rot.x) * k, sh.rot.y + (to.y - sh.rot.y) * k, sh.rot.z + (to.z - sh.rot.z) * k, sh.rot.w + (to.w - sh.rot.w) * k};
+        const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        sh.rot = n > 1e-6f ? Quat{q.x / n, q.y / n, q.z / n, q.w / n} : to;
+        sh.scale = pr.xf.scale;
+    }
 }
 
 void Session::moveProp(uint32_t id, const Transform& xf, int hand) {

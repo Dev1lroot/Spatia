@@ -100,6 +100,36 @@ target_include_directories(miniz SYSTEM PUBLIC ${miniz_SOURCE_DIR})
 set_target_properties(miniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(miniz PRIVATE -w)
 
+# Jolt Physics (Jorrit Rouwe and contributors, MIT licence: github.com/jrouwe/JoltPhysics): the host's physics, run
+# on a pool of its own threads (src/server/physics). Built for any x86-64 since 2008 (SSE4.2, no AVX), so that a host
+# runs anywhere the game does; single precision, no debug renderer, no profiler
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "" FORCE)
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(USE_AVX OFF CACHE BOOL "" FORCE)
+set(USE_AVX2 OFF CACHE BOOL "" FORCE)
+set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+set(USE_LZCNT OFF CACHE BOOL "" FORCE)
+set(USE_TZCNT OFF CACHE BOOL "" FORCE)
+set(USE_F16C OFF CACHE BOOL "" FORCE)
+set(USE_FMADD OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(JoltPhysics URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz SOURCE_SUBDIR Build)
+FetchContent_MakeAvailable(JoltPhysics)
+target_compile_options(Jolt PRIVATE -w)
+# (its licence goes with what is built: the MIT licence asks that its notice go with every copy)
+file(MAKE_DIRECTORY "${SPATIA_RUN_DIR}/licenses")
+configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${SPATIA_RUN_DIR}/licenses/JoltPhysics-LICENSE.txt" COPYONLY)
+
 # Forma's own geometry kernel (no Qt), from beside us: a world's entities (doors, buttons, actors) move as Forma's Game
 # Mode moves them (core/Animation: prepareEntities, poseEntity), their scripts run on its prelude (common/world_scripts)
 set(FORMA_DIR "${CMAKE_SOURCE_DIR}/../Forma" CACHE PATH "Forma's source tree (its src/core is built in)")
@@ -123,6 +153,8 @@ add_library(spatia_common STATIC
   src/engine/identity_mono.cpp
   src/engine/threads.cpp
   src/server/host.cpp
+  src/server/physics.cpp
+  src/common/level_shape.cpp
   src/client/session.cpp
   src/client/lipsync.cpp
   src/client/avatar_script.cpp
@@ -136,7 +168,7 @@ target_include_directories(spatia_common PUBLIC src)
 target_include_directories(spatia_common SYSTEM PUBLIC ${earcut_SOURCE_DIR}/include)
 target_compile_definitions(spatia_common PUBLIC SPATIA_MONOCYPHER SPATIA_VERSION="${SPATIA_VERSION_LABEL}"
                            SPATIA_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
-target_link_libraries(spatia_common PUBLIC nlohmann_json::nlohmann_json Threads::Threads monocypher ufbx cgltf quickjs miniz forma_core_static)
+target_link_libraries(spatia_common PUBLIC nlohmann_json::nlohmann_json Threads::Threads monocypher ufbx cgltf quickjs miniz forma_core_static Jolt)
 target_include_directories(spatia_common PRIVATE ${stb_SOURCE_DIR})
 target_compile_definitions(spatia_common PUBLIC SPATIA_STB_IMAGE)
 if(WIN32)

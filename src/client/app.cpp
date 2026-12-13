@@ -1723,9 +1723,10 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         if (!g) continue;
         const Session::Peer* owner = session.peers.count(pr.owner) ? &session.peers.at(pr.owner) : nullptr;
         const PeerPrefs* pp = owner ? peerBook.find(owner->uuid) : nullptr;
-        renderer_.draw(*g, transformMat(pr.xf), nullptr, shadersHere && (!pp || pp->shaders), id == pointedProp && !inVr() && !cameraPass_ ? 0.85f : 1.0f);
+        const Transform& at = pr.shownSet ? pr.shown : pr.xf;
+        renderer_.draw(*g, transformMat(at), nullptr, shadersHere && (!pp || pp->shaders), id == pointedProp && !inVr() && !cameraPass_ ? 0.85f : 1.0f);
         if (id == camShown_ && camRT_.tex && !cameraPass_ && !shadow)   // (a camera's viewfinder: what its lens sees, on its back)
-            renderer_.panel(camRT_.tex, transformMat(pr.xf) * mat4::translate({0, CAMERA_SCREEN_Y, CAMERA_SCREEN_Z + 0.0004f}) *
+            renderer_.panel(camRT_.tex, transformMat(at) * mat4::translate({0, CAMERA_SCREEN_Y, CAMERA_SCREEN_Z + 0.0004f}) *
                                             mat4::scale(vec3(CAMERA_SCREEN_W, CAMERA_SCREEN_H, 1)));
     }
     // the others
@@ -2194,6 +2195,7 @@ void App::frame(double dt) {
     if (host) host->tick(now);
     session.tick(now);
     if (screen == Page::World) updateWorld(dt), updateVoice(), updateBrowsers();
+    session.smooth(now, dt);   // (props drawn where they are going, between the host's word on them)
     if (voice_ && voice_->ready()) {   // the microphone cleaned (in the menus too: Settings shows it), then the mouth from it
         Voice::Processing& vp = voice_->processing;
         vp.echo = settings.echoCancel, vp.echoGuard = settings.echoGuard, vp.voiceOnly = settings.voiceOnly, vp.denoise = settings.denoise, vp.agc = settings.autoGain, vp.monitor = settings.hearMyself;
@@ -2977,7 +2979,7 @@ World* App::propScene(uint32_t id, const std::string& hash, mat4* xf) {
     if (!it->second.world) return nullptr;
     if (xf) {
         auto pr = session.props.find(id);
-        *xf = (pr != session.props.end() ? transformMat(pr->second.xf) : mat4()) * mat4::scale(it->second.scale);
+        *xf = (pr != session.props.end() ? transformMat(pr->second.shownSet ? pr->second.shown : pr->second.xf) : mat4()) * mat4::scale(it->second.scale);
     }
     return it->second.world.get();
 }

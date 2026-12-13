@@ -40,9 +40,16 @@ public:
         uint32_t holder = 0;
         // its physics as the host has it (its prop.json's, or the phys wand's): others land on it and players bump
         // into it when it collides
-        float mass = 1;
+        float mass = 1, friction = 0.5f, bounce = 0.2f;
         bool gravity = false, collide = false;
+        // how it moves on its own (the host's physics, or another's hand), and where it is drawn: smoothed towards
+        // where it is now, a little ahead by its speed (Session::smooth)
+        V3 vel, spin;
+        double movedAt = 0;
+        Transform shown;
+        bool shownSet = false;
     };
+    void smooth(double now, double dt);   // (each frame: props drawn where they are going)
     // a line drawn in the air with a pen (the host's, by its id; ours too, once the host has it)
     struct Stroke {
         uint32_t pen = 0, author = 0, key = 0, rgba = 0xffffffff;
@@ -92,7 +99,7 @@ public:
     uint32_t placeProp(const std::vector<uint8_t>& forma, const Transform& xf);   // the request's number
     void moveProp(uint32_t id, const Transform& xf, int hand);   // hand 0: let go, 1 left, 2 right
     void removeProp(uint32_t id);
-    void setPropPhysics(uint32_t id, float mass, bool gravity, bool collide);   // (the phys wand in hand)
+    void setPropPhysics(uint32_t id, float mass, bool gravity, bool collide, float friction, float bounce);   // (the phys wand in hand)
     void sendPose(const Pose& p);
     void sendVoice(const std::vector<uint8_t>& opus);
     void chat(const std::string& text);

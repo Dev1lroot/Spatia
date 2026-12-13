@@ -279,7 +279,7 @@ private:
     float wandAimT_ = 0;
     bool wandWas_ = false;
 public:
-    float wandMass_ = 5;
+    float wandMass_ = 5, wandFriction_ = 0.5f, wandBounce_ = 0.3f;
     bool wandGravity_ = true, wandCollide_ = true;
 private:
     bool isPen(const std::string& hash);

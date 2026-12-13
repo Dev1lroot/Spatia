@@ -66,7 +66,7 @@ void App::updateWand(double) {
     const int h = wandHand();
     // its window: open while it is in hand (a tool's: the game goes on beside it)
     if (h >= 0 && !isOpen("wand")) {
-        Window& w = window("wand", "Phys Wand", 320, 330);
+        Window& w = window("wand", "Phys Wand", 320, 430);
         w.tool = true;
         openWindow("wand");
     } else if (h < 0 && isOpen("wand")) closeWindow("wand");
@@ -93,7 +93,7 @@ void App::updateWand(double) {
         if (!pol.physWand || !pol.interact) status = "the host doesn't let you use the phys wand";
         else if (!wandAim_) status = "the wand points at nothing it can change";
         else {
-            session.setPropPhysics(wandAim_, wandMass_, wandGravity_, wandCollide_);
+            session.setPropPhysics(wandAim_, wandMass_, wandGravity_, wandCollide_, wandFriction_, wandBounce_);
             status = std::string("the wand: ") + (wandGravity_ ? "it falls" : "it floats") + (wandCollide_ ? ", collides" : "") + ", " +
                      std::to_string(int(std::lround(wandMass_))) + " kg";
         }
@@ -131,7 +131,7 @@ void App::keepOutOfProps() {
     const vec3 feet = v(feet_);
     std::vector<pick::Tri> tris;
     for (const auto& [id, pr] : session.props) {
-        if (!pr.collide || pr.holder) continue;
+        if (!pr.collide || pr.gravity || pr.holder) continue;   // (one that moves: the host's physics pushes it out of the way)
         auto g = modelFor(pr.hash);
         if (!g) continue;
         const mat4 xf = transformMat(pr.xf);

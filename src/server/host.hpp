@@ -18,6 +18,8 @@
 #include "common/world_scripts.hpp"
 #include "common/ground.hpp"
 #include "common/prop.hpp"
+#include "common/level_shape.hpp"
+#include "server/physics.hpp"
 #include "engine/identity.hpp"
 #include <deque>
 #include <functional>
@@ -136,12 +138,22 @@ private:
         // a .prop's: what it is (its physics), its scripts running here; how it moves when let go
         PropConfig cfg;
         std::shared_ptr<WorldScripts> scripts;
-        V3 vel;
-        bool falling = false;
-        double sentAt = 0;
-        V3 lastPos, prevPos;           // (where the hand had it last, and before: how fast it was thrown)
+        V3 vel, spin;                  // (how it moves on its own: the physics')
+        V3 lastPos, prevPos;           // (where the hand had it last, and before: how fast it was thrown, and spun)
+        spatia::Quat lastRot, prevRot;
         double lastAt = -1, prevAt = -1;
     };
+    // the physics (server/physics): one world for everyone, stepped here; what moved goes out 30 times a second
+    std::unique_ptr<Physics> phys_;
+    std::vector<LevelPart> levelParts_;
+    std::map<uint32_t, bool> statesDue_;   // (moved since sent; true: come to rest)
+    double statesAt_ = 0;
+    void physicsLevel(const Files& files, Model&& full);
+    void physicsProp(const Prop& pr, V3 vel = {}, V3 spin = {});
+    void sendStates();
+public:
+    Physics* physics() { return phys_.get(); }
+private:
     bool loadLevel(const std::string& path, std::string& error);
     void stepProps(double now, double dt);
     void sizeAvatar(Peer& p, bool tell);           // its height within the limits; everyone told when it changed
@@ -191,8 +203,6 @@ private:
     std::unique_ptr<WorldScripts> world_;          // the level's entities and scripts (a .world or a .forma with entities)
     double lastTick_ = -1;
     double propTick_ = -1;
-    Ground ground_;                                // what props fall onto (none: the flat world's floor, y = 0)
-    bool flat_ = true;
     void sendWorldPoses(Peer* to, const std::set<int>& which);
 public:
     const std::vector<std::string>* worldErrors() const { return world_ ? &world_->errors : nullptr; }
