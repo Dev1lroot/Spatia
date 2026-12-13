@@ -1,5 +1,6 @@
 #include "client/render.hpp"
 #include "engine/image.hpp"
+#include "core/Document.h"
 #include <iostream>
 #include <algorithm>
 #include <cstdio>
@@ -72,8 +73,10 @@ void main() {
 }
 )";
 
-// the fragment shader: Forma's Surface, filled in by the material (and by its own shader where one runs), then lit
-const char* MESH_FS_HEAD = R"(#version 330 core
+// the fragment shader: Forma's Surface, filled in by the material (and by its own shader where one runs), then lit as
+// Forma lights it (Animus' render/Shading.h: the same chunks, in Forma's coordinates, Z up). The head goes before a
+// material's own surface(), the tail after it.
+const char* MESH_FS_INPUTS = R"(
 in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
@@ -81,31 +84,9 @@ in float vPaint;
 in vec2 vUv2;
 in vec4 vSurf;
 in vec3 vTint;
-centroid in vec2 vMaskUv;
-flat in vec4 vMaskRegion;
-uniform float uMask;           // a Texture Brush layer (Forma's face masks: Animus/src/core/PaintMask.h), drawn as Forma does
-uniform float uMaskColour;     // (its colour, not its material)
-uniform sampler2D uMaskTex;    // its page: the materials' channels, or the colour
-uniform sampler2D uMaskIndex;  // its tiles' cells on the page
-// the mask here: its tile in the face's box of them, through the index to its cell on the page
-vec4 maskTexel() {
-    vec2 tile = floor(vMaskUv / 64.0);
-    if (tile.x < 0.0 || tile.y < 0.0 || tile.x >= vMaskRegion.y || tile.y >= vMaskRegion.z) return vec4(0.0);
-    int i = int(vMaskRegion.x) + int(tile.y) * int(vMaskRegion.y) + int(tile.x);
-    vec4 e = texelFetch(uMaskIndex, ivec2(i % 1024, i / 1024), 0);
-    if (e.a < 0.5) return vec4(0.0);
-    vec2 cell = floor(e.rg * 255.0 + 0.5);
-    return textureLod(uMaskTex, (cell * 66.0 + 1.0 + vMaskUv - tile * 64.0) / 2112.0, 0.0);
-}
-// how much of this layer's material shows: its slot's share over the materials below it (and what isn't painted)
-float maskCover(vec4 m) {
-    int info = int(vMaskRegion.w + 0.5);
-    int k = info % 4, bits = info / 4;
-    vec4 sel = vec4(k == 0, k == 1, k == 2, k == 3);
-    vec4 below = vec4((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0);
-    float cum = dot(m, below) + max(0.0, 1.0 - (m.r + m.g + m.b + m.a));
-    return cum > 1e-4 ? dot(m, sel) / cum : 0.0;
-}
+centroid in vec2 vMaskUv;      // a Texture Brush layer's: its texel from its tiles' box,
+flat in vec4 vMaskRegion;      // the box's run of the index (first, across, down), its slot and those below (k + 4 * bits)
+uniform float uMaskColour;     // (the layer is its colour, not its material)
 uniform sampler2D uLightmap;   // (baked shadows: red the sun's share, green the sky's)
 uniform float uHasLightmap;
 uniform vec4 uColor;
@@ -117,6 +98,7 @@ uniform float uFoliage;       // shaded as facing up from either side (Forma's b
 uniform float uBaseMix;        // -1: the picture times the colour; 0 .. 1: the colour mixed towards the picture (Forma's)
 uniform float uHasEmission;
 uniform float uCutout;
+uniform float uPlain;          // the plain look (not physically based)
 uniform sampler2D uEmissionTex;
 uniform sampler2D _BaseMap;
 uniform sampler2D _NormalMap;
@@ -128,84 +110,18 @@ uniform sampler2D _EmissionMap;
 uniform sampler2D _OpacityMap;
 uniform float _Time;
 uniform vec3 uEye;
-uniform vec3 uSun;
 uniform float uFarCut;   // (detail: fading out before this far from the eye; 0 never)
 uniform float uAlpha;
 uniform float uFlipFacing;
-uniform mat4 uLightPos[2];     // (eight lights, four to a matrix: a column each)
-uniform mat4 uLightColor[2];
-uniform mat4 uLightDir[2];     // (a spot's way, and the cosine of half its cone; a point: w < -1)
-uniform float uLights;
 uniform float uHue;            // the material's hue turned (0 .. 1 a whole turn)
 uniform sampler2D uShadowMap;  // the sun's: how far from it the nearest thing is (0 .. 1)
 uniform mat4 uShadowVP;
 uniform float uShadowOn;
-uniform float uExposure, uGamma, uFull, uFog, uSoft;
-// Forma's surface: tiles varied (shifted, seed, colour, its patches' size in tiles); strands a tile; relief
-uniform vec4 uVary;
-uniform float uLayerDensity;
-uniform float uRelief;
+uniform float uExposure, uGamma, uFog, uSoft;
 out vec4 fragColor;
-struct Surface {
-    vec3 albedo; float metallic; float roughness; vec3 normal; vec3 emission; float ao; float alpha;
-    vec2 uv; vec3 worldPos; vec3 viewDir;
-    float layer;     // (as Forma's) a layer over the surface: 0 .. 1 the top one; a thing on it: how high up
-    float part;      // 0 the surface, 1 one of its layers (grass), 2 a thing strewn on it (a rock, a tuft)
-    float seed;      // a thing's own random number
-    float height;    // the surface's height here (stones' tops high, cracks low)
-};
-struct Vertex { vec3 position; vec3 normal; vec2 uv; float pinned; };   // (displace()'s: core/Material.h; it runs per vertex)
-float srf_hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
-vec2 srf_hash2(vec2 p) { return vec2(srf_hash(p), srf_hash(p + vec2(17.31, 5.17))); }
-// a grass card's blades (Forma's Surface, part 3): s across it 0 .. 1, t up it 0 .. 1, its own seed. 1 on a blade
-// (shade: that blade's own brightness), 0 between them
-float srf_blades(float s, float t, float seed, out float shade) {
-    float hit = 0.0;
-    shade = 1.0;
-    float px = fwidth(s) * 0.6;   // (a blade never thinner than about a pixel: far off they would vanish, not thin out)
-    for (int k = 0; k < 36; ++k) {
-        vec2 h = srf_hash2(vec2(float(k) * 1.618 + seed * 113.7, seed * 71.3 - float(k) * 0.37));
-        float h3 = srf_hash(vec2(float(k) * 7.13 + seed * 29.1, 3.7));
-        float top = 0.35 + 0.65 * h.y;
-        if (t > top) continue;
-        float q = t / top;
-        float x = 0.04 + 0.92 * h.x + (h3 - 0.5) * 0.25 * q * q;   // its root, and bending over to one side
-        float w = max(0.0075 * pow(1.0 - q, 0.6) + 0.001, px * (1.0 - q * 0.5));              // wide at its root, to a point
-        if (abs(s - x) < w) { hit = 1.0; shade = mix(0.85, 1.3, h3) * mix(1.0, 0.85, step(0.5, fract(h.x * 7.0)) * (1.0 - abs(s - x) / w)); }
-    }
-    return hit;
-}
-float srf_noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(srf_hash(i), srf_hash(i + vec2(1.0, 0.0)), f.x), mix(srf_hash(i + vec2(0.0, 1.0)), srf_hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
-// a picture of the material, its tiles shifted at random and blended (no repeating), as Forma draws it
-vec4 mt_tex(sampler2D t, vec2 uv) {
-    if (uVary.x < 0.5) return texture(t, uv);
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
-    vec2 g = uv - 0.5, i = floor(g), f = smoothstep(0.2, 0.8, g - i);
-    vec2 sd = vec2(uVary.y, uVary.y * 1.7);
-    vec4 c00 = textureGrad(t, uv + srf_hash2(i + sd), dx, dy);
-    vec4 c10 = textureGrad(t, uv + srf_hash2(i + vec2(1.0, 0.0) + sd), dx, dy);
-    vec4 c01 = textureGrad(t, uv + srf_hash2(i + vec2(0.0, 1.0) + sd), dx, dy);
-    vec4 c11 = textureGrad(t, uv + srf_hash2(i + vec2(1.0, 1.0) + sd), dx, dy);
-    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    vec4 c = c00 * w.x + c10 * w.y + c01 * w.z + c11 * w.w;
-    vec4 mean = textureLod(t, uv, 12.0);
-    return clamp(mean + (c - mean) * mix(1.0, inversesqrt(dot(w, w)), 0.75), 0.0, 1.0);
-}
-)";
-const char* MESH_FS_PLAIN = "void surface(inout Surface s) {}\n";
-const char* MESH_FS_TAIL = R"(
-vec3 hueTurn(vec3 c, float t) {   // (about the grey axis: brightness kept)
-    if (t == 0.0) return c;
-    float a = t * 6.2831853;
-    const vec3 k = vec3(0.57735);
-    float ca = cos(a);
-    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
-}
-float sunShadow(vec3 p, vec3 n) {
+vec3 zUp(vec3 v) { return vec3(v.x, -v.z, v.y); }   // (Spatia's Y up to Forma's Z up, and back)
+vec3 yUp(vec3 v) { return vec3(v.x, v.z, -v.y); }
+float sunShadow(vec3 p, vec3 n) {   // (Y up)
     if (uShadowOn < 0.5) return 1.0;
     vec4 q = uShadowVP * vec4(p + n * 0.02, 1.0);
     vec3 c = q.xyz / q.w * 0.5 + 0.5;
@@ -221,7 +137,20 @@ float sunShadow(vec3 p, vec3 n) {
     float edge = max(abs(c.x - 0.5), abs(c.y - 0.5)) * 2.0;   // (fading out at the map's edge)
     return mix(lit / taps, 1.0, smoothstep(0.85, 1.0, edge));
 }
-vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+float gBakedSun = 1.0;   // (the lightmap's sun here: what moves still shadows it now)
+bool an_shadowed() { return uShadowOn > 0.5 || uHasLightmap > 0.5; }
+float an_sunShadow(vec3 p, vec3 n) { return min(sunShadow(yUp(p), yUp(n)), gBakedSun); }
+float an_lightShadow(int i, vec3 p, vec3 n) { return 1.0; }
+)";
+const char* MESH_FS_PLAIN = "void surface(inout Surface s) {}\n";
+const char* MESH_FS_MAIN = R"(
+vec3 hueTurn(vec3 c, float t) {   // (about the grey axis: brightness kept)
+    if (t == 0.0) return c;
+    float a = t * 6.2831853;
+    const vec3 k = vec3(0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
 void main() {
     if (uFarCut > 0.0) {   // detail thinning out towards its reach (dithered: no sorting, no pop)
         float fade = clamp((uFarCut - length(uEye - vWorld)) / (uFarCut * 0.3), 0.0, 1.0);
@@ -235,16 +164,19 @@ void main() {
         else base = vec4(mix(base.rgb, t.rgb, uBaseMix), base.a * mix(1.0, t.a, uBaseMix));   // (Forma's)
     }
     base.rgb = hueTurn(base.rgb, uHue);
-    if (uMask > 0.5) {
-        vec4 mt = maskTexel();
-        if (uMaskColour > 0.5) base = vec4(mt.rgb, base.a * mt.a);
-        else base.a *= maskCover(mt);
+    {   // a Texture Brush layer: as much of it as its mask says
+        int info = int(vMaskRegion.w + 0.5);
+        int k = info % 4, bits = info / 4;
+        vec4 sel = vec4(k == 0, k == 1, k == 2, k == 3);
+        vec4 below = uMaskColour > 0.5 ? vec4(-1.0) : vec4((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0);
+        base = maskPaint(base, vMaskUv, vMaskRegion, sel, below);
     }
-    s.albedo = pow(max(base.rgb, vec3(0.0)), vec3(2.2));   // (linear light, as Forma's Surface: a shader's colours look the same in both)
+    vec3 ng = normalize(gl_FrontFacing != (uFlipFacing > 0.5) ? vNormal : -vNormal);   // (Y up: the side seen)
+    s.albedo = lin(base.rgb);
     s.alpha = base.a * uAlpha * vPaint;
     s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? mt_tex(_MetallicMap, vUv).r : 1.0);
     s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? mt_tex(_RoughnessMap, vUv).r : 1.0);
-    s.normal = normalize(gl_FrontFacing != (uFlipFacing > 0.5) ? vNormal : -vNormal);
+    s.normal = ng;
     if (uHasMaps.x > 0.5) {   // the normal map, in a frame made from how the texture runs across the screen
         vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
         vec2 du1 = dFdx(vUv), du2 = dFdy(vUv);
@@ -260,104 +192,67 @@ void main() {
     }
     s.emission = uEmission.rgb;
     if (uHasEmission > 0.5) s.emission += hueTurn(texture(uEmissionTex, vUv).rgb, uHue);
-    s.emission = pow(max(s.emission, vec3(0.0)), vec3(2.2));
+    s.emission = lin(s.emission);
     s.ao = uHasMaps.w > 0.5 ? mix(1.0, mt_tex(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
     s.uv = vUv;
-    s.worldPos = vWorld;
-    s.viewDir = normalize(uEye - vWorld);
+    // from here on Forma's coordinates (Z up), as in Forma and Materia: a material's own shader, the same look
+    s.worldPos = zUp(vWorld);
+    s.normal = zUp(s.normal);
+    s.viewDir = zUp(normalize(uEye - vWorld));
     s.layer = vSurf.x;
     s.part = vSurf.y;
     s.seed = vSurf.z;
     s.height = vSurf.w;
-    if (uVary.z > 0.0)   // (colour varied in patches across the surface)
-        s.albedo *= mix(1.0 - uVary.z * 0.45, 1.0 + uVary.z * 0.3, srf_noise(vUv / max(uVary.w, 1e-3)) * 0.65 + srf_noise(vUv / max(uVary.w, 1e-3) * 3.1) * 0.35);
-    if (uRelief > 0.5 && s.part < 0.5) s.ao *= mix(0.5, 1.0, smoothstep(0.0, 0.55, s.height));   // (its cracks in shade)
-    if (s.part > 1.5) s.albedo *= pow(max(vTint, vec3(0.0)), vec3(2.2));   // (a thing: tinted)
+    srf_finish(s, lin(vTint), zUp(normalize(vNormal)));
     bool layer = s.part > 0.5 && s.part < 1.5;
-    if (layer) {   // the built-in grass (Forma's): a strand in each cell of a fine grid, tapering to its own height
-        vec2 g = vUv * uLayerDensity;
-        vec2 cell = mod(floor(g), uLayerDensity);
-        vec2 f = fract(g) - 0.5 + (srf_hash2(cell + 3.7) - 0.5) * 0.5;
-        float top = 0.45 + 0.55 * srf_hash(cell);
-        float there = step(srf_hash(cell + 19.19), s.alpha);
-        float r = 0.36 * pow(max(1.0 - s.layer / top, 0.0), 0.7) + 0.04;
-        s.alpha = (s.layer <= top && length(f) < r) ? there : 0.0;
-        s.ao *= mix(0.3, 1.0, s.layer);
-        s.albedo *= mix(0.8, 1.15, srf_hash(cell + 7.1));
-    }
-    if (s.part > 2.5) {
-        // a grass card: its blades, cut out of it; coloured as the ground where it stands, lighter to the tips, in
-        // its own shade at the roots (in place of the ground's occlusion map), lit with the ground's normal
-        float shade;
-        if (srf_blades(s.height, s.layer, s.seed, shade) < 0.5) discard;
-        s.albedo *= shade * mix(0.85, 1.1, s.layer);
-        s.albedo = mix(s.albedo, s.albedo * vec3(1.15, 1.08, 0.7), s.layer * s.layer * 0.5);
-        s.ao = mix(0.8, 1.0, s.layer);
-        s.alpha = 1.0;
-        s.normal = normalize(vNormal);
-    }
-    // a material's own shader sees Forma's coordinates (Z up), as in Forma and Materia: the same code, the same look
-    s.worldPos = vec3(s.worldPos.x, -s.worldPos.z, s.worldPos.y);
-    s.normal = vec3(s.normal.x, -s.normal.z, s.normal.y);
-    s.viewDir = vec3(s.viewDir.x, -s.viewDir.z, s.viewDir.y);
     surface(s);
-    s.worldPos = vec3(s.worldPos.x, s.worldPos.z, -s.worldPos.y);
-    s.normal = vec3(s.normal.x, s.normal.z, -s.normal.y);
-    s.viewDir = vec3(s.viewDir.x, s.viewDir.z, -s.viewDir.y);
-    if (s.alpha < (uCutout > 0.5 || layer ? 0.5 : 0.02)) discard;
-    if (layer) s.alpha = 1.0;
-    if (uFoliage > 0.5) s.normal = vec3(0.0, 1.0, 0.0);
-    vec3 v = s.viewDir;
-    vec3 n = dot(s.normal, s.normal) > 1e-10 ? normalize(s.normal) : v;   // (no normal: lit as if facing the eye)
-    vec3 albedo = max(s.albedo, vec3(0.0));   // (already linear)
-    // the sun (softly wrapped round, as fur and skin take it), in shadow where something is between
-    float sh = sunShadow(vWorld, n);
-    float bakedSky = 1.0;
+    if (s.alpha < (uCutout > 0.5 || layer ? 0.5 : 0.02)) discard;   // (layers and cut-outs: whole or not there)
+    if (layer || uCutout > 0.5) s.alpha = 1.0;
+    if (uFoliage > 0.5) s.normal = vec3(0.0, 0.0, 1.0);
+    if (dot(s.normal, s.normal) < 1e-10) s.normal = s.viewDir;   // (no normal: lit as if facing the eye)
+    float sky = 1.0;
     if (uHasLightmap > 0.5) {   // (Forma's baked shadows: the sun's, with what moves still shadowing it now; the creases')
         vec2 lm = texture(uLightmap, vUv2).rg;
-        sh = min(sh, lm.r);
-        bakedSky = mix(0.25, 1.0, lm.g);
+        gBakedSun = lm.r;
+        sky = mix(0.25, 1.0, lm.g);
     }
-    float ndl = dot(n, uSun);
-    float wrap = clamp((ndl + 0.3) / 1.3, 0.0, 1.0);
-    vec3 sunC = vec3(1.0, 0.93, 0.82) * 2.0;
-    vec3 diffuse = sunC * wrap * mix(0.12, 1.0, sh);
-    // the sky above and the ground's bounce; a cool fill from the other side; the sky's rim round the edges
-    vec3 sky = mix(vec3(0.16, 0.14, 0.13), vec3(0.32, 0.40, 0.56), n.y * 0.5 + 0.5);
-    diffuse += sky * s.ao * bakedSky;
-    vec3 fillDir = normalize(vec3(-uSun.x, 0.35, -uSun.z));
-    diffuse += vec3(0.22, 0.26, 0.34) * max(dot(n, fillDir), 0.0) * uFull;   // (simple lighting: no fill, rim nor highlights)
-    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * uFull;
-    // the level's (and avatars') lights: points, and spots with their cones
-    for (int i = 0; i < 8; ++i) {
-        if (float(i) >= uLights) break;
-        vec4 lp = uLightPos[i / 4][i % 4], lc = uLightColor[i / 4][i % 4], ld = uLightDir[i / 4][i % 4];
-        vec3 to = lp.xyz - vWorld;
-        float dist = length(to), r = max(lp.w, 0.1);
-        float fall = clamp(1.0 - pow(dist / r, 4.0), 0.0, 1.0) / (1.0 + dist * dist * 0.15);
-        float cone = ld.w < -1.0 ? 1.0 : smoothstep(ld.w, mix(ld.w, 1.0, 0.25), dot(-to / max(dist, 1e-4), ld.xyz));
-        diffuse += lc.rgb * lc.a * max(dot(n, to / max(dist, 1e-4)), 0.0) * fall * cone * 1.6;
+    vec3 p = zUp(vWorld);
+    vec3 c;
+    float alpha = s.alpha;
+    if (uPlain > 0.5) {
+        c = an_plainLit(unlin(s.albedo), normalize(s.normal), p, sky);
+        c = unlin(lin(c) + max(s.emission, vec3(0.0)));   // (what glows, glows in the plain look too)
+    } else {
+        vec4 r = an_shadePbr(s, p, zUp(ng), s.viewDir, sky);
+        c = r.rgb;
+        alpha = r.a;
     }
-    vec3 h = normalize(uSun + v);
-    float rough = clamp(s.roughness, 0.04, 1.0), metal = clamp(s.metallic, 0.0, 1.0);
-    float gloss = mix(160.0, 4.0, sqrt(rough));
-    float spec = pow(max(dot(n, h), 0.0), gloss) * (gloss + 8.0) / 25.0 * (1.0 - rough * 0.85) * mix(0.12, 0.6, metal) * mix(0.35, 1.0, uFull);
-    vec3 specC = mix(vec3(1.0), albedo * 1.6, metal);   // (metal: its highlight its own colour; others white)
-    // metal reflects the sky more than it scatters light, sharper the smoother it is
-    vec3 env = sky * mix(0.0, 1.4, metal) * (1.0 - rough * 0.7) * s.ao * specC;
-    vec3 emission = max(s.emission, vec3(0.0)) * 1.5;
-    vec3 c = albedo * diffuse * s.ao * (1.0 - metal * 0.85) + sunC * specC * spec * sh * max(ndl, 0.0) + env + sky * rim * 0.35 * (0.4 + albedo) + emission;
-    c = pow(aces(c * 0.75 * uExposure), vec3(1.0 / (2.2 * uGamma)));   // (to the screen: filmic, then back to its gamma)
-    // a little haze far off
+    c = pow(lin(c) * uExposure, vec3(1.0 / (2.2 * uGamma)));   // (the player's exposure and gamma: 1, 1 as Forma shows it)
+    // a little haze far off, as the horizon
     float fog = (1.0 - exp(-length(uEye - vWorld) * 0.004)) * uFog;
-    c = mix(c, vec3(0.62, 0.72, 0.86), fog);
+    c = mix(c, uEnvHorizon, fog);
     // grass and foliage (layers, cards, baked cut-outs) marked in the alpha (the post effects' ambient occlusion leaves
     // them out: thin blades in its depth would shimmer, dark patches coming and going as the view moves). Nothing
     // else is drawn with an alpha this low: blending leaves at least three quarters of what was there.
-    bool foliage = (s.part > 0.5 && s.part < 1.5) || s.part > 2.5 || uFoliage > 0.5 || uCutout > 0.5;
-    fragColor = vec4(c, foliage ? 0.0 : s.alpha);
+    bool foliage = layer || s.part > 2.5 || uFoliage > 0.5 || uCutout > 0.5;
+    fragColor = vec4(c, foliage ? 0.0 : alpha);
 }
 )";
+
+// a model's fragment shader: the shared chunks, Spatia's inputs, its material's own surface() (else none), the rest
+std::string meshFragmentSource(const std::string& surface) {
+    std::string fs = "#version 330 core\n";
+    fs += animus::shading::glslEnvironment();
+    fs += MESH_FS_INPUTS;
+    fs += animus::shading::glslSurface();
+    fs += animus::shading::glslMask();
+    fs += animus::shading::glslLights();
+    fs += surface.empty() ? std::string(MESH_FS_PLAIN) : "#line 1\n" + surface + "\n";
+    fs += "#line 1000\n";
+    fs += animus::shading::glslShade();
+    fs += MESH_FS_MAIN;
+    return fs;
+}
 
 // the sun's shadow map: how far each thing is from the sun (cut-out textures' holes let it through)
 const char* SHADOW_FS = R"(#version 330 core
@@ -383,22 +278,21 @@ void main() {
     gl_Position = vec4(p, 0.999, 1.0);
 }
 )";
-const char* SKY_FS = R"(#version 330 core
+const char* SKY_MAIN = R"(
 in vec2 vNdc;
 uniform mat4 uInvViewProj;
-uniform vec3 uSun;
 uniform float uExposure, uGamma;
 out vec4 fragColor;
 void main() {
     vec4 a = uInvViewProj * vec4(vNdc, -1.0, 1.0), b = uInvViewProj * vec4(vNdc, 1.0, 1.0);
     vec3 d = normalize(b.xyz / b.w - a.xyz / a.w);
-    float up = d.y;
-    vec3 c = mix(vec3(0.62, 0.72, 0.86), vec3(0.22, 0.42, 0.78), clamp(up, 0.0, 1.0));
-    c = mix(c, vec3(0.35, 0.36, 0.38), clamp(-up * 4.0, 0.0, 1.0));
-    c += vec3(1.0, 0.9, 0.7) * pow(max(dot(d, uSun), 0.0), 600.0) * 2.0;
-    fragColor = vec4(pow(c * uExposure, vec3(1.0 / uGamma)), 1.0);
+    vec3 c = an_skyColor(vec3(d.x, -d.z, d.y));   // (Forma's sky, Z up)
+    fragColor = vec4(pow(pow(c, vec3(2.2)) * uExposure, vec3(1.0 / (2.2 * uGamma))), 1.0);
 }
 )";
+std::string skyFragmentSource() {
+    return std::string("#version 330 core\n") + animus::shading::glslEnvironment() + animus::shading::glslSky() + SKY_MAIN;
+}
 
 const char* FLOOR_VS = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
@@ -680,7 +574,7 @@ GpuModel::~GpuModel() {
 }
 
 bool Renderer::init() {
-    skyProg_ = tryProgram(SKY_VS, SKY_FS);
+    skyProg_ = tryProgram(SKY_VS, skyFragmentSource());
     floorProg_ = tryProgram(FLOOR_VS, FLOOR_FS);
     panelProg_ = tryProgram(PANEL_VS, PANEL_FS);
     mirrorProg_ = tryProgram(MIRROR_VS, MIRROR_FS);
@@ -773,7 +667,7 @@ GLuint Renderer::program(const std::string& surface) {
     if (it != programs_.end()) return it->second;
     if (broken_.count(surface)) return programs_[""];
     std::string log;
-    const std::string fs = std::string(MESH_FS_HEAD) + (surface.empty() ? MESH_FS_PLAIN : "#line 1\n" + surface + "\n") + MESH_FS_TAIL;
+    const std::string fs = meshFragmentSource(surface);
     const GLuint p = tryProgram(meshVertexSource(surface), fs, &log);
     if (!p) {
         if (surface.empty()) {
@@ -930,19 +824,64 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
     return g;
 }
 
-void Renderer::setLights(const std::vector<ModelLight>& lights) {
+void Renderer::setLights(const std::vector<ModelLight>& lights, const ModelSky& sky) {
     lights_.clear();
-    sun_ = normalize(vec3(0.35f, 0.85f, 0.4f));
+    sky_ = sky;
+    animus::RenderStyle style;   // (the level's sun as Forma places it, else Forma's own; Y up here)
+    style.sunAzimuth = sky.azimuth, style.sunAltitude = sky.altitude;
+    const animus::Vec3 fs = style.sunDirection();
+    sun_ = normalize(vec3(float(fs.x), float(fs.z), float(-fs.y)));
     for (const ModelLight& l : lights)
-        if (l.kind != ModelLight::Directional && lights_.size() < 8) lights_.push_back(l);
-        else if (l.kind == ModelLight::Directional) sun_ = normalize(vec3(l.pos.x - l.target.x, l.pos.y - l.target.y, l.pos.z - l.target.z));
+        if (l.kind != ModelLight::Directional) lights_.push_back(l);
+        else sun_ = normalize(vec3(l.pos.x - l.target.x, l.pos.y - l.target.y, l.pos.z - l.target.z));
     levelLights_ = lights_;
+    updateShading();
 }
 
 void Renderer::addLights(const std::vector<ModelLight>& lights) {
     lights_ = levelLights_;
-    for (const ModelLight& l : lights)   // (the nearest first would be better; there are rarely many)
-        if (lights_.size() < 8 && l.kind != ModelLight::Directional) lights_.push_back(l);
+    for (const ModelLight& l : lights)   // (the strongest are taken: updateShading)
+        if (l.kind != ModelLight::Directional) lights_.push_back(l);
+    updateShading();
+}
+
+// the sun, the sky and the lights in Forma's coordinates (Z up), as the shared shading takes them
+void Renderer::updateShading() {
+    namespace sh = animus::shading;
+    auto zUp = [](float x, float y, float z) { return animus::Vec3(x, -z, y); };
+    const animus::RenderStyle style;   // (the horizon's colour: Forma's, which its files don't keep)
+    const animus::Color skyC(sky_.sky[0], sky_.sky[1], sky_.sky[2]), groundC(sky_.ground[0], sky_.ground[1], sky_.ground[2]);
+    env_ = sh::environment(sky_.sun, zUp(sun_.x, sun_.y, sun_.z).normalized(), sky_.intensity, skyC, style.horizonColor, groundC);
+    std::vector<sh::Light> ls;
+    for (const ModelLight& l : lights_) {
+        sh::Light o;
+        o.kind = l.kind == ModelLight::Spot ? sh::Light::Spot : sh::Light::Point;
+        o.pos = zUp(l.pos.x, l.pos.y, l.pos.z);
+        o.aim = zUp(l.target.x, l.target.y, l.target.z) - o.pos;
+        o.color = animus::Color(l.color[0], l.color[1], l.color[2]);
+        o.intensity = l.intensity, o.range = l.range, o.coneAngle = l.cone, o.softness = l.softness;
+        ls.push_back(o);
+    }
+    lightU_ = sh::packLights(std::move(ls));
+}
+
+void Renderer::setShading(GLuint p) {
+    auto v3 = [&](const char* name, const animus::Vec3& v) { glUniform3f(glGetUniformLocation(p, name), float(v.x), float(v.y), float(v.z)); };
+    v3("uLight", env_.light);
+    glUniform1i(glGetUniformLocation(p, "uSunOn"), env_.sunOn ? 1 : 0);
+    v3("uSunColor", env_.sunColor);
+    v3("uSkyAmbient", env_.skyAmbient);
+    v3("uGroundAmbient", env_.groundAmbient);
+    v3("uEnvSky", env_.envSky);
+    v3("uEnvHorizon", env_.envHorizon);
+    v3("uEnvGround", env_.envGround);
+    glUniform1i(glGetUniformLocation(p, "uLightCount"), lightU_.count);
+    if (lightU_.count <= 0) return;
+    glUniform3fv(glGetUniformLocation(p, "uLightPos"), lightU_.count, lightU_.pos);
+    glUniform3fv(glGetUniformLocation(p, "uLightDir"), lightU_.count, lightU_.dir);
+    glUniform3fv(glGetUniformLocation(p, "uLightColor"), lightU_.count, lightU_.color);
+    glUniform3fv(glGetUniformLocation(p, "uLightParam"), lightU_.count, lightU_.param);
+    glUniform1fv(glGetUniformLocation(p, "uLightInner"), lightU_.count, lightU_.inner);
 }
 
 void Renderer::beginShadow(vec3 focus, float radius) {
@@ -1025,7 +964,7 @@ void Renderer::sky() {
     glDepthMask(GL_FALSE);
     glUseProgram(skyProg_);
     setMat(skyProg_, "uInvViewProj", inverse(v_.proj * v_.view));
-    glUniform3f(glGetUniformLocation(skyProg_, "uSun"), sun_.x, sun_.y, sun_.z);
+    setShading(skyProg_);
     glUniform1f(glGetUniformLocation(skyProg_, "uExposure"), look.exposure);
     glUniform1f(glGetUniformLocation(skyProg_, "uGamma"), look.gamma);
     glBindVertexArray(emptyVao_);
@@ -1227,7 +1166,7 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                 glActiveTexture(GL_TEXTURE12);
                 glBindTexture(GL_TEXTURE_2D, masked ? g.maskIndex : white_);
                 glUniform1i(glGetUniformLocation(p, "uMaskIndex"), 12);
-                glUniform1f(glGetUniformLocation(p, "uMask"), masked ? 1.0f : 0.0f);
+                glUniform1i(glGetUniformLocation(p, "uMask"), masked ? 1 : 0);
                 glUniform1f(glGetUniformLocation(p, "uMaskColour"), masked && b.maskColour ? 1.0f : 0.0f);
                 glUniform4f(glGetUniformLocation(p, "uHasMaps"), pm[0] ? 1.0f : 0.0f, pm[1] ? 1.0f : 0.0f, pm[2] ? 1.0f : 0.0f, pm[3] ? 1.0f : 0.0f);
                 glUniform4f(glGetUniformLocation(p, "uPbr"), m ? m->metallic : 0.0f, m ? m->roughness : 0.7f, m ? m->normalStrength : 1.0f,
@@ -1251,31 +1190,19 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                 }
             }
             glUniform3f(glGetUniformLocation(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
-            glUniform3f(glGetUniformLocation(p, "uSun"), sun_.x, sun_.y, sun_.z);
+            if (!shadowPass_) setShading(p);
             glUniform1f(glGetUniformLocation(p, "uAlpha"), st.alpha);
             glUniform1f(glGetUniformLocation(p, "uFarCut"), b.farCut);
             glUniform1f(glGetUniformLocation(p, "uFlipFacing"), v_.flipped ? 1.0f : 0.0f);
-            float lp[32] = {}, lc[32] = {}, ld[32] = {};
-            for (size_t i = 0; i < lights_.size(); ++i) {
-                const ModelLight& l = lights_[i];
-                lp[i * 4] = l.pos.x, lp[i * 4 + 1] = l.pos.y, lp[i * 4 + 2] = l.pos.z, lp[i * 4 + 3] = l.range;
-                lc[i * 4] = l.color[0], lc[i * 4 + 1] = l.color[1], lc[i * 4 + 2] = l.color[2], lc[i * 4 + 3] = l.intensity;
-                const vec3 d = normalize(vec3(l.target.x - l.pos.x, l.target.y - l.pos.y, l.target.z - l.pos.z) + vec3(0, 0, 1e-6f));
-                ld[i * 4] = d.x, ld[i * 4 + 1] = d.y, ld[i * 4 + 2] = d.z;
-                ld[i * 4 + 3] = l.kind == ModelLight::Spot ? std::cos(l.cone * 0.5f * 3.14159265f / 180) : -2.0f;
-            }
-            glUniformMatrix4fv(glGetUniformLocation(p, "uLightPos"), 2, GL_FALSE, lp);
-            glUniformMatrix4fv(glGetUniformLocation(p, "uLightColor"), 2, GL_FALSE, lc);
-            glUniformMatrix4fv(glGetUniformLocation(p, "uLightDir"), 2, GL_FALSE, ld);
             if (!shadowPass_) {
                 bindShadow(p, 5);
                 glUniform1f(glGetUniformLocation(p, "uExposure"), look.exposure);
                 glUniform1f(glGetUniformLocation(p, "uGamma"), look.gamma);
-                glUniform1f(glGetUniformLocation(p, "uFull"), look.full ? 1.0f : 0.0f);
+                // Forma's look: plain unless the material asks for more (simple lighting: plain everything)
+                glUniform1f(glGetUniformLocation(p, "uPlain"), m && m->pbr && look.full ? 0.0f : 1.0f);
                 glUniform1f(glGetUniformLocation(p, "uFog"), look.fog ? 1.0f : 0.0f);
                 glUniform1f(glGetUniformLocation(p, "uSoft"), look.soft ? 1.0f : 0.0f);
             }
-            glUniform1f(glGetUniformLocation(p, "uLights"), float(lights_.size()));
             const bool blended = clear || b.layer;   // (a layer lies exactly on its surface: the depth test is LEQUAL)
             if (blended) {
                 glEnable(GL_BLEND);

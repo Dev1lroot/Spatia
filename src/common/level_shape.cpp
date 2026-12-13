@@ -17,6 +17,7 @@ bool staticLevel(const WorldEntities& ents, const Files& files, Model&& full, Mo
     shown = Model();
     shown.materials = full.materials;
     shown.lights = full.lights;
+    shown.sky = full.sky;
     shown.spawns = full.spawns;
     shown.water = full.water;
     std::set<forma::Id> partInstances;

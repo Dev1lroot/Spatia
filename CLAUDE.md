@@ -45,12 +45,15 @@ count. A new limit is applied to what is already there (Host::recheck).
 
 ## Animus is shared with Forma
 
-Forma's geometry kernel and the physics are Animus (../Animus, its own repository: src/core, src/physics), built into
+Forma's geometry kernel, the physics and the shading are Animus (../Animus, its own repository: src/core,
+src/physics, src/render), built into
 Spatia from beside it (or fetched) and into Forma the same way. Change it there, for both: run its tests
 (`../Animus/build.sh test`), and build and test Forma and Spatia after a change. It is in `namespace animus`
 (`forma::` still reaches it); declare its types ahead in `namespace animus`, with core/Animus.h included. The host's
 physics (server/physics.cpp) only says what Spatia's props, players and parts are to Animus' PhysicsEngine; what
-bodies do (shapes, rolling, water, throws) belongs in Animus, so that Forma's Game Mode does the same.
+bodies do (shapes, rolling, water, throws) belongs in Animus, so that Forma's Game Mode does the same. Likewise how
+a surface is lit (render/Shading.h: Forma's look): client/render.cpp only adds Spatia's own (skinning, exposure, fog,
+baked shadows, its shadow map) around those chunks, so models look in Spatia as they do in Forma.
 
 ## Engine code is Strata's
 

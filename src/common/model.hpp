@@ -44,6 +44,8 @@ struct ModelMaterial {
     bool blend = false, cutout = false;   // see-through (blended), or holes by its texture's alpha
     bool foliage = false;                 // (Forma's) shaded as facing up from either side: baked grass, lit as its ground
     bool surfaceOnly = false;             // (Forma's) only what its surface makes: never drawn over a face as paint
+    bool pbr = false;                     // (Forma's advanced(): maps, a surface, cut-outs or PBR asked for) shaded physically
+                                          // based; else the plain look (Animus' render/Shading.h), as Forma draws it
     // how its picture and its colour make its base: -1 the picture times the colour (glTF, FBX); 0 .. 1 (Forma's) the
     // colour mixed towards the picture (1: the picture alone, its colour only its average)
     float baseStrength = -1;
@@ -164,6 +166,7 @@ struct ModelLight {
     V3 pos, target;
     float color[3] = {1, 0.95f, 0.85f};
     float intensity = 3, range = 15, cone = 50;
+    float softness = 0.3f;   // a spot: 0 a hard edge .. 1 fading from its middle
 };
 
 // The 15 visemes (Oculus' / VRChat's order): what a mouth shows for a sound. A pose carries how much of each.
@@ -287,6 +290,14 @@ struct AvatarConfig {
     std::vector<AvatarPose> poses;                   // "poses": its own, in the pose menu after the built-in ones
 };
 
+// a level's sun and sky (Forma's render style, its file's "view"."style"): as Forma shows it
+struct ModelSky {
+    bool set = false;                  // (the file said; else Forma's defaults)
+    bool sun = true;
+    float azimuth = 207, altitude = 48, intensity = 1;   // degrees clockwise from north (+Y), above the horizon
+    float sky[3] = {166 / 255.f, 205 / 255.f, 236 / 255.f}, ground[3] = {206 / 255.f, 202 / 255.f, 190 / 255.f};
+};
+
 struct Model {
     std::vector<ModelMaterial> materials;
     std::vector<ModelBatch> batches;
@@ -295,6 +306,7 @@ struct Model {
     std::vector<std::string> morphs;   // its morph targets' names
     std::vector<std::vector<uint8_t>> extraTextures;   // pictures its avatar's choices swap in (image files' bytes)
     std::vector<ModelLight> lights;
+    ModelSky sky;
     std::vector<ModelSpawn> spawns;                  // (a level's: Forma's spawn points)
     std::vector<ModelWater> water;                   // (a level's: Forma's func_water, at most 64)
     // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's

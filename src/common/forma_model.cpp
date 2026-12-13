@@ -460,6 +460,10 @@ ModelMaterial readMaterial(const json& o) {
                 }
             if (mt.shaderProps.size() < 64) mt.shaderProps[k] = a;
         }
+    bool anyMap = false;   // (any of its maps with a picture, used or not: as Forma's Material::advanced())
+    if (const json& maps = at(o, "maps"); maps.is_object())
+        for (const auto& [k, m] : maps.items()) anyMap = anyMap || (m.is_object() && at(m, "texture").is_object());
+    mt.pbr = flag(o, "pbr") || anyMap || mt.surface.any() || mt.cutout || (mt.shaderOn && !mt.shader.empty());
     return mt;
 }
 
@@ -1177,9 +1181,26 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             l.intensity = float(dbl(oj, "intensity", 3));
             l.range = float(dbl(oj, "range", 15));
             l.cone = float(dbl(oj, "coneAngle", 50));
+            l.softness = float(std::clamp(dbl(oj, "softness", 0.3), 0.0, 1.0));
             out.lights.push_back(l);
         }
     if (bakedSun) out.lights.push_back(*bakedSun);   // (last: the sun the shadows were baked for is the level's)
+    if (const json& st = at(at(root, "view"), "style"); st.is_object() && !st.empty()) {   // its sun and sky, as Forma shows them
+        out.sky.set = true;
+        if (const json& on = at(st, "sun"); on.is_boolean()) out.sky.sun = on.get<bool>();
+        out.sky.azimuth = float(std::clamp(dbl(st, "sunAzimuth", 207), -720.0, 720.0));
+        out.sky.altitude = float(std::clamp(dbl(st, "sunAltitude", 48), -90.0, 90.0));
+        out.sky.intensity = float(std::clamp(dbl(st, "sunIntensity", 1), 0.0, 10.0));
+        auto colour = [&](const char* key, float* c) {
+            if (auto j = st.find(key); j != st.end() && j->is_array() && j->size() >= 3)
+                for (size_t i = 0; i < 3; ++i) {
+                    double v;
+                    if (num((*j)[i], v)) c[i] = float(std::clamp(v, 0.0, 1.0));
+                }
+        };
+        colour("skyColor", out.sky.sky);
+        colour("groundColor", out.sky.ground);
+    }
     // an avatar's menu and wiring, kept in the file (the same keys as a package's avatar.json)
     if (const json& av = at(root, "avatar"); av.is_object() && !statsOnly) applyAvatarJson(av.dump(), {}, out);
     if (!statsOnly) findVisemes(out);

@@ -1,6 +1,7 @@
 // Headless tests: Forma models read as Spatia reads them, the host's rules, and whole sessions between a host and
 // players over the loopback (joining, the password, signatures, avatars and props sent and checked, blocking, kicks
 // and bans). Each run keeps its data in a folder of its own (SPATIA_DATA).
+#include "render/Shading.h"
 #include "client/avatar_script.hpp"
 #include "client/lipsync.hpp"
 #include "client/session.hpp"
@@ -248,6 +249,43 @@ static void testModels() {
 
 // Forma's Texture Brush paint (a face's mask, Animus/src/core/PaintMask.h) read by both readers, as layers over the
 // face: a material's (its slot and those below it) and the colour's, over the mask's pages and their index
+// Forma's look (Animus' render/Shading.h): a level's sun and sky, which materials are physically based, its lights
+static void testFormaLook() {
+    std::string err;
+    nlohmann::json j = {{"format", "Forma"},
+                        {"vertices", {{-5, -5, 0}, {5, -5, 0}, {5, 5, 0}}},
+                        {"faces", {{{"outer", {0, 1, 2}}}}},
+                        {"materials", {{{"name", "Plain"}}, {{"name", "Shiny"}, {"pbr", true}}, {{"name", "Cut"}, {"cutout", true}}}},
+                        {"objects", {{{"kind", "spot"}, {"pos", {0, 0, 3}}, {"target", {0, 0, 0}}, {"softness", 0.7}, {"intensity", 2}}}},
+                        {"view", {{"style", {{"sun", true}, {"sunAzimuth", 90}, {"sunAltitude", 30}, {"sunIntensity", 99},
+                                             {"skyColor", {0.1, 0.2, 0.3, 1}}, {"groundColor", {0.4, 0.5, 7, 1}}}}}}};
+    const std::string s = j.dump();
+    Model r;
+    CHECK(loadForma({s.begin(), s.end()}, r, err));
+    CHECK(r.materials.size() == 3 && !r.materials[0].pbr && r.materials[1].pbr && r.materials[2].pbr);
+    CHECK(r.lights.size() == 1 && r.lights[0].kind == ModelLight::Spot && std::fabs(r.lights[0].softness - 0.7f) < 1e-6f);
+    CHECK(r.sky.set && r.sky.sun && r.sky.azimuth == 90 && r.sky.altitude == 30);
+    CHECK(r.sky.intensity == 10 && std::fabs(r.sky.sky[2] - 0.3f) < 1e-6f && r.sky.ground[2] == 1);   // (capped)
+    // no style: Forma's own sun and sky
+    j.erase("view");
+    const std::string s2 = j.dump();
+    Model r2;
+    CHECK(loadForma({s2.begin(), s2.end()}, r2, err) && !r2.sky.set && r2.sky.azimuth == 207);
+    // the lights as the shaders take them: the strongest first, a spot's cone and edge
+    namespace sh = animus::shading;
+    std::vector<sh::Light> ls(sh::kMaxLights + 3);
+    for (size_t i = 0; i < ls.size(); ++i) ls[i].intensity = double(i + 1);
+    ls[0].kind = sh::Light::Spot, ls[0].coneAngle = 60, ls[0].softness = 0.5, ls[0].intensity = 1000, ls[0].aim = animus::Vec3(0, 0, -2);
+    const sh::LightUniforms u = sh::packLights(ls);
+    CHECK(u.count == sh::kMaxLights && u.color[0] > 999 && u.param[0] == 1);
+    CHECK(std::fabs(u.param[2] - std::cos(30 * 3.14159265 / 180)) < 1e-5 && std::fabs(u.inner[0] - std::cos(15 * 3.14159265 / 180)) < 1e-5);
+    CHECK(std::fabs(u.dir[2] - 1) < 1e-6);   // (towards the light)
+    // the sun: warm and dim when low, gone below the horizon; the sky dims with it
+    const sh::Environment noon = sh::environment(true, animus::Vec3(0, 0, 1), 1, {}, {}, {});
+    const sh::Environment night = sh::environment(true, animus::Vec3(0, 0.99, -0.14).normalized(), 1, {}, {}, {});
+    CHECK(noon.sunColor.x > 0.5 && night.sunColor.length() < 1e-9 && night.envSky.x < noon.envSky.x);
+}
+
 static void testFormaMasks() {
     // a tile: the material in slot 0 over its left half, red paint on one texel
     Image img;
@@ -2314,6 +2352,7 @@ int main() {
     testMadeProps();
     testLipsync();
     testModels();
+    testFormaLook();
     testFormaMasks();
     testPolicy();
     testSessions();

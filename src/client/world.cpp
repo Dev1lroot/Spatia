@@ -134,7 +134,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
             for (int j = i0; j <= i1; ++j) cells_[size_t(k) * size_t(nx_) + size_t(j)].push_back(i);
     }
     const float cx = (mn[0] <= 0 && mx[0] >= 0) ? 0 : (mn[0] + mx[0]) / 2, cz = (mn[1] <= 0 && mx[1] >= 0) ? 0 : (mn[1] + mx[1]) / 2;
-    if (!asProp) r.setLights(shown.lights);
+    if (!asProp) r.setLights(shown.lights, shown.sky);
     if (!asProp && !std::getenv("SPATIA_NO_LOD")) chunkModel(shown);   // (drawn by chunks: those out of view, and far detail, left out)
     gpu_ = r.upload(std::move(shown));
     // its entities' parts, each drawn on its own, where its entity's pose puts it

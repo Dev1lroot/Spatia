@@ -9,6 +9,7 @@
 #include "common/model.hpp"
 #include "engine/gl.hpp"
 #include "engine/math.hpp"
+#include "render/Shading.h"
 #include <map>
 #include <memory>
 #include <string>
@@ -114,7 +115,7 @@ public:
     // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
     void mirror(GLuint tex, const mat4& xf, Round rd = {});
     const View& view() const { return v_; }
-    void setLights(const std::vector<ModelLight>& lights);
+    void setLights(const std::vector<ModelLight>& lights, const ModelSky& sky = {});   // (a level's: and its sun and sky)
     void addLights(const std::vector<ModelLight>& lights);   // (after the level's: avatars' own, this frame)
     // the sun's shadows: what is drawn between begin and end is drawn into its shadow map (around focus, radius
     // metres), not the view; then every draw after is shaded by it
@@ -151,6 +152,11 @@ private:
     int failed_ = 0;
     vec3 sun_ = normalize(vec3(0.35f, 0.85f, 0.4f));
     std::vector<ModelLight> lights_, levelLights_;
+    ModelSky sky_;
+    animus::shading::Environment env_;        // the sun and the sky, as Forma's (Z up)
+    animus::shading::LightUniforms lightU_;   // lights_, as the shared shading takes them (Z up)
+    void updateShading();
+    void setShading(GLuint prog);             // env_ and lightU_ to a program's uniforms
     GLuint shadowFbo_ = 0, shadowTex_ = 0, shadowDepth_ = 0, shadowProg_ = 0;
     int shadowSize_ = 2048;
     mat4 shadowVP_;
