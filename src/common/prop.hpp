@@ -3,6 +3,9 @@
 // in it; how it is drawn, as avatar.json: "scale", "rotate", "materials"), the model, its textures, and:
 //   "physics": { "mass": kg, "friction": 0..1, "bounce": 0..1, "gravity": true }   it falls, is thrown, bounces, slides
 //   "grab": false                     only its owner (or the host) moves it
+//   "physics": { ..., "collision": true }   it lands on other props that collide, and players bump into it
+//   "wand": true                      the phys wand: held, what its tip points at is given its holder's physics
+//                                     (mass, gravity, collision), the host willing (Abilities::physWand)
 //   "pen": true                       a 3D pen: held, its tip (-Z end) draws lines in the air, its back (+Z) rubs them out
 //   "camera": true                    a camera: held, it takes pictures and recordings through its lens (its -Z: the
 //                                     view from its box's front, CAMERA_LENS_* below), for its holder
@@ -26,6 +29,8 @@ struct PropConfig {
     bool grab = true;
     bool camera = false;
     bool pen = false;
+    bool wand = false;
+    bool collide = false;   // (physics "collision": others land on it, players bump into it)
     float scale = 1;
 };
 
@@ -46,6 +51,9 @@ std::vector<uint8_t> photoProp(const Image& picture, float width);
 std::vector<uint8_t> cameraProp();
 // the game's own 3D pen ("pen": true): a slim body along Z, a point ahead (-Z), an eraser behind (+Z)
 std::vector<uint8_t> penProp();
+// the game's own phys wand ("wand": true): a slim rod along Z, a glowing tip ahead (-Z)
+std::vector<uint8_t> wandProp();
+constexpr float WAND_TIP_Z = -0.16f;
 
 // a .prop's config, the .forma whose entities move (empty: none), and its scripts (name, code). False: not a .prop
 bool readProp(const std::vector<uint8_t>& bytes, PropConfig& cfg, std::vector<uint8_t>& forma, std::vector<std::pair<std::string, std::string>>& scripts);

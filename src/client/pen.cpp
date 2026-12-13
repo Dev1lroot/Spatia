@@ -190,7 +190,7 @@ void App::updatePen(double) {
     };
     // what is pressed: draw (the desktop's click, VR's trigger), rub out (the desktop's right button)
     bool draw = false, erase = false;
-    const bool menuOpen = std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; });
+    const bool menuOpen = menusOpen();
     if (h >= 0 && !menuOpen) {
         if (desktop) {
             draw = captured_ && glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;

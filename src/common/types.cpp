@@ -122,6 +122,9 @@ void Policy::write(Writer& w) const {
     w.u8(mirrors);
     w.u8(browsers);
     w.u8(pens);
+    w.u8(editor);
+    w.u8(physWand);
+    w.u8(interact);
 }
 
 bool Policy::read(Reader& r) {
@@ -146,6 +149,9 @@ bool Policy::read(Reader& r) {
     p.mirrors = r.u8() != 0;
     p.browsers = r.u8() != 0;
     p.pens = r.u8() != 0;
+    p.editor = r.u8() != 0;
+    p.physWand = r.u8() != 0;
+    p.interact = r.u8() != 0;
     if (!r.ok) return false;
     *this = p;
     return true;
@@ -169,6 +175,22 @@ std::string checkAvatar(const Policy& p, const ModelStats& s) {
     if (s.triangles > p.maxAvatarTriangles)
         return over("the avatar's", std::to_string(s.triangles) + " triangles", std::to_string(p.maxAvatarTriangles));
     return "";
+}
+
+Abilities Abilities::unlimited() {
+    Abilities a;
+    a.maxProps = 1000, a.maxPropTriangles = 10000000, a.maxPropSize = {1000, 1000, 1000};
+    a.mirrors = a.browsers = a.pens = a.editor = a.physWand = true;
+    return a;
+}
+
+void Abilities::applyTo(Policy& p) const {
+    // (interact apart: off, they keep what they have up, and the host turns down whatever they would do with it)
+    p.interact = interact;
+    p.props = props;
+    p.maxPropsPerPlayer = maxProps, p.maxPropTriangles = maxPropTriangles, p.maxPropSize = maxPropSize;
+    p.mirrors = mirrors, p.browsers = browsers, p.pens = pens;
+    p.editor = editor, p.physWand = physWand;
 }
 
 std::string checkProp(const Policy& p, const ModelStats& s, float scale) {

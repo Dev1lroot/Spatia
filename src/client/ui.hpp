@@ -103,6 +103,7 @@ public:
     float vrWidth = 0.9f, vrScale = 1;
     bool open = true, placed = false, closable = true, resizable = true;
     bool frameless = false;     // no title bar, no frame, see-through: an overlay (the characters' screen)
+    bool tool = false;          // a tool's (the editor's): open beside the game, the mouse still looks; closeAll leaves it
     float userW = 0, userH = 0;   // the size its player dragged it to (0: as it asks)
     GLuint texture() const { return tex_; }
     // the picture made again for this frame: bound for drawing into, w x h
@@ -147,6 +148,7 @@ public:
     int resizing(const std::string& id) const { return sizeWin_ == id ? sizeEdges_ : 0; }
     bool holding() const { return !dragWin_.empty() || !sizeWin_.empty(); }
     static constexpr float EDGE = 8;   // (how near an edge sizes it, pixels)
+    static constexpr float SCROLLBAR = 24;   // (the room kept on the right for the scrollbar, the edge beside it)
     float titleH() const;
 
     void heading(const std::string& s);

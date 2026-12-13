@@ -38,6 +38,7 @@ public:
         ModelStats avatar;
         int props = 0;
         bool admin = false;
+        Abilities abilities;   // (what they may do now: the admin's, unlimited)
     };
     struct PropInfo {
         uint32_t id, owner;
@@ -75,6 +76,13 @@ public:
     std::vector<PropInfo> props() const;
     // the player with this signature is the admin (the hosting player): they may remove anyone's props
     void setAdmin(const std::string& uuid) { adminUuid_ = uuid; }
+    // what each player may do (by signature): as set for them, else the defaults; the admin anything. Changed: applied
+    // at once to what they have up (Host::recheck), and they are told (their policy)
+    Abilities abilitiesOf(const std::string& uuid) const;
+    Policy policyFor(const std::string& uuid) const;   // (the world's, their abilities in it)
+    void setDefaultAbilities(const Abilities& a);
+    void setAbilities(const std::string& uuid, const std::string& name, const Abilities& a);
+    void forgetAbilities(const std::string& uuid);     // (back to the defaults)
 
     std::function<void(const std::string&)> log;  // what happens (joins, kicks, refusals ...)
     std::string bansFile;                         // ("" = the data folder's bans.json; tests use their own)
@@ -159,6 +167,9 @@ private:
     void introduce(Peer& to, const Peer& who);       // PeerJoin, its avatar, its pose, its props
     void hideFrom(Peer& to, const Peer& who);        // PeerLeave, its props gone
     void sendProp(Peer& to, const Prop& pr);
+    void sendPhysics(Peer* to, const Prop& pr);   // (to null: all who see its owner)
+    void sendPolicy(Peer& p);
+    Abilities ownerAbilities(uint32_t owner) const;
     void toAll(Msg t, const Writer& w, const Peer* about = nullptr, const Peer* except = nullptr);   // (about: only those who see them)
     bool inUse(const std::string& hash) const;
     void recheck();

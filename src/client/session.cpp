@@ -331,6 +331,15 @@ void Session::handle(const Packet& pk, double now) {
         want(p.hash);
         break;
     }
+    case Msg::PropPhysics: {
+        const uint32_t id = r.u32();
+        const float mass = r.f32();
+        const uint8_t flags = r.u8();
+        auto it = props.find(id);
+        if (!r.ok || it == props.end()) break;
+        it->second.mass = std::isfinite(mass) ? mass : 1, it->second.gravity = flags & 1, it->second.collide = (flags & 2) != 0;
+        break;
+    }
     case Msg::PropRejected: {
         const uint32_t req = r.u32();
         const std::string why = r.str(512);
@@ -473,6 +482,15 @@ uint32_t Session::placeProp(const std::vector<uint8_t>& forma, const Transform& 
     writeTransform(w, xf);
     conn_->send(Msg::PropPlace, w);
     return req;
+}
+
+void Session::setPropPhysics(uint32_t id, float mass, bool gravity, bool collide) {
+    if (!conn_) return;
+    Writer w;
+    w.u32(id);
+    w.f32(mass);
+    w.u8(uint8_t((gravity ? 1 : 0) | (collide ? 2 : 0)));
+    conn_->send(Msg::PropPhysics, w);
 }
 
 void Session::moveProp(uint32_t id, const Transform& xf, int hand) {

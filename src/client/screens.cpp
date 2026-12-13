@@ -8,6 +8,7 @@
 #include "client/app.hpp"
 #include "client/binds.hpp"
 #include "common/pack_check.hpp"
+#include "common/primitives.hpp"
 #include "common/quick_ring.hpp"
 #include "engine/voice.hpp"
 #include <GLFW/glfw3.h>
@@ -499,14 +500,13 @@ void App::buildWindows() {
 
     // ---- hosting: the port, the password, the level and the limits ----
     static double avMinCm = 0, avMaxCm = 0;
-    static double maxPlayers = 0, avMb = 0, avTris = 0, prMb = 0, prTris = 0, prL = 0, prW = 0, prH = 0, prCount = 0;
+    static double maxPlayers = 0, avMb = 0, avTris = 0, prMb = 0;
     static bool hostInit = false;
     auto policyEditor = [&](Gui& g, Policy& p) {
         if (!hostInit) {
             maxPlayers = p.maxPlayers, avMb = double(p.maxAvatarBytes) / (1 << 20), avTris = p.maxAvatarTriangles;
             avMinCm = p.minAvatarCm, avMaxCm = p.maxAvatarCm;
-            prMb = double(p.maxPropBytes) / (1 << 20), prTris = p.maxPropTriangles;
-            prL = p.maxPropSize.z, prW = p.maxPropSize.x, prH = p.maxPropSize.y, prCount = p.maxPropsPerPlayer;
+            prMb = double(p.maxPropBytes) / (1 << 20);
             hostInit = true;
         }
         g.heading("Avatars");
@@ -522,39 +522,24 @@ void App::buildWindows() {
         g.number("avmax", avMaxCm, 10, 2000);
         g.endRow();
         g.heading("Models players place");
-        g.check("Players may place models", p.props);
         g.row(2);
         g.label("Largest file (MB)", theme::dim);
         g.number("prmb", prMb, 0.1, 512, 1);
-        g.label("Most triangles", theme::dim);
-        g.number("prtris", prTris, 12, 10000000);
-        g.label("Size L x W x H (m)", theme::dim);
         g.endRow();
-        g.row(3);
-        g.number("prl", prL, 0.01, 1000, 2);
-        g.number("prw", prW, 0.01, 1000, 2);
-        g.number("prh", prH, 0.01, 1000, 2);
-        g.endRow();
-        g.row(2);
-        g.label("Models each player", theme::dim);
-        g.number("prcount", prCount, 0, 1000);
-        g.endRow();
+        g.note("How many models each player may place, how big, and what they may use (mirrors, browsers, pens, the "
+               "editor, the phys wand) is set for each player: Menu > Players.", theme::dim);
         g.heading("Everyone's");
         g.check("Models' own shaders run (Forma custom shaders)", p.customShaders);
         g.check("Avatars' own scripts run (sandboxed JavaScript)", p.avatarScripts);
         g.check("Props' scripts run (on the host: buttons, lids)", p.propScripts);
         g.check("Players may put up screens for everyone", p.screens);
-        g.check("Mirrors (anyone's, their own too)", p.mirrors);
-        g.check("Browsers (anyone's, their own too)", p.browsers);
-        g.check("3D pens (drawing in the air)", p.pens);
         g.row(2);
         g.label("Most players", theme::dim);
         g.number("maxp", maxPlayers, 1, 256);
         g.endRow();
         p.maxPlayers = uint32_t(maxPlayers), p.maxAvatarBytes = uint64_t(avMb * (1 << 20)), p.maxAvatarTriangles = uint32_t(avTris);
         p.minAvatarCm = float(std::min(avMinCm, avMaxCm)), p.maxAvatarCm = float(std::max(avMinCm, avMaxCm));
-        p.maxPropBytes = uint64_t(prMb * (1 << 20)), p.maxPropTriangles = uint32_t(prTris);
-        p.maxPropSize = {float(prW), float(prH), float(prL)}, p.maxPropsPerPlayer = uint32_t(prCount);
+        p.maxPropBytes = uint64_t(prMb * (1 << 20));
     };
     // ---- joining ----
     static LanScanner lan;
@@ -1070,12 +1055,12 @@ void App::buildWindows() {
     // ---- in the world: the menu ----
     draw("menu", "Menu", 520, 400, [&](Gui& g) {
         g.heading(session.serverName.empty() ? "Spatia" : session.serverName);
-        const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::Box, "Place"}, {Icon::Globe, "World"}, {Icon::Gear, "Settings"},
+        const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::People, "Players"}, {Icon::Globe, "World"}, {Icon::Gear, "Settings"},
                                {Icon::Chat, "Chat"}, {Icon::Power, "Quit", false, true, DANGER}});
         g.note(inVr() ? "Emotions, poses and toggles: the right controller's lower button." : "Emotions, poses and toggles: Q (P: poses). Chat: T.",
                theme::dim);
         if (k == 0) openWindow("avatarmenu");
-        if (k == 1) openWindow("place");
+        if (k == 1) openWindow("players");
         if (k == 2) openWindow("world");
         if (k == 3) openWindow("settings");
         if (k == 4) openWindow("chat");
@@ -1087,106 +1072,6 @@ void App::buildWindows() {
         if (k == 0) closeWindow("avatarmenu"), openAvatars(AvatarFor::World, me ? me->id : "");
         if (k == 1) openWindow("avatar");
         if (k == 2) closeWindow("avatarmenu");
-        note(g);
-    });
-
-    // ---- Place: mirrors, browsers, props and models, as a grid ----
-    static std::string placeSel = "@mirror", placeSearch;
-    static float propScale = 1;
-    draw("place", "Place", 860, 760, [&](Gui& g) {
-        const Policy& pol = session.policy;
-        g.row(3);
-        g.field("search", placeSearch, false, "search");
-        if (g.iconButton(Icon::Import, "Import", 0, 0, !dialogOpen())) {
-            chooseFile("Import a prop or a model", homeDir(), library::importable(LibKind::Prop), [](const std::string& path) {
-                std::string out, err;
-                if (library::importFile(LibKind::Prop, path, out, err)) placeSel = out, relist();
-            });
-        }
-        if (g.button("Placed screens...")) openWindow("screens");
-        g.endRow();
-        struct Entry {
-            std::string key, label, sub;
-            Icon icon;
-        };
-        std::vector<Entry> cells;
-        if (placeSearch.empty()) {
-            cells.push_back({"@mirror", "Mirror", "a floating mirror", Icon::Mirror}), cells.push_back({"@browser", "Browser", "a web page", Icon::Browser});
-            cells.push_back({"@photo", "Photo", "a picture of yours", Icon::Photo}), cells.push_back({"@camera", "Camera", "photos and videos", Icon::Camera});
-            cells.push_back({"@pen", "3D Pen", "draw in the air", Icon::Pen});
-        }
-        for (const LibItem& it : listed(LibKind::Prop, cfg.assetsDir, placeSearch, now)) cells.push_back({it.path, it.name, it.builtIn ? "the game's" : "yours", Icon::Box});
-        int sel = -1;
-        for (size_t i = 0; i < cells.size(); ++i)
-            if (cells[i].key == placeSel) sel = int(i);
-        const int k = g.grid("cells", int(cells.size()), sel, 170, 200,
-                             [&](int i) {
-                                 const Entry& e = cells[size_t(i)];
-                                 Cell c{e.label, e.sub, e.icon};
-                                 if (e.key[0] != '@' && !previewError(e.key).empty()) c.sub = "can't be read", c.dim = true;
-                                 return c;
-                             },
-                             [&](int i) { return cells[size_t(i)].key[0] == '@' ? 0u : preview(cells[size_t(i)].key, i == sel); });
-        if (k >= 0) placeSel = cells[size_t(k)].key;
-        g.separator();
-        const bool screenKind = placeSel == "@mirror" || placeSel == "@browser";
-        if (placeSel == "@photo") {
-            g.note("A picture from your computer, put up for everyone: anyone may pick it up and move it (not those who blocked you, "
-                   "nor those you blocked: they don't see it). You choose it in a window only you see.", theme::dim);
-            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
-        } else if (placeSel == "@camera") {
-            g.note("A camera everyone sees. Hold it: click (VR: its hand's trigger) for a photo, hold a second to record, again to stop. "
-                   "Its screen shows what it sees (only to you). Desktop: right click turns it round.", theme::dim);
-            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
-        } else if (placeSel == "@pen") {
-            g.note("A pen anyone may pick up and draw in the air with, the lines seen by everyone. Hold it: click (VR: the trigger) "
-                   "draws with its tip; hold the right button (VR: the trigger with its back on a line) to rub out with its back; "
-                   "three quick clicks rub out all it drew. A palette of colours and widths floats beside you while you hold it "
-                   "(VR: by your other hand, touch a colour with the tip; desktop: aim at one and click).", theme::dim);
-            if (!pol.props || !pol.pens) g.note("This instance doesn't allow pens.", theme::bad);
-        } else if (screenKind) {
-            g.note("It goes up just for you. On its title bar: the eye shows it to everyone (or hides it again), the lock "
-                   "keeps its use to you, the pin keeps it from moving.", theme::dim);
-            if (!pol.screens) g.note("This instance doesn't allow screens for everyone.", theme::dim);
-            if ((placeSel == "@mirror" && !pol.mirrors) || (placeSel == "@browser" && !pol.browsers))
-                g.note(placeSel == "@mirror" ? "This instance doesn't allow mirrors." : "This instance doesn't allow browsers.", theme::bad);
-        } else {
-            if (!pol.props) g.note("This instance doesn't allow placing models.", theme::bad);
-            char lim[200];
-            std::snprintf(lim, sizeof lim, "Here: up to %s, %u triangles, %.2f x %.2f x %.2f m, %u each", humanBytes(pol.maxPropBytes).c_str(),
-                          pol.maxPropTriangles, pol.maxPropSize.z, pol.maxPropSize.x, pol.maxPropSize.y, pol.maxPropsPerPlayer);
-            g.note(lim, theme::dim);
-            g.slider("Scale", propScale, 0.05f, 4);
-        }
-        g.row(2);
-        if (g.button("Back")) closeWindow("place");
-        const bool allowed = placeSel == "@mirror" ? pol.mirrors : placeSel == "@browser" ? pol.browsers : placeSel == "@pen" ? pol.props && pol.pens : pol.props;
-        if (g.button(placeSel == "@photo" ? "Choose a picture..." : "Place it before me", sel >= 0 && allowed, theme::accent)) {
-            if (placeSel == "@photo") closeAll(), openWindow("photo");
-            else {
-                if (placeSel == "@mirror") placeScreen(ScreenKind::Mirror, false);
-                else if (placeSel == "@browser") placeScreen(ScreenKind::Browser, false);
-                else if (placeSel == "@camera") placePropBytes(cameraProp(), 1, "a camera");
-                else if (placeSel == "@pen") placePropBytes(penProp(), 1, "a pen");
-                else placeProp(placeSel, propScale);
-                closeAll();
-            }
-        }
-        g.endRow();
-        // what you placed: taken away by a click
-        std::vector<uint32_t> ids;
-        std::vector<std::string> rows;
-        for (const auto& [id, pr] : session.props)
-            if (pr.owner == session.myId) {
-                ids.push_back(id);
-                rows.push_back("#" + std::to_string(id) + "  " + humanBytes(pr.stats.bytes) + ", " + std::to_string(pr.stats.triangles) + " triangles");
-            }
-        if (!rows.empty()) {
-            g.heading("Placed by you");
-            const int r = g.list("mine", rows, -1, 3);
-            if (r >= 0) session.removeProp(ids[size_t(r)]);
-            g.note("Click one to take it away. In the world: E picks up, Delete takes away (VR: grip).", theme::dim);
-        }
         note(g);
     });
 
@@ -1210,13 +1095,16 @@ void App::buildWindows() {
                       pol.maxAvatarCm, pol.props ? "allowed" : "not allowed", pol.customShaders ? "on" : "off", pol.avatarScripts ? "on" : "off");
         g.note(lim, theme::dim);
         g.separator();
-        std::vector<Tile> t = {{Icon::People, "People"}};
+        std::vector<Tile> t = {{Icon::Screen, "Placed"}};
         if (host) t.push_back({Icon::Shield, "Settings"}), t.push_back({Icon::Globe, "Change"});
         t.push_back({Icon::Back, "Back"});
         const int k = g.tiles(t, 110, 120);
-        g.note(host ? "People: mute, block, kick, ban. Settings: limits, password, bans. Change: another world for everyone." : "People: mute, block.", theme::dim);
+        g.note(host ? "Placed: your models, the mirrors and browsers up. Settings: the world's limits, password, bans. Change: another "
+                      "world for everyone. What each player may do: Menu > Players."
+                    : "Placed: your models, the mirrors and browsers up. Players (in the menu): mute, block.",
+               theme::dim);
         const std::string picked = k >= 0 ? t[size_t(k)].label : "";
-        if (picked == "People") openWindow("players");
+        if (picked == "Placed") openWindow("screens");
         if (picked == "Settings") openWindow("admin");
         if (picked == "Change" && host) {
             worldFor = WorldFor::Change, worldSel = host->config().level, worldSearch.clear(), worldConfirm = false;
@@ -1228,7 +1116,62 @@ void App::buildWindows() {
     });
 
     static uint32_t pickedPeer = 0;
-    draw("players", "People", 560, 560, [&](Gui& g) {
+    draw("players", "Players", host ? 1480 : 560, host ? 760 : 560, [&](Gui& g) {
+        // ---- the host's: what each may do. You (unlimited, never taken from you), whoever comes next (the
+        // defaults), then each one here; a change applies at once (what is over it is taken away) and is kept ----
+        if (host) {
+            static const char* heads[] = {"Player", "Interact", "Props", "How many", "Triangles", "L (mm)", "W (mm)", "H (mm)",
+                                          "Mirrors", "Browsers", "Pens", "Editor", "Phys wand", "", ""};
+            constexpr int COLS = 15;
+            g.note("Interact off: they can only walk about (no placing, moving, pressing or drawing). Numbers: type, then Enter.", theme::dim);
+            g.row(COLS);
+            for (const char* h : heads) g.label(h, theme::dim);
+            g.endRow();
+            // one row: the checkboxes and numbers of a, changed in place (true: changed); kick and ban for a player
+            auto row = [&](const std::string& key, const std::string& name, Abilities& a, bool locked, uint32_t peer) {
+                bool changed = false;
+                g.row(COLS);
+                g.label(name, locked ? theme::accent : theme::text);
+                auto box = [&](bool& v) {
+                    bool shown = locked ? true : v;
+                    if (g.check("", shown) && !locked) v = shown, changed = true;
+                };
+                auto num = [&](const char* id, double v, double lo, double hi, auto set) {
+                    if (locked) return g.label("any", theme::dim);
+                    if (g.number(key + id, v, lo, hi)) set(v), changed = true;
+                };
+                box(a.interact);
+                box(a.props);
+                num("/count", a.maxProps, 0, 1000, [&](double v) { a.maxProps = uint32_t(v); });
+                num("/tris", a.maxPropTriangles, 12, 10000000, [&](double v) { a.maxPropTriangles = uint32_t(v); });
+                num("/l", a.maxPropSize.z * 1000, 10, 1000000, [&](double v) { a.maxPropSize.z = float(v / 1000); });
+                num("/w", a.maxPropSize.x * 1000, 10, 1000000, [&](double v) { a.maxPropSize.x = float(v / 1000); });
+                num("/h", a.maxPropSize.y * 1000, 10, 1000000, [&](double v) { a.maxPropSize.y = float(v / 1000); });
+                box(a.mirrors), box(a.browsers), box(a.pens), box(a.editor), box(a.physWand);
+                if (peer) {
+                    if (g.button("Kick")) host->kick(peer, "");
+                    if (g.button("Ban", true, theme::bad)) host->ban(peer, "");
+                } else g.label(""), g.label("");
+                g.endRow();
+                return changed;
+            };
+            auto keep = [&] {
+                hostCfg.defaults = host->config().defaults, hostCfg.players = host->config().players;
+                hostCfg.save();
+                saveInstance();
+            };
+            Abilities mine = Abilities::unlimited();
+            row("me", (me ? me->name : std::string("You")) + " (host)", mine, true, 0);
+            Abilities d = host->config().defaults;
+            if (row("defaults", "Whoever joins", d, false, 0)) host->setDefaultAbilities(d), keep();
+            for (const Host::PeerInfo& pi : host->peers()) {
+                if (pi.admin) continue;
+                Abilities a = pi.abilities;
+                if (row("p/" + pi.uuid, pi.name, a, false, pi.id)) host->setAbilities(pi.uuid, pi.name, a), keep();
+            }
+            g.separator();
+        }
+        g.heading("People here");
         g.note("What you set for someone holds wherever you meet them.", theme::dim);
         std::vector<uint32_t> ids;
         std::vector<std::string> rows;
@@ -1265,13 +1208,6 @@ void App::buildWindows() {
             if (g.button(pp.blocked ? "Unblock" : "Block (you won't see or hear each other)", true, pp.blocked ? theme::button : Rgba{0.35f, 0.14f, 0.14f, 1})) {
                 pp.blocked = !pp.blocked;
                 applyPeerPrefs(p.uuid);
-            }
-            if (host) {
-                g.separator();
-                g.row(2);
-                if (g.button("Kick")) host->kick(pickedPeer, "");
-                if (g.button("Ban", true, theme::bad)) host->ban(pickedPeer, "");
-                g.endRow();
             }
         }
         // the blocked (they are not here to be picked)
@@ -1333,7 +1269,7 @@ void App::buildWindows() {
         for (const Ban& b : host->bans().all()) bans.push_back(b.name + "  " + b.when + (b.reason.empty() ? "" : "  " + b.reason));
         const int b = g.list("bans", bans, -1, 3);
         if (b >= 0) host->unban(host->bans().all()[size_t(b)].uuid);
-        g.note("Click one to unban. Kick and ban are in People.", theme::dim);
+        g.note("Click one to unban. Kick and ban are in Menu > Players.", theme::dim);
     });
     if (!isOpen("admin")) editInit = false;
 
@@ -1502,8 +1438,11 @@ void App::buildWindows() {
 
         disk(cx, cy, rOut + 26 * S, {0.02f, 0.03f, 0.05f, 0.35f});   // (a shade behind it all, so it reads over any world)
         std::string title, chosenLabel, hint;
-        if (quickTab < 0) {   // ---- its four ways ----
-            static const Option ways[4] = {{Icon::Face, 0, "Emote"}, {Icon::Switch, 0, "Toggle"}, {Icon::Stand, 0, "Pose"}, {Icon::Box, 0, "Place"}};
+        if (quickTab < 0 || quickTab == 3) {   // ---- its four ways, or Place's ----
+            const bool placing = quickTab == 3;
+            static const Option quickWays[4] = {{Icon::Face, 0, "Emote"}, {Icon::Switch, 0, "Toggle"}, {Icon::Stand, 0, "Pose"}, {Icon::Box, 0, "Place"}};
+            const Option placeWays[4] = {{Icon::Gear, 0, "Tools"}, {Icon::Box, 0, "Models"}, {Icon::Pen, 0, "Editor", editorOn}, {Icon::Shapes, 0, "Primitives"}};
+            const Option* ways = placing ? placeWays : quickWays;
             const int pointed = pointing ? int(std::lround(ring::slotOf(px, py) / 2)) % 4 : -1;   // (up, right, down, left)
             for (int i = 0; i < 4; ++i) {
                 const float mid = float(i) * ring::TAU / 4;
@@ -1512,19 +1451,74 @@ void App::buildWindows() {
                 polar(rOut - 8 * S + (i == pointed ? 14 * S : 0), mid, x, y);
                 textAt(x, y - painter_.font().height() / 2, ways[i].label, i == pointed ? theme::text : theme::dim);
             }
-            title = "Quick";
-            if (pointed >= 0) chosenLabel = ways[pointed].label;
+            title = placing ? "Place" : "Quick";
+            if (pointed >= 0) chosenLabel = pointed == 2 && placing ? (editorOn ? "Editor: on (click: off)" : "Editor: off (click: on)") : ways[pointed].label;
             if (press) {
-                if (pointed == 3) closeAll(), openWindow("place");
-                else if (pointed >= 0) quickTab = pointed == 0 ? 0 : pointed == 1 ? 2 : 1, quickSpin_ = quickSpinShown_ = 0;
+                quickSpin_ = quickSpinShown_ = 0;
+                if (placing) {   // Tools, Models, the editor (on or off: the ring stays), Primitives; the middle: back
+                    if (pointed == 0) quickTab = 4;
+                    else if (pointed == 1) quickTab = 5;
+                    else if (pointed == 2) setEditor(!editorOn);
+                    else if (pointed == 3) quickTab = 6;
+                    else quickTab = -1;
+                } else if (pointed == 3) quickTab = 3;
+                else if (pointed >= 0) quickTab = pointed == 0 ? 0 : pointed == 1 ? 2 : 1;
                 else closeWindow("emotions");   // (the middle: closed)
             }
-            hint = inVr() ? "Right stick: point. Trigger or a stick click: choose. A click at rest closes."
-                          : "Point with the mouse, click to choose; the middle closes. Q or Esc closes.";
+            hint = inVr() ? (placing ? "Right stick: point. Trigger or a stick click: choose. A click at rest: back."
+                                     : "Right stick: point. Trigger or a stick click: choose. A click at rest closes.")
+                          : placing ? "Point with the mouse, click to choose; the middle goes back. Q or Esc closes."
+                                    : "Point with the mouse, click to choose; the middle closes. Q or Esc closes.";
         } else {   // ---- a ring (a spiral) of options: the emotions, the poses or the toggles ----
             std::vector<Option> opts;
-            std::vector<std::function<void()>> acts;
-            if (quickTab == 1) {   // stand, the built-in poses, the avatar's own (avatar.json "poses")
+            std::vector<std::function<void()>> acts, holds;   // (holds: what a long press does, where it does anything)
+            const Policy& pol = session.policy;
+            if (quickTab == 4) {   // ---- Place > Tools: put up before us, the ring closed ----
+                title = "Tools";
+                auto tool = [&](Option o, bool allowed, const std::string& no, std::function<void()> f) {
+                    opts.push_back(o);
+                    acts.push_back([this, allowed, no, f] {
+                        if (!allowed) status = no;
+                        else f(), closeWindow("emotions");
+                    });
+                };
+                tool({Icon::Mirror, 0, "Mirror"}, pol.mirrors, "This instance doesn't allow mirrors.", [this] { placeScreen(ScreenKind::Mirror, false); });
+                tool({Icon::Browser, 0, "Browser"}, pol.browsers, "This instance doesn't allow browsers.", [this] { placeScreen(ScreenKind::Browser, false); });
+                tool({Icon::Pen, 0, "Paint Brush"}, pol.props && pol.pens, "This instance doesn't allow pens.", [this] { placePropBytes(penProp(), 1, "a pen"); });
+                tool({Icon::Camera, 0, "Camera"}, pol.props, "This instance doesn't allow placing models.", [this] { placePropBytes(cameraProp(), 1, "a camera"); });
+                tool({Icon::Sparkle, 0, "Phys Wand"}, pol.props && pol.physWand, "The host doesn't let you use the phys wand.",
+                     [this] { placePropBytes(wandProp(), 1, "the phys wand"); });
+            } else if (quickTab == 5) {   // ---- Place > Models: + (another, from a file), then those placed, the most used first ----
+                title = "Models";
+                opts.push_back({Icon::Plus, 0, "Add a model..."});
+                acts.push_back([this] {
+                    modelError.clear();
+                    closeWindow("emotions"), openWindow("models");
+                });
+                holds.push_back(nullptr);
+                for (const ModelUse& u : modelHistory.ordered()) {
+                    opts.push_back({Icon::Box, preview(u.path), fs::path(u.path).stem().string()});
+                    const std::string path = u.path;
+                    acts.push_back([this, path, ok = pol.props] {
+                        if (!ok) status = "This instance doesn't allow placing models.";
+                        else placeFromHistory(path), closeWindow("emotions");
+                    });
+                    holds.push_back([this, path] { modelMenuPath = path, openWindow("modelitem"); });
+                }
+            } else if (quickTab == 6) {   // ---- Place > Primitives: Forma's, each a prop of its own (common/primitives) ----
+                title = "Primitives";
+                static std::vector<std::string> made = std::vector<std::string>(size_t(primitiveCount()));   // (their files: made once)
+                for (int i = 0; i < primitiveCount(); ++i) {
+                    if (made[size_t(i)].empty()) made[size_t(i)] = primitivePath(i);
+                    const std::string path = made[size_t(i)];
+                    opts.push_back({Icon::Shapes, path.empty() ? 0u : preview(path), primitiveLabel(i)});
+                    acts.push_back([this, path, ok = pol.props] {
+                        if (!ok) status = "This instance doesn't allow placing models.";
+                        else if (path.empty()) status = "can't make that primitive here (the cache folder can't be written)";
+                        else placeProp(path, 1), closeWindow("emotions");
+                    });
+                }
+            } else if (quickTab == 1) {   // stand, the built-in poses, the avatar's own (avatar.json "poses")
                 title = "Pose";
                 auto pose = [&](Option o, uint8_t id) {
                     o.on = posture == id;
@@ -1603,13 +1597,36 @@ void App::buildWindows() {
                        quickTab == 0 ? "This avatar has no emotions (\"expression\": true toggles)."
                                      : "This avatar has nothing to switch (toggles in its avatar.json).",
                        theme::dim);
+            holds.resize(acts.size());
             if (pointed >= 0) chosenLabel = opts[size_t(pointed)].label;
+            // a click does what it says; on one with a hold (a model: its menu), it waits to be let go: held
+            // QUICK_HOLD, the hold instead
+            const bool down = in.down || quickDown_;
             if (press) {
-                if (pointed >= 0) acts[size_t(pointed)]();
-                else if (!pointing) quickTab = -1;   // (the middle: back to the four ways)
+                if (pointed >= 0 && holds[size_t(pointed)]) quickHoldIdx_ = pointed, quickHoldTab_ = quickTab, quickHoldAt_ = now;
+                else if (pointed >= 0) acts[size_t(pointed)]();
+                else if (!pointing) quickTab = quickTab >= 4 ? 3 : -1, quickSpin_ = quickSpinShown_ = 0;   // (the middle: back to the ways before)
+            }
+            if (quickHoldIdx_ >= 0) {
+                const size_t i = size_t(quickHoldIdx_);
+                if (quickHoldTab_ != quickTab || i >= holds.size() || !holds[i]) quickHoldIdx_ = -1;
+                else if (now - quickHoldAt_ >= QUICK_HOLD) {
+                    const auto f = holds[i];
+                    quickHoldIdx_ = -1, f();
+                } else if (!down) {
+                    const auto f = acts[i];
+                    quickHoldIdx_ = -1, f();
+                } else {   // (held: its outer edge fills, round, till it opens)
+                    const float k = float((now - quickHoldAt_) / QUICK_HOLD);
+                    const float mid = float(i % ring::PER_TURN) * step, t = deep ? float(i) - spin : 0;
+                    wedgeAt(mid - half, mid - half + 2 * half * k, rOut + 18 * S, rOut + 26 * S, ring::depth(t), theme::accent);
+                    chosenLabel = opts[i].label + "  (hold: its menu)";
+                }
             }
             if (n > ring::PER_TURN) title += "  " + std::to_string(std::clamp(int(std::lround(quickSpin_)), 0, n - 1) + 1) + " / " + std::to_string(n);
-            hint = inVr() ? "Turn the right stick round for more. Trigger or a stick click: choose. A click at rest: back."
+            if (quickTab == 5) hint = inVr() ? "Trigger: place it. Hold the trigger on one: its menu. A click at rest: back."
+                                             : "Click: place it. Hold the click on one: its menu (take it out of the list). The middle goes back.";
+            else hint = inVr() ? "Turn the right stick round for more. Trigger or a stick click: choose. A click at rest: back."
                           : n > ring::PER_TURN ? "Go round with the mouse for more (the wheel: a turn). Click to choose; the middle goes back."
                                                : "Click to choose; the middle goes back. Q or Esc closes.";
         }
@@ -1627,6 +1644,141 @@ void App::buildWindows() {
             painter_.roundRect(cx - tw / 2, ty - 5, tw, th, {0.02f, 0.03f, 0.05f, 0.6f}, th / 2);
             textAt(cx, ty, hint, theme::text);
         }
+    });
+
+    // ---- Place > Models > +: a model from a file, in the game's own browser (as the photo's: a headset shows it), its
+    // folders and the models Spatia reads, each its preview. Chosen: brought into the player's props (a package checked,
+    // any other model packed: library::importFile), placed, and kept in the ring's list ----
+    draw("models", "Add a model", 760, 860, [&](Gui& g) {
+        static std::string listedDir;
+        static double listedAt = -1;
+        static std::vector<std::pair<std::string, bool>> entries;   // (path, a folder)
+        const std::string home = std::getenv("HOME") ? std::getenv("HOME") : std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : ".";
+        if (modelDir.empty()) modelDir = home;
+        const std::vector<std::string> exts = library::importable(LibKind::Prop);
+        g.note("A prop (.prop) or any model Spatia reads (" + [&] {
+            std::string s;
+            for (size_t i = 1; i < exts.size(); ++i) s += (i > 1 ? ", " : "") + exts[i];
+            return s;
+        }() + "). It goes into your props, up before you, and into Place > Models.", theme::dim);
+        std::vector<std::pair<std::string, std::string>> places = {{"Props", library::folder(LibKind::Prop)}, {"Desktop", home + "/Desktop"},
+                                                                   {"Downloads", home + "/Downloads"}, {"Documents", home + "/Documents"}, {"Home", home}};
+        std::erase_if(places, [](const auto& p) {
+            std::error_code ec;
+            return !fs::is_directory(p.second, ec);
+        });
+        g.row(int(places.size()) + 1);
+        for (const auto& [name, dir] : places)
+            if (g.iconButton(Icon::Folder, name, 0, 0, true, modelDir == dir ? theme::hover : theme::button)) modelDir = dir;
+        const fs::path up = fs::path(modelDir).parent_path();
+        if (g.iconButton(Icon::Back, "Up", 0, 0, !up.empty() && up != fs::path(modelDir))) modelDir = up.string();
+        g.endRow();
+        g.label(modelDir, theme::dim);
+        if (!modelError.empty()) g.note(modelError, theme::bad);
+        if (listedDir != modelDir || now - listedAt > 3) {
+            listedDir = modelDir, listedAt = now;
+            std::vector<std::pair<std::string, bool>> dirs, models;
+            std::error_code ec;
+            for (fs::directory_iterator it(modelDir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                if (name.empty() || name[0] == '.') continue;
+                std::error_code e2;
+                if (it->is_directory(e2)) dirs.push_back({it->path().string(), true});
+                else {
+                    std::string ext = it->path().extension().string();
+                    for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+                    if (std::find(exts.begin(), exts.end(), ext) != exts.end()) models.push_back({it->path().string(), false});
+                }
+                if (dirs.size() + models.size() >= 600) break;
+            }
+            auto byName = [](const auto& a, const auto& b) { return a.first < b.first; };
+            std::sort(dirs.begin(), dirs.end(), byName), std::sort(models.begin(), models.end(), byName);
+            entries = dirs;
+            entries.insert(entries.end(), models.begin(), models.end());
+        }
+        if (entries.empty()) g.note("No models or folders here.", theme::dim);
+        const int k = g.grid("modelfiles", int(entries.size()), -1, 150, 170,
+                             [&](int i) {
+                                 const auto& [path, dir] = entries[size_t(i)];
+                                 Cell c{fs::path(path).filename().string(), dir ? "folder" : "", dir ? Icon::Folder : Icon::Box};
+                                 if (!dir && !previewError(path).empty()) c.sub = "can't be read", c.dim = true;
+                                 return c;
+                             },
+                             [&](int i) { return entries[size_t(i)].second ? 0u : preview(entries[size_t(i)].first); });
+        if (k >= 0) {
+            const std::string path = entries[size_t(k)].first;
+            if (entries[size_t(k)].second) modelDir = path;
+            else if (!session.policy.props) modelError = "This instance doesn't allow placing models.";
+            else {
+                // (one already in the player's props: as it is; any other brought in first)
+                std::string out = path, err;
+                std::error_code ec;
+                const bool inLibrary = fs::equivalent(fs::path(path).parent_path(), library::folder(LibKind::Prop), ec);
+                if (inLibrary || library::importFile(LibKind::Prop, path, out, err)) {
+                    relist();
+                    placeFromHistory(out);
+                    closeWindow("models");
+                } else modelError = fs::path(path).filename().string() + ": " + err;
+            }
+        }
+        g.separator();
+        if (g.iconButton(Icon::Back, "Close")) closeWindow("models");
+    });
+
+    // ---- Place > Models, one held: its menu (placed, or taken out of the list: the file stays in your props) ----
+    draw("modelitem", "Model", 420, 520, [&](Gui& g) {
+        const std::string& path = modelMenuPath;
+        g.heading(fs::path(path).stem().string());
+        for (const ModelUse& u : modelHistory.ordered())
+            if (u.path == path) g.note("Placed " + std::to_string(u.uses) + (u.uses == 1 ? " time" : " times"), theme::dim);
+        if (const GLuint t = preview(path, true)) g.picture(t, 1, 220);
+        if (!previewError(path).empty()) g.note(previewError(path), theme::bad);
+        if (g.iconButton(Icon::Box, "Place it", 0, 0, session.policy.props && !path.empty(), theme::accent))
+            placeFromHistory(path), closeWindow("modelitem");
+        if (g.iconButton(Icon::Trash, "Take it out of the list", 0, 0, modelHistory.has(path)))
+            forgetModel(path), closeWindow("modelitem"), status = fs::path(path).stem().string() + ": taken out of the list (still in your props)";
+        if (g.iconButton(Icon::Back, "Close")) closeWindow("modelitem");
+    });
+
+    // ---- the phys wand's (open while one is in hand: client/wand.cpp): what it gives what it points at ----
+    draw("wand", "Phys Wand", 320, 330, [&](Gui& g) {
+        g.slider("Mass", wandMass_, 0.1f, 200, "%.1f kg");
+        g.check("Gravity (it falls, and can be thrown)", wandGravity_);
+        g.check("Collision (others land on it, players bump into it)", wandCollide_);
+        g.note(inVr() ? "Point the wand at a model and pull the trigger." : "Look at a model and click. (Alt frees the mouse for this window.)", theme::dim);
+        if (!session.policy.physWand) g.note("The host doesn't let you use the phys wand.", theme::bad);
+        note(g);
+    });
+
+    // ---- the editor (Place > Editor, on till switched off there or closed here): its tools. Select, Scale, Draw and
+    // Push/Pull are modes, held till chosen again; the rest act at once (client/editor.cpp) ----
+    draw("editor", "Editor", 300, 600, [&](Gui& g) {
+        const EditTool t = editTool();
+        const size_t n = editSelected();
+        auto mode = [&](Icon icon, const char* label, EditTool m, bool enabled = true) {
+            if (g.iconButton(icon, label, 0, 0, enabled, t == m ? theme::accent : theme::button)) setEditTool(m);
+        };
+        g.row(2);
+        mode(Icon::Pen, "Select", EditTool::Select);
+        mode(Icon::Shapes, "Scale", EditTool::Scale, n >= 1 || t == EditTool::Scale);
+        g.endRow();
+        g.row(2);
+        if (g.iconButton(Icon::Plus, "Union", 0, 0, n >= 2)) editUnion();
+        if (g.iconButton(Icon::Sparkle, "Split", 0, 0, n == 2)) editSplit();
+        g.endRow();
+        g.row(2);
+        mode(Icon::Pen, "Draw", EditTool::Draw);
+        mode(Icon::Box, "Push/Pull", EditTool::PushPull);
+        g.endRow();
+        g.row(2);
+        if (g.iconButton(Icon::Left, "Undo", 0, 0, editCanUndo())) editUndo();
+        if (g.iconButton(Icon::Right, "Redo", 0, 0, editCanRedo())) editRedo();
+        g.endRow();
+        if (g.iconButton(Icon::Export, "Save", 0, 0, true)) editSave();
+        g.note(n ? std::to_string(n) + " selected" : "Nothing selected", n ? theme::text : theme::dim);
+        g.note(editHint(), theme::dim);
+        if (!inVr()) g.note("Hold Alt to use this window with the mouse.", theme::dim);
+        note(g);
     });
 
     // ---- a photo: the picture chosen here, from the game's own picture browser (this window is ours alone, and a
@@ -1720,7 +1872,23 @@ void App::buildWindows() {
 
     static uint32_t pickedScreen = 0;
     static std::string urlEdit;
-    draw("screens", "Mirrors and screens", 480, 560, [&](Gui& g) {
+    draw("screens", "Placed", 480, 640, [&](Gui& g) {
+        // your models (taken away from here too: in VR there is no Delete key)
+        std::vector<uint32_t> ids;
+        std::vector<std::string> mineRows;
+        for (const auto& [id, pr] : session.props)
+            if (pr.owner == session.myId) {
+                ids.push_back(id);
+                mineRows.push_back("#" + std::to_string(id) + "  " + humanBytes(pr.stats.bytes) + ", " + std::to_string(pr.stats.triangles) + " triangles");
+            }
+        g.heading("Your models");
+        if (mineRows.empty()) g.note("None placed.", theme::dim);
+        else {
+            const int r = g.list("mine", mineRows, -1, 3);
+            if (r >= 0) session.removeProp(ids[size_t(r)]);
+            g.note("Click one to take it away. In the world: E picks up, Delete takes away (VR: grip).", theme::dim);
+        }
+        g.heading("Mirrors and browsers");
         g.note("Each goes up just for you; its title bar's eye shows it to everyone.", theme::dim);
         g.row(2);
         if (g.button("Mirror")) placeScreen(ScreenKind::Mirror, false);

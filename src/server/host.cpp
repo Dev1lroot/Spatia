@@ -324,6 +324,27 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         break;
     }
     case Msg::PropPlace: onPropPlace(p, r); break;
+    case Msg::PropPhysics: {   // the phys wand: a prop given its holder's physics
+        const uint32_t id = r.u32();
+        const float mass = r.f32();
+        const uint8_t flags = r.u8();
+        auto it = props_.find(id);
+        if (!r.ok || it == props_.end() || !std::isfinite(mass)) break;
+        Prop& pr = it->second;
+        const Abilities ab = abilitiesOf(p.uuid);
+        if (!ab.physWand || !ab.interact || !cfg_.policy.props) break;
+        bool wandInHand = false;   // (only with a wand in their hand)
+        for (const auto& [wid, w] : props_) wandInHand = wandInHand || (w.cfg.wand && w.holder == p.id);
+        const Peer* owner = find(pr.owner);
+        if (!wandInHand || pr.cfg.wand || (owner && !sees(p, *owner))) break;
+        if (!pr.cfg.grab && pr.owner != p.id && p.uuid != adminUuid_) break;   // (as moving it: a prop that says so, its owner's only)
+        pr.cfg.mass = std::clamp(mass, 0.01f, 10000.0f);
+        pr.cfg.gravity = flags & 1, pr.cfg.collide = (flags & 2) != 0;
+        pr.falling = pr.cfg.gravity && !pr.holder, pr.vel = {};
+        sendPhysics(nullptr, pr);
+        if (log) log(p.name + " set a prop's physics");
+        break;
+    }
     case Msg::StrokeDraw: onStrokeDraw(p, r); break;
     case Msg::StrokeErase: onStrokeErase(p, r); break;
     case Msg::PropMove: {
@@ -335,6 +356,14 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         Prop& pr = it->second;
         const Peer* owner = find(pr.owner);
         if (owner && !sees(p, *owner)) break;   // (one they can't see: not theirs to move)
+        if (!abilitiesOf(p.uuid).interact) {   // (only walking: it stays, and their copy is put back)
+            Writer w;
+            w.u32(id);
+            writeTransform(w, pr.xf);
+            w.u32(pr.holder);
+            p.conn->send(Msg::PropMoved, w);
+            break;
+        }
         if (pr.holder && pr.holder != p.id && find(pr.holder)) break;   // (someone else has it in hand)
         if (!pr.cfg.grab && pr.owner != p.id && p.uuid != adminUuid_) break;   // (a prop that says so: only its owner moves it)
         const bool letGo = !held && pr.holder == p.id;
@@ -367,7 +396,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
     case Msg::PropRemove: {
         const uint32_t id = r.u32();
         auto it = props_.find(id);
-        if (!r.ok || it == props_.end()) break;
+        if (!r.ok || it == props_.end() || !abilitiesOf(p.uuid).interact) break;
         if (it->second.owner != p.id && p.uuid != adminUuid_) break;
         removeProp(id);
         break;
@@ -389,9 +418,11 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         int mine = 0;
         for (const auto& [id, x] : screens_) mine += x.owner == p.id;
         std::string why;
-        if (!cfg_.policy.screens) why = "this host doesn't allow screens for everyone";
-        else if (sc.kind == ScreenKind::Mirror && !cfg_.policy.mirrors) why = "this host doesn't allow mirrors";
-        else if (sc.kind == ScreenKind::Browser && !cfg_.policy.browsers) why = "this host doesn't allow browsers";
+        const Policy pol = policyFor(p.uuid);
+        if (!pol.interact) why = "the host lets you only walk about here";
+        else if (!cfg_.policy.screens) why = "this host doesn't allow screens for everyone";
+        else if (sc.kind == ScreenKind::Mirror && !pol.mirrors) why = "the host doesn't let you put up mirrors";
+        else if (sc.kind == ScreenKind::Browser && !pol.browsers) why = "the host doesn't let you put up browsers";
         else if (uint32_t(mine) >= cfg_.policy.maxScreensPerPlayer) why = "you have as many screens up as this host allows";
         if (!why.empty()) {
             Writer w;
@@ -413,6 +444,13 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
         Screen sc;
         auto it = screens_.find(id);
         if (!readScreen(r, sc) || it == screens_.end()) break;
+        if (!abilitiesOf(p.uuid).interact) {   // (only walking: their copy put back as it is)
+            Writer w;
+            w.u32(id);
+            writeScreen(w, it->second);
+            p.conn->send(Msg::ScreenMoved, w);
+            break;
+        }
         const bool mine = it->second.owner == p.id || p.uuid == adminUuid_;
         // anyone may take a browser to another page (its address bar is everyone's) unless it is locked; only its owner
         // moves or sizes it, pins or locks it
@@ -439,7 +477,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
     case Msg::ScreenRemove: {
         const uint32_t id = r.u32();
         auto it = screens_.find(id);
-        if (!r.ok || it == screens_.end()) break;
+        if (!r.ok || it == screens_.end() || !abilitiesOf(p.uuid).interact) break;
         if (it->second.owner != p.id && p.uuid != adminUuid_) break;
         removeScreen(id);
         break;
@@ -454,7 +492,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
     case Msg::PropUse: {   // a .prop's button pressed
         const uint32_t id = r.u32(), e = r.u32();
         auto it = props_.find(id);
-        if (!r.ok || it == props_.end() || !it->second.scripts) break;
+        if (!r.ok || it == props_.end() || !it->second.scripts || !abilitiesOf(p.uuid).interact) break;
         const Peer* owner = find(it->second.owner);
         if (owner && !sees(p, *owner)) break;
         if (int(e) < it->second.scripts->count()) it->second.scripts->use(int(e));
@@ -462,7 +500,7 @@ void Host::handle(Peer& p, const Packet& pk, double now) {
     }
     case Msg::WorldUse: {
         const uint32_t i = r.u32();
-        if (r.ok && world_) world_->use(int(i));
+        if (r.ok && world_ && abilitiesOf(p.uuid).interact) world_->use(int(i));
         break;
     }
     case Msg::WorldTouch: {
@@ -542,7 +580,7 @@ void Host::onAuth(Peer& p, Reader& r, double now) {
     Writer w;
     w.u32(p.id);
     w.str(cfg_.policy.serverName);
-    cfg_.policy.write(w);
+    policyFor(p.uuid).write(w);
     w.str(levelHash_);
     w.u64(levelSize_);
     p.conn->send(Msg::Welcome, w);
@@ -629,7 +667,7 @@ void Host::onStrokeDraw(Peer& p, Reader& r) {
     const uint16_t n = r.u16();
     if (!r.ok || n == 0 || n > 512) return;
     auto pr = props_.find(pen);
-    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id || !cfg_.policy.pens) return;   // (only with a pen in hand)
+    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id || !policyFor(p.uuid).pens) return;   // (only with a pen in hand)
     const V3 at = pr->second.xf.pos;
     std::vector<V3> pts;
     pts.reserve(n);
@@ -666,7 +704,7 @@ void Host::onStrokeErase(Peer& p, Reader& r) {
     const uint16_t n = r.u16();
     if (!r.ok || n > 4096) return;
     auto pr = props_.find(pen);
-    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id) return;
+    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id || !abilitiesOf(p.uuid).interact) return;
     std::vector<uint32_t> gone;
     if (all) {   // every stroke drawn with this pen (the admin's: every stroke there is)
         for (const auto& [id, s] : strokes_)
@@ -774,6 +812,7 @@ void Host::sendProp(Peer& to, const Prop& pr) {
     writeTransform(w, pr.xf);
     writeStats(w, pr.stats);
     to.conn->send(Msg::PropSpawn, w);
+    sendPhysics(&to, pr);
     if (pr.scripts && pr.scripts->count()) {   // (where its entities are now)
         std::set<int> all;
         for (int i = 0; i < pr.scripts->count(); ++i) all.insert(i);
@@ -863,13 +902,15 @@ void Host::onPropPlace(Peer& p, Reader& r) {
         p.conn->send(Msg::PropRejected, w);
     };
     if (!assets::validHash(pp.hash)) return reject("not a model's name");
+    const Policy pol = policyFor(p.uuid);
+    if (!pol.interact) return reject("the host lets you only walk about here");
     ModelStats claimed;
     claimed.bytes = pp.size;
-    if (const std::string why = checkProp(cfg_.policy, claimed, 0); !why.empty()) return reject(why);
+    if (const std::string why = checkProp(pol, claimed, 0); !why.empty()) return reject(why);
     int mine = 0;
     for (const auto& [id, pr] : props_) mine += pr.owner == p.id;
-    if (uint32_t(mine) + uint32_t(p.pendingProps.size()) >= cfg_.policy.maxPropsPerPlayer)
-        return reject("you have placed as many models as this host allows (" + std::to_string(cfg_.policy.maxPropsPerPlayer) + ")");
+    if (uint32_t(mine) + uint32_t(p.pendingProps.size()) >= pol.maxPropsPerPlayer)
+        return reject("you have placed as many models as the host allows you (" + std::to_string(pol.maxPropsPerPlayer) + ")");
     if (assets::has(pp.hash)) {
         p.pendingProps.push_back(pp);
         return assetArrived(p, pp.hash);
@@ -950,13 +991,17 @@ void Host::assetArrived(Peer& p, const std::string& hash) {
         ready.push_back(pp);
         return true;
     });
+    const Policy pol = policyFor(p.uuid);
     for (const PendingProp& pp : ready) {
-        std::string why = ok ? checkProp(cfg_.policy, s, pp.xf.scale) : "the model can't be read: " + err;
-        if (why.empty() && !cfg_.policy.pens) {   // (a pen: not here)
+        std::string why = ok ? checkProp(pol, s, pp.xf.scale) : "the model can't be read: " + err;
+        if (why.empty() && (!pol.pens || !pol.physWand)) {   // (a pen, a wand: not theirs here)
             std::vector<uint8_t> bytes, forma;
             std::vector<std::pair<std::string, std::string>> scripts;
             PropConfig pc;
-            if (assets::get(hash, bytes) && readProp(bytes, pc, forma, scripts) && pc.pen) why = "this host doesn't allow pens";
+            if (assets::get(hash, bytes) && readProp(bytes, pc, forma, scripts)) {
+                if (pc.pen && !pol.pens) why = "the host doesn't let you use pens";
+                if (pc.wand && !pol.physWand) why = "the host doesn't let you use the phys wand";
+            }
         }
         if (!why.empty()) {
             Writer w;
@@ -1018,25 +1063,35 @@ void Host::recheck() {
         p.conn->send(Msg::AvatarRejected, w);
         setAvatar(p, "", {});
     }
+    // each player's props by what they may have now (the world's limits, their own): too big, a pen or a wand no
+    // longer theirs, more than they may have (their newest go)
     std::vector<uint32_t> gone;
-    for (const auto& [id, pr] : props_)
-        if (!checkProp(cfg_.policy, pr.stats, pr.xf.scale).empty()) gone.push_back(id);
-    int over = 0;
-    if (!cfg_.policy.pens)   // (pens no longer allowed: taken away, their lines with them)
-        for (const auto& [id, pr] : props_)
-            if (pr.cfg.pen && std::find(gone.begin(), gone.end(), id) == gone.end()) gone.push_back(id);
-    for (uint32_t id : gone) removeProp(id), ++over;
-    // a player over the new count: their newest go
+    std::map<uint32_t, Policy> polOf;
+    auto policyOfOwner = [&](uint32_t owner) -> const Policy& {
+        auto it = polOf.find(owner);
+        if (it == polOf.end()) {
+            Policy pol = cfg_.policy;
+            ownerAbilities(owner).applyTo(pol);
+            it = polOf.emplace(owner, pol).first;
+        }
+        return it->second;
+    };
+    for (const auto& [id, pr] : props_) {
+        const Policy& pol = policyOfOwner(pr.owner);
+        if (!checkProp(pol, pr.stats, pr.xf.scale).empty() || (pr.cfg.pen && !pol.pens) || (pr.cfg.wand && !pol.physWand)) gone.push_back(id);
+    }
+    for (uint32_t id : gone) removeProp(id);
     std::map<uint32_t, std::vector<uint32_t>> byOwner;
     for (const auto& [id, pr] : props_)
         if (pr.owner) byOwner[pr.owner].push_back(id);
     for (auto& [owner, ids] : byOwner)
-        while (ids.size() > cfg_.policy.maxPropsPerPlayer) removeProp(ids.back()), ids.pop_back();
-    (void)over;
+        while (ids.size() > policyOfOwner(owner).maxPropsPerPlayer) removeProp(ids.back()), ids.pop_back();
     std::map<uint32_t, std::vector<uint32_t>> screensOf;
     std::vector<uint32_t> offKinds;   // (mirrors or browsers no longer allowed)
-    for (const auto& [id, sc] : screens_)
-        if ((sc.kind == ScreenKind::Mirror && !cfg_.policy.mirrors) || (sc.kind == ScreenKind::Browser && !cfg_.policy.browsers)) offKinds.push_back(id);
+    for (const auto& [id, sc] : screens_) {
+        const Policy& pol = policyOfOwner(sc.owner);
+        if ((sc.kind == ScreenKind::Mirror && !pol.mirrors) || (sc.kind == ScreenKind::Browser && !pol.browsers)) offKinds.push_back(id);
+    }
     for (uint32_t id : offKinds) removeScreen(id);
     for (const auto& [id, sc] : screens_) screensOf[sc.owner].push_back(id);
     for (auto& [owner, ids] : screensOf)
@@ -1045,9 +1100,8 @@ void Host::recheck() {
 
 void Host::setPolicy(const Policy& pol) {
     cfg_.policy = pol;
-    Writer w;
-    cfg_.policy.write(w);
-    toAll(Msg::PolicyUpdate, w);
+    for (auto& q : peers_)
+        if (q->stage == Peer::Joined && !q->closing) sendPolicy(*q);
     recheck();
 }
 
@@ -1094,6 +1148,59 @@ void Host::clearProps(uint32_t owner) {
     for (uint32_t id : ids) removeProp(id);
 }
 
+Abilities Host::abilitiesOf(const std::string& uuid) const {
+    if (!adminUuid_.empty() && uuid == adminUuid_) return Abilities::unlimited();
+    return cfg_.abilitiesOf(uuid);
+}
+
+Abilities Host::ownerAbilities(uint32_t owner) const {
+    const Peer* p = find(owner);
+    return p ? abilitiesOf(p->uuid) : owner == 0 ? Abilities::unlimited() : cfg_.defaults;
+}
+
+Policy Host::policyFor(const std::string& uuid) const {
+    Policy p = cfg_.policy;
+    abilitiesOf(uuid).applyTo(p);
+    return p;
+}
+
+void Host::sendPolicy(Peer& p) {
+    Writer w;
+    policyFor(p.uuid).write(w);
+    p.conn->send(Msg::PolicyUpdate, w);
+}
+
+void Host::setDefaultAbilities(const Abilities& a) {
+    cfg_.defaults = a;
+    for (auto& q : peers_)
+        if (q->stage == Peer::Joined && !q->closing) sendPolicy(*q);
+    recheck();
+}
+
+void Host::setAbilities(const std::string& uuid, const std::string& name, const Abilities& a) {
+    if (uuid.empty()) return;
+    HostConfig::Known& k = cfg_.players[uuid];
+    k.abilities = a;
+    if (!name.empty()) k.name = name;
+    if (Peer* p = findUuid(uuid); p && p->stage == Peer::Joined && !p->closing) sendPolicy(*p);
+    recheck();
+}
+
+void Host::forgetAbilities(const std::string& uuid) {
+    cfg_.players.erase(uuid);
+    if (Peer* p = findUuid(uuid); p && p->stage == Peer::Joined && !p->closing) sendPolicy(*p);
+    recheck();
+}
+
+void Host::sendPhysics(Peer* to, const Prop& pr) {
+    Writer w;
+    w.u32(pr.id);
+    w.f32(pr.cfg.mass);
+    w.u8(uint8_t((pr.cfg.gravity ? 1 : 0) | (pr.cfg.collide ? 2 : 0)));
+    if (to) to->conn->send(Msg::PropPhysics, w);
+    else toAll(Msg::PropPhysics, w, find(pr.owner));
+}
+
 void Host::say(const std::string& text) {
     Writer w;
     w.u32(0);
@@ -1105,7 +1212,7 @@ std::vector<Host::PeerInfo> Host::peers() const {
     std::vector<PeerInfo> out;
     for (auto& p : peers_) {
         if (p->stage != Peer::Joined || p->closing) continue;
-        PeerInfo i{p->id, p->name, p->uuid, p->address, p->avatarHash, p->avatarStats, 0, p->uuid == adminUuid_};
+        PeerInfo i{p->id, p->name, p->uuid, p->address, p->avatarHash, p->avatarStats, 0, p->uuid == adminUuid_, abilitiesOf(p->uuid)};
         for (const auto& [id, pr] : props_) i.props += pr.owner == p->id;
         out.push_back(i);
     }
@@ -1146,6 +1253,20 @@ void Host::sendPropMoved(const Prop& pr) {
     toAll(Msg::PropMoved, w, find(pr.owner));
 }
 
+// a prop's box in the world, upright (its own box as it is turned and scaled)
+static void propBox(const Transform& xf, const ModelStats& s, V3& lo, V3& hi) {
+    lo = {1e30f, 1e30f, 1e30f}, hi = {-1e30f, -1e30f, -1e30f};
+    const Quat& q = xf.rot;
+    for (int c = 0; c < 8; ++c) {
+        const float x = s.lo.x + (c & 1 ? s.size.x : 0), y = s.lo.y + (c & 2 ? s.size.y : 0), z = s.lo.z + (c & 4 ? s.size.z : 0);
+        const float tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
+        const float rx = x + q.w * tx + (q.y * tz - q.z * ty), ry = y + q.w * ty + (q.z * tx - q.x * tz), rz = z + q.w * tz + (q.x * ty - q.y * tx);
+        const V3 w{xf.pos.x + rx * xf.scale, xf.pos.y + ry * xf.scale, xf.pos.z + rz * xf.scale};
+        lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
+        hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
+    }
+}
+
 void Host::stepProps(double now, double dt) {
     for (auto& [id, pr] : props_) {
         if (pr.scripts) {
@@ -1158,8 +1279,19 @@ void Host::stepProps(double now, double dt) {
         }
         if (!pr.falling || pr.holder || !pr.cfg.gravity || dt <= 0) continue;
         // falling: gravity, then onto the ground, bouncing, sliding (common/prop: the creator's viewport does the same)
+        // (one that collides lands on the others that do: their boxes' tops, as they stand)
+        const uint32_t self = id;
+        const Prop& me = pr;
         const bool rested = stepPropFall(pr.xf, pr.vel, pr.cfg, pr.stats, float(dt), [&](float x, float z, float fromY) {
-            return flat_ ? 0.0f : ground_.at(x, z, fromY, 0.3f);
+            float g = flat_ ? 0.0f : ground_.at(x, z, fromY, 0.3f);
+            if (!me.cfg.collide) return g;
+            for (const auto& [oid, o] : props_) {
+                if (oid == self || !o.cfg.collide || o.holder) continue;
+                V3 lo, hi;
+                propBox(o.xf, o.stats, lo, hi);
+                if (x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z && hi.y <= fromY && (!std::isfinite(g) || hi.y > g)) g = hi.y;
+            }
+            return g;
         });
         if (rested) pr.falling = false;
         if (rested || now - pr.sentAt > 0.05) pr.sentAt = now, sendPropMoved(pr);

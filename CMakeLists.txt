@@ -129,7 +129,7 @@ add_library(spatia_common STATIC
   src/common/archive.cpp
   src/common/forma_state.cpp
   src/common/world_scripts.cpp
-  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp src/common/poses.cpp src/common/forma_pack.cpp src/common/osc.cpp
+  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp src/common/poses.cpp src/common/forma_pack.cpp src/common/osc.cpp src/common/model_history.cpp src/common/primitives.cpp
   src/engine/image.cpp
 )
 target_include_directories(spatia_common PUBLIC src)
@@ -210,6 +210,8 @@ add_executable(spatia
   src/client/previews.cpp
   src/client/world.cpp
   src/client/pen.cpp
+  src/client/editor.cpp
+  src/client/wand.cpp
   src/client/loading.cpp
   src/client/avatar.cpp
   src/client/render.cpp

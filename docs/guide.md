@@ -70,11 +70,12 @@ world. `assets/worlds/test` is a test world; see [docs/packaging.md](packaging.m
 ## In the world
 
 Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the avatar browser, or its settings),
-**Place** (a grid of mirrors, browsers, photos, the camera, 3D pens, props and models), **World** (about it; for its admin, the
-one hosting: World settings, Change the world, and kick and ban in People), **Settings**, **Chat**, **Quit**.
+**Players** (who is here: mute, block; for the one hosting, what each may do, kick and ban), **World** (about it;
+Placed: your models, mirrors and browsers; for its admin, World settings and Change the world), **Settings**,
+**Chat**, **Quit**. Placing things is in the quick panel (Q): Place.
 
 **The quick panel** (Q; VR: the right lower button) is a ring over the view with four ways: **Emote** (up), **Toggle**
-(right), **Pose** (down; P opens it there) and **Place** (left: the Place menu). Emote, Toggle and Pose open a ring of
+(right), **Pose** (down; P opens it there) and **Place** (left). Emote, Toggle and Pose open a ring of
 the avatar's emotions, its other toggles or the poses (the avatar's own pictures where its avatar.json gives them),
 eight to a turn; more make a spiral going into the view: the next turns further off, smaller and half seen, those
 behind come towards you and fade, and going round takes you down it. Point
@@ -82,6 +83,41 @@ with the mouse from the ring's middle (the wheel: a turn on or back) and click, 
 the way you want and pull the trigger or click the stick; the circle in the middle shows which way is pointed. A press
 in the middle goes back (on the four ways: closes). While it is open the right stick points rather than turns. It
 doesn't stop the game: on the desktop the keys walk on while it is open, and a choice leaves it open for the next.
+
+**Place** in the quick panel is a ring of its own: **Tools** (up), **Models** (right), **Editor** (down) and
+**Primitives** (left).
+
+- **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera or the **Phys Wand**, put up before you.
+  Holding the wand, its window floats beside you: a mass, **Gravity** (it falls, and can be thrown) and **Collision**
+  (other models that collide land on it, and players bump into it). Point the wand at a model (desktop: look at it)
+  and pull the trigger (click) to give it those. Only where the host lets you (off by default), and only to what
+  you could move.
+- **Models**: a spiral whose first place is **+** (a window only you see, the game's own model browser, so it
+  shows in a headset too: choose a `.prop` or any model Spatia reads; it goes into your props and up before you),
+  then the models you have placed, as pictures, the most used first. A click places one; held (the click or the
+  trigger, half a second), it opens its menu: place it, or take it out of the list (the file stays in your props).
+- **Primitives**: a spiral of Forma's shapes (box, sphere, cylinder, spike, torus, geosphere and the Platonic
+  solids up to the dodecahedron and icosahedron), each a prop about 35 cm across. They can't be taken out.
+- **Editor** switches the editor on and off (only where the host lets you: off by default). While it is
+  on, its window floats beside you (VR: low on the left, following when you turn well away; the desktop: hold Alt
+  to use it with the mouse). It edits only your own props within 3 m of you (a square 6 m across), never the
+  world: their edges show faintly, and what is selected is lit blue. Its tools:
+  - **Select**: VR, a pen in your right hand; touch a shape with its tip (or point at it) and pull the trigger to
+    select it, again to deselect it (the desktop: click what you look at). Click Select again to put it away.
+  - **Scale** (with something selected): a box round the selection; take a corner and move it, let go to scale
+    the selection along each axis. Click Scale again to leave it.
+  - **Union**: the selected shapes made one prop, grabbed as one (closed solids are joined as Forma joins them).
+  - **Split** (two selected): Forma's Split, three shapes: the first without the second, what they share, the
+    second without the first.
+  - **Draw**: Forma's Line. Click point after point; corners and edges' middles snap. A line drawn on a shape
+    becomes part of it, and a closed outline makes a face (lines in the air become a shape of their own as soon
+    as they close a face). Click the last point again to stop.
+  - **Push/Pull**: take a face and move it in or out; let go to push or pull it, as in Forma.
+  - **Undo** and **Redo**: your own steps, kept by your game only.
+  - **Save**: the selected shapes (none selected: all you may edit here) as one `.prop` in your props, with its
+    `.forma` beside it; Place > Models has it.
+
+  What the editor makes is a prop like any other: the host checks it against its limits, and everyone sees it.
 
 - **Photos.** Place > Photo opens a window only you see, the game's own picture browser (so it shows in a headset too,
   never the system's dialog): Pictures, Desktop, Downloads, Home, their folders, and each PNG or JPEG as a thumbnail.
@@ -154,18 +190,27 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 
   Settings > Sound and voice has the devices, meters of what the microphone hears and what is sent, the gate's
   level (dragged on the meter), and the equaliser drawn over your voice's live spectrum: drag its points.
-- **Per-player settings** (World > People): volume, mute, hide their avatar (you see the default instead), turn
+- **Per-player settings** (Menu > Players): volume, mute, hide their avatar (you see the default instead), turn
   their shaders off, block. They are kept by signature, so they hold on every host. Blocking needs no admin: from
   then on neither of you sees or hears the other, nor the other's models.
-- **The host's admin tools** (World > World settings and World > People, or the server's console):
+- **What each player may do** (Menu > Players, for the one hosting; the server's console: `set` for whoever joins,
+  `allow <id> <key> <value>` for one). A table: a row for you (the host may do anything, and that can't be taken
+  away), a row for **whoever joins** (the defaults), then one for each player here, with Kick and Ban. Its columns:
+  - **Interact**: off, they can only walk about: no placing, moving or pressing anything, no drawing. What they
+    have up stays;
+  - **Props**: whether they may place models; **How many**, the most **triangles** each, the largest **L x W x H**
+    in millimetres (by default 3 models, 1000 triangles, 500 x 500 x 500 mm);
+  - **Mirrors**, **Browsers** (off by default), **Pens**, the **Editor** (off by default) and the **Phys wand**
+    (off by default).
+
+  A change applies at once: what is over it comes down (a pen's lines with it; what the editor made stays). What
+  is set for a player is kept by their signature in host.json, so it holds when they come back.
+- **The host's admin tools** (World > World settings, or the server's console):
   - avatars: allow players' own (or only the default), the largest file, the most triangles, the shortest and
     tallest (100 to 200 cm unless changed);
-  - models placed: allowed or not, the largest file, the most triangles, the largest size L x W x H (so players
-    can only place small things), how many each;
+  - models placed: the largest file (the rest is each player's: above);
   - custom shaders (Forma's surface shaders) and avatar scripts on or off;
   - screens for everyone on or off, and how many each player may put up;
-  - mirrors, browsers and 3D pens on or off: off, none may be used, even a player's own, and those up come down
-    (a pen's lines with it);
   - the password;
   - kick and ban (by signature), unban, take away any model;
   - another world for everyone there (World > Change the world).
@@ -237,7 +282,7 @@ and the hips bob; on the desktop the arms swing too.
 | move | WASD, Shift runs, Space jumps | left stick (where you look) |
 | turn | mouse | right stick (30° steps); your head |
 | pick up / let go | E (what you look at) | grip (what the hand is in) |
-| take a model away | Delete (yours; the host: any) | Place > Placed by you |
+| take a model away | Delete (yours; the host: any) | Menu > World > Placed |
 | menu | Esc | left lower button (X): a short press |
 | screenshot | F12 (or Print Screen) | hold the left lower button, press the left trigger (each press: one) |
 | record a video | F9 (again: stop) | hold the left lower button and the left trigger 1.5 s; again (both): stop |
@@ -245,6 +290,7 @@ and the hips bob; on the desktop the arms swing too.
 | chat | T | Menu > Chat |
 | emotions, poses, toggles (the quick panel) | Q (P: on the poses), 1 .. 9 the first emotions | right lower button (A) |
 | a held camera | click: a photo; hold: record; right click: turn it round | the holding hand's trigger: a photo; hold: record |
+| a held phys wand | click: give what you look at the window's physics | trigger: give what it points at the window's physics |
 | a held 3D pen | click: draw; hold right: rub out (3 quick: all); click the palette: a colour; drag its bar: move it | trigger: draw (its back on a line: rub out; 3 quick: all); the tip on the palette: a colour; a ray on its bar, trigger held: move it |
 | level the view (lying down, reclining) | | hold the right thumbstick pressed 1 s (the left one: put it back) |
 | the characters' circle | Left / Right | right stick |

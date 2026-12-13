@@ -87,6 +87,11 @@ struct Policy {
     // what players may use at all (off: none, shared or their own, and those up are taken down)
     bool mirrors = true, browsers = true;
     bool pens = true;                     // 3D pens (props, so "props" too): drawing in the air
+    bool editor = false;                  // the editor (Place > Editor: primitives and models shaped together; props, so "props" too)
+    bool physWand = false;                // the phys wand (Place > Tools: props made to fall, weigh and collide; props, so "props" too)
+    bool interact = true;                 // anything but walking (off: no placing, moving, pressing, drawing; only walking about)
+    // (props, maxPropTriangles, maxPropSize, maxPropsPerPlayer, mirrors, browsers, pens, editor, physWand, interact: each
+    // player's own, Abilities. The host keeps the rest as its world's and sends each player this with theirs in it)
     // both
     bool customShaders = false;           // models' own shaders run (off: their materials drawn plainly)
     bool avatarScripts = true;            // avatars' own scripts run (sandboxed JavaScript: tails, ears, faces)
@@ -94,6 +99,21 @@ struct Policy {
 
     void write(Writer& w) const;
     bool read(Reader& r);
+};
+
+// What one player may do in an instance: the admin sets it for each, and for whoever comes next (the defaults: a few
+// small props, no editor, no browsers, no phys wand). The host's own player may do anything (unlimited()).
+struct Abilities {
+    bool interact = true;                 // off: only walking about (no placing, moving, pressing, drawing)
+    bool props = true;
+    uint32_t maxProps = 3;
+    uint32_t maxPropTriangles = 1000;
+    V3 maxPropSize{0.5f, 0.5f, 0.5f};     // (its box, as placed: L W H in metres)
+    bool mirrors = true, browsers = false, pens = true, editor = false, physWand = false;
+
+    static Abilities unlimited();
+    void applyTo(Policy& p) const;        // (the player's policy: the world's, these in it)
+    bool operator==(const Abilities&) const = default;
 };
 
 // why a model may not come in under a policy ("" = it may); scale: a prop's as placed

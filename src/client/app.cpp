@@ -112,7 +112,7 @@ void App::stress() {
     if (!on) return;
     static long n = 0;
     ++n;
-    static const char* wins[] = {"menu", "avatar", "emotions", "place", "world", "settings", "video", "controls", "sound", "avatars", "worlds"};
+    static const char* wins[] = {"menu", "avatar", "emotions", "players", "world", "settings", "video", "controls", "sound", "avatars", "worlds"};
     if (n % 7 == 0) {   // a window open, another closed
         closeAll();
         openWindow(wins[(n / 7) % (sizeof wins / sizeof *wins)]);
@@ -257,7 +257,8 @@ void App::openWindow(const std::string& id) {
     pendingOpen_.insert(id);
 }
 void App::closeAll() {
-    for (auto& w : windows_) w->open = false;
+    for (auto& w : windows_)
+        if (!w->tool) w->open = false;
     pendingOpen_.clear();
 }
 
@@ -462,6 +463,7 @@ void App::leave(const std::string& why) {
         openWindow("play");
     }
     instanceId.clear();
+    if (editorOn) setEditor(false);   // (the editor is the world's: off with it)
     if (!why.empty()) status = why;
 }
 
@@ -555,6 +557,7 @@ void App::dropThumbnails() {
 }
 
 void App::placePropBytes(const std::vector<uint8_t>& bytes, float scale, const std::string& what) {
+    if (session.state() == Session::State::Joined && !session.policy.interact) return void(status = "the host lets you only walk about here");
     Model m;
     std::string err;
     if (bytes.empty() || !loadModel(bytes, m, err, {}, true)) {
@@ -718,10 +721,14 @@ void App::renderCamera() {
     camShown_ = id;
 }
 
+bool App::menusOpen() const {
+    return std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open && !w->tool; });
+}
+
 bool App::quickOnly() const {
     bool any = false;
     for (const auto& w : windows_)
-        if (w->open) {
+        if (w->open && !w->tool) {
             if (w->id != "emotions") return false;
             any = true;
         }
@@ -820,6 +827,7 @@ Pose App::localPose() const {
 
 void App::grab(int hand, uint32_t only) {
     if (held_[hand]) return;
+    if (session.state() == Session::State::Joined && !session.policy.interact) return void(status = "the host lets you only walk about here");
     const Pose p = localPose();
     const vec3 at = v(p.handPos[hand]);
     const vec3 eye = v(p.headPos), dir = qrot(p.headRot, {0, 0, -1});
@@ -1217,7 +1225,7 @@ void App::updateVoice() {
 }
 
 void App::input(double dt) {
-    const bool menuOpen = std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; });
+    const bool menuOpen = menusOpen();
     if (screen != Page::World) {
         if (captured_) glfwSetInputMode(win_, GLFW_CURSOR, GLFW_CURSOR_NORMAL), captured_ = false;
         static bool leftWas = false, rightWas = false;   // the circle: the arrow keys turn it too
@@ -1254,6 +1262,7 @@ void App::input(double dt) {
         feet_.x += mv.x, feet_.z += mv.z;
         if (swimming_) swimDy_ = qrot(p.headRot, {0, 0, -1}).y * L.stick[1] * WALK * 0.6f * float(dt) * walk;   // (in water: the way the head looks)
         if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
+        keepOutOfProps();
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
         // (the right hand holding: its stick rolls what it holds, it doesn't turn you)
         // (the quick ring open: the right stick points at its options instead)
@@ -1291,6 +1300,7 @@ void App::input(double dt) {
             static bool trigWas = false, clickWas = false;
             const bool aimed = std::hypot(R.stick[0], R.stick[1]) > 0.5f;
             if (isOpen("emotions") && ((R.trigger && !trigWas && aimed) || (R.stickClick && !clickWas))) quickPress_ = true;
+            quickDown_ = isOpen("emotions") && (R.trigger || R.stickClick);
             if (isOpen("emotions") && R.trigger && aimed) trigBlocked_[1] = true;
             trigWas = R.trigger, clickWas = R.stickClick;
         }
@@ -1373,7 +1383,10 @@ void App::input(double dt) {
     }
     // the desktop: the mouse looks while no window is open; the keys walk on while the quick panel is (it doesn't stop
     // the game: the mouse is its, the keys still yours)
-    const bool look = !menuOpen && !gui_.anyFocus() && !browsing_ && glfwGetWindowAttrib(win_, GLFW_FOCUSED);
+    // (a tool's window open, the editor's: Alt held lets the mouse go to it)
+    const bool toolOpen = std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open && w->tool; });
+    const bool freed = toolOpen && glfwGetKey(win_, GLFW_KEY_LEFT_ALT) == GLFW_PRESS;
+    const bool look = !menuOpen && !freed && !gui_.anyFocus() && !browsing_ && glfwGetWindowAttrib(win_, GLFW_FOCUSED);
     const bool walkOn = !look && quickOnly() && !gui_.anyFocus() && !browsing_ && glfwGetWindowAttrib(win_, GLFW_FOCUSED);
     if (look != captured_) {
         glfwSetInputMode(win_, GLFW_CURSOR, look ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
@@ -1406,6 +1419,7 @@ void App::input(double dt) {
         feet_.x += mv.x, feet_.z += mv.z;
         if (swimming_ && ahead != 0) swimDy_ = std::sin(pitch_) * (ahead > 0 ? 1.0f : -1.0f) * WALK * 0.6f * float(dt) * postureMoves();
         world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
+        keepOutOfProps();
         swimUp_ = held(win_, settings, Act::Jump);
         swimDown_ = swimming_ && held(win_, settings, Act::Crouch);
         if (swimUp_ && onGround_ && !swimming_) vy_ = JUMP;
@@ -1610,6 +1624,7 @@ void App::pointer(double) {
             if (!in.over || acting || !otherActing) {
                 in.x = hx, in.y = hy;
                 if (!holdingWith(h) && std::fabs(vr_->hands[h].stick[1]) > std::fabs(in.wheel / 0.3f)) in.wheel = vr_->hands[h].stick[1] * 0.3f;
+                if (wheel_ != 0 && in.wheel == 0) in.wheel = wheel_;   // (the PC's mouse wheel too, on the window a ray points at)
             }
             in.over = true;
             in.down = in.down || trig;
@@ -1750,7 +1765,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         st.shaders = settings.showCustomShaders && session.policy.customShaders;
         renderer_.draw(*myAvatar_.gpu, myAvatar_.root(p), st);
     }
-    if (!shadow) drawPens();
+    if (!shadow) drawPens(), drawEditor(), drawWand();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawPointers();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawWindows3D();
 }
@@ -1982,6 +1997,7 @@ std::vector<Screen> App::allScreens() const {
 }
 
 void App::placeScreen(ScreenKind kind, bool forAll) {
+    if (session.state() == Session::State::Joined && !session.policy.interact) return void(status = "the host lets you only walk about here");
     if (session.state() == Session::State::Joined && !(kind == ScreenKind::Mirror ? session.policy.mirrors : session.policy.browsers))
         return void(status = kind == ScreenKind::Mirror ? "this instance doesn't allow mirrors" : "this instance doesn't allow browsers");
     const Pose p = localPose();
@@ -2118,7 +2134,7 @@ void App::drawWindows2D(int sw, int sh) {
         if (voice_ && voice_->transmitting()) top += "  [mic]";
         painter_.text(12, 10, top, {1, 1, 1, 0.8f});
         if (browsing_) painter_.text(12, 10 + painter_.font().height(), "browsing the page: its keys and the mouse are its own, Esc to come back", {1, 0.85f, 0.5f, 1});
-        else if (!captured_ && !std::any_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; }))
+        else if (!captured_ && !menusOpen())
             painter_.text(12, 10 + painter_.font().height(), "click in the world to look around, Esc for the menu", theme::dim);
         else if (!inVr() && quickOnly())
             painter_.text(12, 10 + painter_.font().height(), "the game goes on: the keys walk while the ring is open", theme::dim);
@@ -2147,7 +2163,7 @@ void App::frame(double dt) {
     typed_ += vkTyped_, backspace_ = backspace_ || vkBack_, enter_ = enter_ || vkEnter_, tab_ = tab_ || vkTab_;
     vkTyped_.clear(), vkBack_ = vkEnter_ = vkTab_ = false;
     input(dt);
-    if (screen == Page::World) updatePen(dt);
+    if (screen == Page::World) updatePen(dt), updateEditor(dt), updateWand(dt);
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
             if (s2 == 1 && screen == Page::World && isOpen("emotions")) {   // (the quick ring open: the right stick's click is its)
@@ -2234,7 +2250,7 @@ void App::frame(double dt) {
             bool overWindow = false;
             for (auto& w : windows_)
                 if (w->open && mx >= w->x && my >= w->y && mx < w->x + w->w && my < w->y + w->h) overWindow = true;
-            const bool none = std::none_of(windows_.begin(), windows_.end(), [](auto& w) { return w->open; });
+            const bool none = !menusOpen() && !overWindow;
             const bool beside = !clickWas && quickOnly() && !overWindow && !gui_.anyFocus();
             if (beside) closeAll();
             if (none || beside)
@@ -2518,6 +2534,7 @@ int App::run() {
         horizonQ_ = quatFromMat(R);
     }
     peerBook.load();
+    modelHistory.load(dataDir() + "/model_history.json");
     hostCfg.load();
     if (!initWindow()) return 1;
     if (!painter_.init(cfg.assetsDir) || !renderer_.init()) {
@@ -2979,6 +2996,7 @@ int App::propEntityAt(uint32_t id, vec3 o, vec3 d, float reach, float* at) {
 
 float App::usableAt(vec3 o, vec3 d, float reach, uint32_t& prop, int& entity) {
     prop = 0, entity = -1;
+    if (session.state() == Session::State::Joined && !session.policy.interact) return -1;   // (only walking: nothing to press)
     float wt = -1;
     const int we = world_.entityAt(o, d, reach, true, &wt);
     // what is solid first: the level and its moving parts, and the props' (a button behind a prop isn't pressed)

@@ -396,6 +396,7 @@ void Gui::begin(Window& win, const UiInput& in) {
         if (overClose && in_.pressed) pressTaken_ = true;
     }
     if (in_.pressed && edges) sizeWin_ = win.id, sizeEdges_ = edges, pressTaken_ = true;
+    if (sbHeld_ && sbWin_ == win.id) sizeWin_.clear();   // (the scrollbar held: it scrolls, never sizes)
     else if (in_.pressed && overTitle) dragWin_ = win.id, pressTaken_ = true;
     // the frame: the edge under the pointer (or being dragged) lit
     const int lit = sizeWin_ == win.id ? sizeEdges_ : edges;
@@ -411,7 +412,7 @@ void Gui::begin(Window& win, const UiInput& in) {
     scrollY_ = scroll_[win.id + "#"];
     y_ = th + pad_ - scrollY_;
     cols_ = 0;
-    colW_ = rowWhole_ = win.w - 2 * pad_ - 10;
+    colW_ = rowWhole_ = win.w - 2 * pad_ - SCROLLBAR;
     p_.clip(1, th, win.w - 2, win.h - th - 1);
     if (in_.escape) focus_.clear();
 }
@@ -433,22 +434,23 @@ void Gui::end() {
     float& sc = scroll_[w.id + "#"];
     if (in_.over && in_.wheel != 0 && !wheelUsed_) sc -= in_.wheel * 48;
     if (most > 0) {
-        const float tx = w.w - 9, ty = top_ + 2, th = viewH - 4;
+        // (the bar inside the edge that sizes the window, so taking it scrolls and never sizes)
+        const float tx = w.w - EDGE - 10, ty = top_ + 2, th = viewH - 4;
         const float thumbH = std::max(24.0f, th * viewH / content), thumbY = ty + (th - thumbH) * (most > 0 ? sc / most : 0);
-        const bool overBar = in_.over && in_.x >= tx - 4 && in_.y >= ty;
+        const bool overBar = in_.over && in_.x >= tx - 4 && in_.x < w.w - EDGE && in_.y >= ty;
         if (overBar && in_.pressed) pressTaken_ = true;
         if (in_.pressed && overBar && sizeWin_ != w.id) {
             sbHeld_ = true, sbWin_ = w.id;
             sbGrab_ = (in_.y >= thumbY && in_.y < thumbY + thumbH) ? in_.y - thumbY : thumbH / 2;
         }
         if (sbHeld_ && sbWin_ == w.id && in_.down) sc = (in_.y - sbGrab_ - ty) / std::max(1.0f, th - thumbH) * most;
-        p_.rect(tx, ty, 6, th, theme::field);
-        p_.rect(tx, thumbY, 6, thumbH, sbHeld_ && sbWin_ == w.id ? theme::accent : theme::hover);
+        p_.rect(tx, ty, 8, th, theme::field);
+        p_.rect(tx, thumbY, 8, thumbH, sbHeld_ && sbWin_ == w.id ? theme::accent : theme::hover);
     }
     if (!in_.down) sbHeld_ = false;
     sc = std::clamp(sc, 0.0f, most);
     // a press on the content where no widget is: the window is held by it (moved)
-    if (in_.pressed && in_.over && in_.y >= top_ && !pressTaken_ && sizeWin_ != w.id && !(in_.x >= w.w - 13)) dragWin_ = w.id;
+    if (in_.pressed && in_.over && in_.y >= top_ && !pressTaken_ && sizeWin_ != w.id && !(in_.x >= w.w - SCROLLBAR)) dragWin_ = w.id;
     p_.end();
     if (in_.pressed && in_.over && !held_.empty()) held_.clear();
     if (!in_.down) held_.clear();
@@ -457,7 +459,7 @@ void Gui::end() {
 
 bool Gui::hit(float x, float y, float w, float h) const {
     // (only what shows: below the title bar, left of the scrollbar, off the edges that size the window)
-    if (!in_.over || in_.y < top_ || (win_ && !win_->frameless && in_.x >= win_->w - 12)) return false;
+    if (!in_.over || in_.y < top_ || (win_ && !win_->frameless && in_.x >= win_->w - SCROLLBAR)) return false;
     if (win_ && win_->resizable && (in_.x < EDGE || in_.y > win_->h - EDGE)) return false;
     if (!holding() && in_.x >= x && in_.y >= y && in_.x < x + w && in_.y < y + h) {
         if (in_.pressed) pressTaken_ = true;

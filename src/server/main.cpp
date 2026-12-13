@@ -25,19 +25,27 @@ static void usage() {
     std::puts("spatia-server [--port N] [--password PW] [--level file.scena] [--name NAME] [--max-players N] [--no-lan]");
 }
 
-static void printPolicy(const Policy& p) {
+static const char* onOff(bool b) { return b ? "on" : "off"; }
+
+static void printAbilities(const char* who, const Abilities& a) {
+    std::printf("%s: interact %s, props %s, %u each, %u triangles, %.2f x %.2f x %.2f m; mirrors %s, browsers %s, pens %s, editor %s, wand %s\n",
+                who, onOff(a.interact), onOff(a.props), a.maxProps, a.maxPropTriangles, a.maxPropSize.z, a.maxPropSize.x, a.maxPropSize.y,
+                onOff(a.mirrors), onOff(a.browsers), onOff(a.pens), onOff(a.editor), onOff(a.physWand));
+}
+
+static void printPolicy(const Policy& p, const Abilities& defaults) {
     std::printf("name %s, players %u\n", p.serverName.c_str(), p.maxPlayers);
     std::printf("avatars %s, at most %s, %u triangles\n", p.customAvatars ? "own" : "default only", humanBytes(p.maxAvatarBytes).c_str(),
                 p.maxAvatarTriangles);
-    std::printf("props %s, at most %s, %u triangles, %.2f x %.2f x %.2f m, %u each\n", p.props ? "on" : "off",
-                humanBytes(p.maxPropBytes).c_str(), p.maxPropTriangles, p.maxPropSize.x, p.maxPropSize.z, p.maxPropSize.y,
-                p.maxPropsPerPlayer);
-    std::printf("custom shaders %s\n", p.customShaders ? "on" : "off");
-    std::printf("mirrors %s, browsers %s, pens %s\n", p.mirrors ? "on" : "off", p.browsers ? "on" : "off", p.pens ? "on" : "off");
-    std::puts("(set keys: name players avatars avatar-mb avatar-tris props prop-mb prop-tris prop-size LxWxH prop-count shaders mirrors browsers pens)");
+    std::printf("props' files at most %s\n", humanBytes(p.maxPropBytes).c_str());
+    std::printf("custom shaders %s\n", onOff(p.customShaders));
+    printAbilities("whoever joins", defaults);
+    std::puts("(set keys: name players avatars avatar-mb shaders prop-mb; and for whoever joins, or one player with\n"
+              " allow <id> <key> <value>: interact props prop-tris prop-size LxWxH prop-count mirrors browsers pens editor wand)");
 }
 
-static bool setKey(Policy& p, const std::string& k, const std::string& v) {
+// a key of the world's (1), of what a player may do (2), or none (0)
+static int setKey(Policy& p, Abilities& a, const std::string& k, const std::string& v) {
     try {
         auto on = [&] { return v == "on" || v == "1" || v == "yes" || v == "true"; };
         if (k == "name") p.serverName = v.substr(0, 64);
@@ -45,22 +53,26 @@ static bool setKey(Policy& p, const std::string& k, const std::string& v) {
         else if (k == "avatars") p.customAvatars = on();
         else if (k == "avatar-mb") p.maxAvatarBytes = uint64_t(std::stod(v) * 1024 * 1024);
         else if (k == "avatar-tris") p.maxAvatarTriangles = uint32_t(std::stoul(v));
-        else if (k == "props") p.props = on();
         else if (k == "prop-mb") p.maxPropBytes = uint64_t(std::stod(v) * 1024 * 1024);
-        else if (k == "prop-tris") p.maxPropTriangles = uint32_t(std::stoul(v));
-        else if (k == "prop-count") p.maxPropsPerPlayer = uint32_t(std::stoul(v));
         else if (k == "shaders") p.customShaders = on();
-        else if (k == "mirrors") p.mirrors = on();
-        else if (k == "browsers") p.browsers = on();
-        else if (k == "pens") p.pens = on();
+        else if (k == "interact") return a.interact = on(), 2;
+        else if (k == "props") return a.props = on(), 2;
+        else if (k == "prop-tris") return a.maxPropTriangles = uint32_t(std::stoul(v)), 2;
+        else if (k == "prop-count") return a.maxProps = uint32_t(std::min<unsigned long>(std::stoul(v), 1000)), 2;
+        else if (k == "mirrors") return a.mirrors = on(), 2;
+        else if (k == "browsers") return a.browsers = on(), 2;
+        else if (k == "pens") return a.pens = on(), 2;
+        else if (k == "editor") return a.editor = on(), 2;
+        else if (k == "wand") return a.physWand = on(), 2;
         else if (k == "prop-size") {   // L x W x H: length (depth, z), width (x), height (y)
             float l, w, h;
-            if (std::sscanf(v.c_str(), "%fx%fx%f", &l, &w, &h) != 3) return false;
-            p.maxPropSize = {w, h, l};
-        } else return false;
-        return true;
+            if (std::sscanf(v.c_str(), "%fx%fx%f", &l, &w, &h) != 3 || !(l > 0 && w > 0 && h > 0)) return 0;
+            a.maxPropSize = {w, h, l};
+            return 2;
+        } else return 0;
+        return 1;
     } catch (...) {
-        return false;
+        return 0;
     }
 }
 
@@ -116,7 +128,23 @@ int main(int argc, char** argv) {
                 for (const auto& p : host.peers())
                     std::printf("%u  %-20s %s  %s  avatar %s, %d props\n", p.id, p.name.c_str(), p.uuid.c_str(), p.address.c_str(),
                                 p.avatarHash.empty() ? "default" : (humanBytes(p.avatar.bytes) + ", " + std::to_string(p.avatar.triangles) + " tris").c_str(),
-                                p.props);
+                                p.props),
+                        printAbilities("  may", p.abilities);
+            } else if (cmd == "allow") {   // allow <id> <key> <value>: what one player may do
+                std::istringstream rs(rest);
+                uint32_t id = 0;
+                std::string k, v;
+                rs >> id >> k >> v;
+                bool found = false;
+                for (const auto& p : host.peers()) {
+                    if (p.id != id || p.admin) continue;
+                    Abilities a = p.abilities;
+                    Policy ignored;
+                    if (setKey(ignored, a, k, v) == 2) host.setAbilities(p.uuid, p.name, a), printAbilities(p.name.c_str(), a);
+                    else std::puts("allow <id> <key> <value>: see policy");
+                    found = true;
+                }
+                if (!found) std::printf("no player %u (the host's own can't be limited)\n", id);
             } else if (cmd == "kick" || cmd == "ban") {
                 std::istringstream rs(rest);
                 uint32_t id = 0;
@@ -143,12 +171,16 @@ int main(int argc, char** argv) {
                 host.setPassword(rest);
                 std::puts(rest.empty() ? "no password now" : "password set");
             } else if (cmd == "policy") {
-                printPolicy(pol);
+                printPolicy(pol, host.config().defaults);
             } else if (cmd == "set") {
                 std::istringstream rs(rest);
                 std::string k, v;
                 rs >> k >> v;
-                if (setKey(pol, k, v)) host.setPolicy(pol), printPolicy(pol);
+                Abilities d = host.config().defaults;
+                const int which = setKey(pol, d, k, v);
+                if (which == 1) host.setPolicy(pol);
+                if (which == 2) host.setDefaultAbilities(d);
+                if (which) printPolicy(host.policy(), host.config().defaults);
                 else std::puts("set <key> <value>: see policy");
             } else if (cmd == "save") {
                 HostConfig c = host.config();
@@ -157,7 +189,7 @@ int main(int argc, char** argv) {
             } else if (cmd == "quit" || cmd == "stop") {
                 quitting = true;
             } else if (!cmd.empty()) {
-                std::puts("players | kick | ban | unban | bans | props | remove | clear | say | password | policy | set | save | quit");
+                std::puts("players | allow | kick | ban | unban | bans | props | remove | clear | say | password | policy | set | save | quit");
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

@@ -30,6 +30,7 @@
 #include "common/library.hpp"
 #include "common/api_server.hpp"
 #include "common/osc.hpp"
+#include "common/model_history.hpp"
 #include <future>
 #include "server/host.hpp"
 #include <map>
@@ -41,6 +42,13 @@
 
 struct GLFWwindow;
 
+namespace spatia {
+
+struct EditorState;   // (client/editor.cpp)
+}
+namespace forma {
+class Mesh;
+}
 namespace spatia {
 
 class VR;
@@ -259,6 +267,21 @@ private:
     // and trigger; the desktop, aimed at and dragged); a colour chosen by touching it with the tip (VR) or by clicking
     // it
     std::map<std::string, bool> penHashes_;
+    // the phys wand (prop.json "wand": true; client/wand.cpp): held, what it points at given the physics in its window
+    bool isWand(const std::string& hash);
+    int wandHand();                       // (the hand holding one, -1 none)
+    uint32_t wandTarget(vec3 o, vec3 d, float& t);
+    void updateWand(double dt);
+    void drawWand();
+    void keepOutOfProps();                // (players kept out of the props that collide)
+    std::map<std::string, bool> wandHashes_;
+    uint32_t wandAim_ = 0;
+    float wandAimT_ = 0;
+    bool wandWas_ = false;
+public:
+    float wandMass_ = 5;
+    bool wandGravity_ = true, wandCollide_ = true;
+private:
     bool isPen(const std::string& hash);
     int penHand();                        // (the hand holding a pen: 1 the right (the desktop's), 0 the left; -1 none)
     void updatePen(double dt);
@@ -392,6 +415,45 @@ public:
     float quickSpin_ = 0, quickSpinShown_ = 0;   // (shown: gliding to it)
     float quickStick_[2] = {0, 0};   // (VR: the right stick, while the ring is open: it points instead of turning)
     bool quickPress_ = false;        // (VR: the right trigger, the stick pointing, or its click: the ring's press)
+    bool quickDown_ = false;         // (VR: that press still held: a long press is a hold)
+    // a press on an option that has a hold (Place > Models: its menu): which, on which ring, since when; let go
+    // sooner than QUICK_HOLD it is a click
+    int quickHoldIdx_ = -1, quickHoldTab_ = -2;
+    double quickHoldAt_ = 0;
+    static constexpr double QUICK_HOLD = 0.5;
+    // Place > Models: the models placed, the most used first (common/model_history: dataDir()/model_history.json);
+    // the one held in the ring (its window: placed, or taken out of the history); the picker's folder
+    ModelHistory modelHistory;
+    std::string modelMenuPath, modelDir, modelError;
+    void placeFromHistory(const std::string& path);   // placed, counted, kept
+    void forgetModel(const std::string& path);
+    // Place > Primitives: primitive i's .prop (common/primitives), made once into the cache (its preview drawn from it)
+    std::string primitivePath(int i);
+    // Place > Editor: switched on and off there (and only where the host allows it: Policy::editor); its window
+    // ("editor", a tool's: open beside the game) floats with us while it is on
+    bool editorOn = false;
+    void setEditor(bool on);
+    bool menusOpen() const;   // a window open that holds the game up (a tool's, as the editor's, doesn't)
+    void updateEditor(double dt);   // (each frame in a world: its window with us, its tool's presses; off when the host says so)
+    void drawEditor();              // (what it can edit, lit; what is selected; the tool's handles and lines)
+    // its tools (client/editor.cpp): Select, Scale, Draw and Push/Pull are modes (EditTool); Union, Split, Undo,
+    // Redo and Save act at once
+    enum class EditTool { None, Select, Scale, Draw, PushPull };
+    EditTool editTool() const;
+    void setEditTool(EditTool t);
+    size_t editSelected() const;
+    bool editCanUndo() const, editCanRedo() const;
+    void editUnion(), editSplit(), editUndo(), editRedo(), editSave();
+    std::string editHint() const;   // (what the tool in hand does: under its buttons)
+    std::shared_ptr<EditorState> ed_;
+    // (an edit: each prop replaced by its new shape, in its own frame, an empty one only taken away; a new shape put
+    // up where xf says; the selected shapes in the first one's frame)
+    void editReplace(const std::vector<std::pair<uint32_t, forma::Mesh>>& made, const std::string& what);
+    void editPut(const forma::Mesh& mesh, const Transform& xf, const std::string& what);
+    bool editShapesInFirst(std::vector<forma::Mesh>& out);
+    float editorYaw_ = 0;
+    bool editorFollowSet_ = false, editorPlaced_ = false;
+    vec3 editorOffset_;
     // the avatar's own pictures (avatar.json "icon": its toggles', its poses'), made into textures as first shown (0: none)
     GLuint avatarIcon(const std::string& file);
     void setPosture(uint8_t p);

@@ -9,7 +9,7 @@
 
 namespace spatia {
 
-constexpr uint32_t PROTOCOL_VERSION = 11;   // (11: pens' strokes; mirrors, browsers and pens in the policy. 2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
+constexpr uint32_t PROTOCOL_VERSION = 13;   // (13: each player's own abilities in their policy, the phys wand, PropPhysics. 12: the editor in the policy. 11: pens' strokes; mirrors, browsers and pens in the policy. 2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
 constexpr uint16_t DEFAULT_PORT = 27770;
 constexpr uint16_t LAN_DISCOVERY_PORT = 27771;
 constexpr size_t ASSET_CHUNK = 256 * 1024;   // an asset (an avatar, a prop, the level) goes in pieces this big
@@ -79,6 +79,9 @@ enum class Msg : uint8_t {
     StrokeGrow,     // S->C  u32 stroke id, u32 pen, u32 author, u32 their stroke number, u32 rgba, f32 width, u32 first, u16 n, n x V3
     StrokeErase,    // C->S  u32 pen (in hand), u8 all (1: every stroke drawn with it), u16 n, n x u32 stroke ids (touched by its back)
     StrokeGone,     // S->C  u16 n, n x u32 stroke ids
+    // ---- the phys wand (a prop with "wand": true): a prop made to fall, weigh and collide ----
+    PropPhysics,    // C->S  u32 prop id, f32 mass, u8 flags (1 gravity, 2 collision): set with the wand in hand
+                    // S->C  u32 prop id, f32 mass, u8 flags: how it is now (after each PropSpawn, and when set)
 };
 
 struct Writer {

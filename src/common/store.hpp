@@ -172,7 +172,15 @@ bool validHash(const std::string& hash);              // 64 hex digits
 
 // the host's own: its policy and what it was last started with, whom it banned
 struct HostConfig {
-    Policy policy;
+    Policy policy;                // (the world's; its players' own parts come from their Abilities)
+    // what players may do: whoever comes (defaults), and those the admin set by their signature (their name kept, to
+    // show them)
+    Abilities defaults;
+    struct Known {
+        std::string name;
+        Abilities abilities;
+    };
+    std::map<std::string, Known> players;
     std::string password;
     uint16_t port = DEFAULT_PORT;
     std::string level;
@@ -181,6 +189,12 @@ struct HostConfig {
     void save() const;
     nlohmann::json toJson() const;
     void fromJson(const nlohmann::json& j);
+    nlohmann::json abilitiesJson() const;
+    // a player's, by signature: as the admin set them, else the defaults
+    Abilities abilitiesOf(const std::string& uuid) const {
+        auto it = players.find(uuid);
+        return it == players.end() ? defaults : it->second.abilities;
+    }
 };
 
 // an instance the player made: what it is started with (Play > Create Instance; Load Instance starts it again)

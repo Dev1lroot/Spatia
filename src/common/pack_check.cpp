@@ -337,7 +337,7 @@ void checkProp(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no prop.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("prop.json isn't valid JSON (an object)");
-    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "scripts"}, r);
+    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "pen", "wand", "scripts"}, r);
     if (!want(j, "model", &json::is_string, "the model's file name", "prop.json", r)) return r.errors.push_back("prop.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
     if (!f.count(mp)) return r.errors.push_back("prop.json: the model \"" + mp + "\" isn't in it");
@@ -350,13 +350,14 @@ void checkProp(const Files& f, PackReport& r) {
     if (!checkModel(f, j, "prop.json", mp, m, r, used)) return;
     if (want(j, "physics", &json::is_object, "an object", "prop.json", r)) {
         const json& p = j["physics"];
-        keys(p, "prop.json physics", {"mass", "friction", "bounce", "gravity"}, r);
+        keys(p, "prop.json physics", {"mass", "friction", "bounce", "gravity", "collision"}, r);
         if (want(p, "mass", &json::is_number, "kilograms", "prop.json physics", r) && (p["mass"].get<double>() < 0.01 || p["mass"].get<double>() > 10000))
             r.errors.push_back("prop.json physics: \"mass\" must be within 0.01 .. 10000 (kg)");
         for (const char* n : {"friction", "bounce"})
             if (want(p, n, &json::is_number, "a number", "prop.json physics", r) && (p[n].get<double>() < 0 || p[n].get<double>() > 1))
                 r.errors.push_back(std::string("prop.json physics: \"") + n + "\" must be within 0 .. 1");
         want(p, "gravity", &json::is_boolean, "true or false", "prop.json physics", r);
+        want(p, "collision", &json::is_boolean, "true or false", "prop.json physics", r);
     }
     // its scripts, and its entities' (a .forma's): compiled, then run for a few seconds, everything pressed once
     std::vector<std::pair<std::string, std::string>> scripts;

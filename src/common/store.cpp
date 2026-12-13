@@ -643,7 +643,44 @@ void HostConfig::fromJson(const json& j) {
         take(p, "screens", policy.screens);
         take(p, "maxScreensPerPlayer", policy.maxScreensPerPlayer);
         take(p, "mirrors", policy.mirrors), take(p, "browsers", policy.browsers), take(p, "pens", policy.pens);
+        take(p, "editor", policy.editor);
     }
+    // what players may do: the defaults, and each one the admin set (by signature)
+    auto abilities = [](const json& o, Abilities& a) {
+        take(o, "interact", a.interact), take(o, "props", a.props), take(o, "maxProps", a.maxProps);
+        take(o, "maxPropTriangles", a.maxPropTriangles);
+        std::vector<float> sz;
+        take(o, "maxPropSize", sz);
+        if (sz.size() == 3) a.maxPropSize = {sz[0], sz[1], sz[2]};
+        take(o, "mirrors", a.mirrors), take(o, "browsers", a.browsers), take(o, "pens", a.pens);
+        take(o, "editor", a.editor), take(o, "physWand", a.physWand);
+    };
+    if (auto it = j.find("abilities"); it != j.end() && it->is_object()) {
+        if (auto d = it->find("defaults"); d != it->end() && d->is_object()) abilities(*d, defaults);
+        if (auto ps = it->find("players"); ps != it->end() && ps->is_object())
+            for (auto e = ps->begin(); e != ps->end() && players.size() < 10000; ++e) {
+                if (!e.value().is_object() || e.key().empty() || e.key().size() > 128) continue;
+                Known k;
+                k.abilities = defaults;
+                take(e.value(), "name", k.name);
+                abilities(e.value(), k.abilities);
+                players[e.key()] = k;
+            }
+    }
+}
+json HostConfig::abilitiesJson() const {
+    auto one = [](const Abilities& a) {
+        return json{{"interact", a.interact}, {"props", a.props}, {"maxProps", a.maxProps}, {"maxPropTriangles", a.maxPropTriangles},
+                    {"maxPropSize", {a.maxPropSize.x, a.maxPropSize.y, a.maxPropSize.z}}, {"mirrors", a.mirrors}, {"browsers", a.browsers},
+                    {"pens", a.pens}, {"editor", a.editor}, {"physWand", a.physWand}};
+    };
+    json ps = json::object();
+    for (const auto& [uuid, k] : players) {
+        json o = one(k.abilities);
+        o["name"] = k.name;
+        ps[uuid] = o;
+    }
+    return {{"defaults", one(defaults)}, {"players", ps}};
 }
 json HostConfig::toJson() const {
     const Policy& p = policy;
@@ -655,7 +692,7 @@ json HostConfig::toJson() const {
               {"maxPropBytes", p.maxPropBytes}, {"maxPropTriangles", p.maxPropTriangles},
               {"maxPropSize", {p.maxPropSize.x, p.maxPropSize.y, p.maxPropSize.z}}, {"maxPropsPerPlayer", p.maxPropsPerPlayer},
               {"customShaders", p.customShaders}, {"avatarScripts", p.avatarScripts}, {"propScripts", p.propScripts}, {"screens", p.screens},
-              {"maxScreensPerPlayer", p.maxScreensPerPlayer}, {"mirrors", p.mirrors}, {"browsers", p.browsers}, {"pens", p.pens}}}};
+              {"maxScreensPerPlayer", p.maxScreensPerPlayer}, {"mirrors", p.mirrors}, {"browsers", p.browsers}, {"pens", p.pens}, {"editor", p.editor}}}, {"abilities", abilitiesJson()}};
 }
 void HostConfig::load() {
     json j;

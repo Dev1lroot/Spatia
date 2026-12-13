@@ -17,6 +17,9 @@
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
 #include "common/quick_ring.hpp"
+#include "common/model_history.hpp"
+#include "common/primitives.hpp"
+#include "core/Solids.h"
 #include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
@@ -350,11 +353,12 @@ static void testSessions() {
     if (!alice || !bob) return;
 
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0;
     cfg.lan = false;
     cfg.password = "secret";
     cfg.policy.serverName = "Test";
-    cfg.policy.maxPropSize = {1, 1, 1};
+    cfg.defaults.maxPropSize = {1, 1, 1};
     Host host;
     std::vector<std::string> logLines;
     host.log = [&](const std::string& s) { logLines.push_back(s); };
@@ -391,18 +395,18 @@ static void testSessions() {
     CHECK(pump(host, {&a, &b}, [&] { return !a.avatarProblem.empty() && b.peers[a.myId].avatarHash.empty(); }));
     CHECK(b.policy.maxAvatarTriangles == 10);
 
-    // props: one small enough, one too big (and the same one scaled down: fine)
+    // props (Bob's: Alice, the host, has no limits): one small enough, one too big (and the same one scaled down: fine)
     const std::vector<uint8_t> small = boxForma(0.3, 0.3, 0.3), big = boxForma(1.5, 0.5, 0.5);
     Transform xf;
     xf.pos = {0, 1, -1};
-    a.placeProp(small, xf);
-    a.placeProp(big, xf);
+    b.placeProp(small, xf);
+    b.placeProp(big, xf);
     CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 1 && a.props.size() == 1; }));
     bool rejected = false;
-    for (const auto& e : a.events) rejected = rejected || (e.kind == Session::Event::Error && e.text.find("bigger") != std::string::npos);
+    for (const auto& e : b.events) rejected = rejected || (e.kind == Session::Event::Error && e.text.find("bigger") != std::string::npos);
     CHECK(rejected);
     xf.scale = 0.5f;
-    a.placeProp(big, xf);
+    b.placeProp(big, xf);
     CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 2; }));
     // Bob moves one, Alice sees it
     const uint32_t pid = b.props.begin()->first;
@@ -411,8 +415,9 @@ static void testSessions() {
     b.moveProp(pid, moved, 2);
     CHECK(pump(host, {&a, &b}, [&] { return a.props.count(pid) && std::fabs(a.props[pid].xf.pos.x - 2) < 1e-4f && a.props[pid].holder == b.myId; }));
     // the host shrinks the allowed size: the bigger prop goes
-    pol.maxPropSize = {0.5f, 0.5f, 0.5f};
-    host.setPolicy(pol);
+    Abilities smaller = host.config().defaults;
+    smaller.maxPropSize = {0.5f, 0.5f, 0.5f};
+    host.setDefaultAbilities(smaller);
     CHECK(pump(host, {&a, &b}, [&] { return b.props.size() == 1; }));
 
     // poses and voice pass between them
@@ -480,7 +485,12 @@ static void testSessions() {
 
     // Bob blocks Alice: neither sees the other, nor her props; her voice no longer reaches him
     b.block(a.myUuid, true);
-    CHECK(pump(host, {&a, &b}, [&] { return b.peers.empty() && a.peers.empty() && b.props.empty(); }));
+    auto noneOfHers = [&] {
+        for (const auto& [id, pr] : b.props)
+            if (pr.owner == a.myId) return false;
+        return true;
+    };
+    CHECK(pump(host, {&a, &b}, [&] { return b.peers.empty() && a.peers.empty() && noneOfHers(); }));
     // nor each other's screens: Bob, who blocked, none of Alice's; Alice, blocked, none of Bob's
     CHECK(pump(host, {&a, &b}, [&] {
         return a.screens.size() == 1 && a.screens.begin()->second.owner == a.myId && b.screens.size() == 1 && b.screens.begin()->second.owner == b.myId;
@@ -612,6 +622,7 @@ static void testWorldSession() {
     std::string err;
     auto a = characters::create("A", err), b = characters::create("B", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false, cfg.level = path;
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -676,6 +687,7 @@ static void testPropSession() {
     std::string err;
     auto a = characters::create("A", err), b = characters::create("B", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false;
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -722,6 +734,7 @@ static void testAvatarHeights() {
     std::string err;
     auto a = characters::create("A", err), b = characters::create("B", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false;
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -850,6 +863,7 @@ static void testLevelChange() {
     std::string err;
     auto a = characters::create("A", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false;   // (the flat world first)
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -878,6 +892,7 @@ static void testScreenAddress() {
     std::string err;
     auto a = characters::create("A", err), b = characters::create("B", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false;
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -1594,6 +1609,7 @@ static void testFreshClientGetsAssets() {
     auto cb = characters::create("B", err);
     as(H);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false, cfg.level = H + "/test.world";
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -1709,6 +1725,7 @@ static void testPens() {
     std::string err;
     auto a = characters::create("A", err), b = characters::create("B", err);
     HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();   // (these sessions are of other things: everyone may do anything)
     cfg.port = 0, cfg.lan = false;
     Host host;
     CHECK(host.start(cfg, err, "127.0.0.1"));
@@ -1754,9 +1771,9 @@ static void testPens() {
     // a line, then pens switched off: the pen goes, its line with it; a new one is turned down
     sa.drawStroke(id, 4, 0x0000ffffu, 0.01f, {{0, 1.0f, -0.5f}});
     CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 1; }));
-    Policy pol = sb.policy;
+    Abilities pol = host.config().defaults;
     pol.pens = false;
-    host.setPolicy(pol);
+    host.setDefaultAbilities(pol);
     CHECK(pump(host, {&sa, &sb}, [&] { return sa.props.empty() && sb.props.empty() && sb.strokes.empty() && !sb.policy.pens; }));
     sa.placeProp(pen, xf);
     CHECK(pump(host, {&sa, &sb}, [&] {
@@ -1766,13 +1783,13 @@ static void testPens() {
     }));
     // mirrors switched off: a shared mirror comes down, a new one is turned down; a browser still goes up
     pol.pens = true;
-    host.setPolicy(pol);
+    host.setDefaultAbilities(pol);
     Screen m;
     m.kind = ScreenKind::Mirror;
     sa.placeScreen(m);
     CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1; }));
     pol.mirrors = false;
-    host.setPolicy(pol);
+    host.setDefaultAbilities(pol);
     CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.empty() && !sb.policy.mirrors; }));
     sa.placeScreen(m);
     Screen br;
@@ -1783,6 +1800,266 @@ static void testPens() {
     std::error_code ec;
     fs::remove_all(dir, ec);
     std::printf("[ ok ] pens\n");
+}
+
+static void testAbilities() {
+    // what each player may do: the host anything; whoever joins the defaults (3 models, 1000 triangles, 50 cm, no
+    // editor, browsers or wand); one player set apart; interact off, only walking; the phys wand
+    {
+        Policy p;
+        Abilities a;
+        a.physWand = true, a.interact = false;
+        a.applyTo(p);
+        Writer w;
+        p.write(w);
+        Reader r(w.buf);
+        Policy back;
+        back.read(r);
+        CHECK(r.ok && back.physWand && !back.interact && back.maxPropsPerPlayer == 3 && back.maxPropTriangles == 1000);
+        CHECK(!back.editor && !back.browsers && std::fabs(back.maxPropSize.x - 0.5f) < 1e-6f);
+        HostConfig hc, hb;
+        hc.defaults.maxProps = 7;
+        hc.players["abc"].name = "Davy";
+        hc.players["abc"].abilities.editor = true;
+        hc.players["abc"].abilities.interact = false;
+        hb.fromJson(hc.toJson());
+        CHECK(hb.defaults.maxProps == 7 && hb.players.count("abc") && hb.players["abc"].name == "Davy");
+        CHECK(hb.players["abc"].abilities.editor && !hb.players["abc"].abilities.interact);
+        CHECK(hb.abilitiesOf("abc").editor && !hb.abilitiesOf("xyz").editor && hb.abilitiesOf("xyz").maxProps == 7);
+        HostConfig bad;
+        bad.fromJson(nlohmann::json::parse(R"({"abilities": {"defaults": {"maxProps": "many", "editor": 1}, "players": [1, 2]}})"));
+        CHECK(bad.defaults.maxProps == 3 && !bad.defaults.editor && bad.players.empty());   // (what isn't right: left as it was)
+    }
+    const std::string dir = (fs::temp_directory_path() / ("spatia-abilities-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err));
+    CHECK(pump(host, {&sa}, [&] { return sa.state() == Session::State::Joined; }));
+    host.setAdmin(sa.myUuid);
+    CHECK(sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.state() == Session::State::Joined && sa.peers.size() == 1; }));
+    // the host's own: unlimited (told again, as the admin); B's: the defaults
+    sa.events.clear();
+    host.setDefaultAbilities(host.config().defaults);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.policy.editor && sa.policy.maxPropsPerPlayer > 100; }));
+    CHECK(!sb.policy.editor && !sb.policy.browsers && !sb.policy.physWand && sb.policy.maxPropsPerPlayer == 3 && sb.policy.interact);
+    // B: three small ones, then no more; one too big
+    Transform xf;
+    xf.pos = {0, 1, -1};
+    for (int i = 0; i < 4; ++i) sb.placeProp(boxForma(0.1 + 0.01 * i, 0.1, 0.1), xf);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& e : sb.events)
+            if (e.text.find("as many") != std::string::npos) return sa.props.size() == 3;
+        return false;
+    }));
+    sb.events.clear();
+    sb.placeProp(boxForma(0.6, 0.1, 0.1), xf);   // (over the 50 cm, and the count)
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.events.empty(); }));
+    // A (the host) as many and as big as they like
+    sa.placeProp(boxForma(2, 2, 2), xf);
+    for (int i = 0; i < 3; ++i) sa.placeProp(boxForma(0.2 + 0.01 * i, 0.1, 0.1), xf);   // (4: more than B's 3)
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props.size() == 7; }));
+    // B no browsers by default; a browser of A's goes up
+    Screen br;
+    br.kind = ScreenKind::Browser, br.url = "https://example.org";
+    sb.placeScreen(br);
+    sa.placeScreen(br);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1; }));
+    pump(host, {&sa, &sb}, [] { return false; }, 0.2);
+    CHECK(sa.screens.size() == 1 && sa.screens.begin()->second.owner == sa.myId);
+    // B set apart: one model fewer (their newest goes); then interact off: B moves nothing, removes nothing, places nothing
+    Abilities ab = host.config().defaults;
+    ab.maxProps = 2;
+    host.setAbilities(sb.myUuid, "B", ab);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props.size() == 6 && sb.policy.maxPropsPerPlayer == 2; }));
+    CHECK(host.config().players.count(sb.myUuid) && host.abilitiesOf(sb.myUuid).maxProps == 2 && host.config().defaults.maxProps == 3);
+    ab.interact = false;
+    host.setAbilities(sb.myUuid, "B", ab);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.policy.interact; }));
+    uint32_t bs = 0, as = 0;
+    for (const auto& [id, pr] : sb.props) (pr.owner == sb.myId ? bs : as) = id;
+    CHECK(bs && as && sa.props.size() == 6);   // (theirs kept: only frozen)
+    Transform moved = sb.props[as].xf;
+    moved.pos = {5, 1, 5};
+    sb.moveProp(as, moved, 2);
+    sb.removeProp(bs);
+    sb.placeProp(boxForma(0.1, 0.1, 0.1), xf);
+    pump(host, {&sa, &sb}, [] { return false; }, 0.3);
+    CHECK(sa.props.size() == 6 && std::fabs(sa.props[as].xf.pos.x - 5) > 1e-3f && std::fabs(sb.props[as].xf.pos.x - 5) > 1e-3f);
+    // back to the defaults (forgotten): free again
+    host.forgetAbilities(sb.myUuid);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.policy.interact && sb.policy.maxPropsPerPlayer == 3; }));
+    CHECK(!host.config().players.count(sb.myUuid));
+    // the phys wand: B may not bring one; A's, in hand, makes A's box fall and collide
+    sb.events.clear();
+    sb.placeProp(wandProp(), xf);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& e : sb.events)
+            if (e.text.find("phys wand") != std::string::npos) return true;
+        return false;
+    }));
+    sa.placeProp(wandProp(), xf);
+    const std::string wh = sha256Hex(wandProp());
+    uint32_t wid = 0;
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& [id, pr] : sa.props)
+            if (pr.hash == wh) wid = id;
+        return wid != 0;
+    }));
+    uint32_t target = 0;
+    for (const auto& [id, pr] : sa.props)
+        if (pr.owner == sa.myId && id != wid) target = id;
+    sb.setPropPhysics(target, 3, true, true);   // (B: no wand, not theirs to change)
+    sa.setPropPhysics(target, 3, true, true);   // (A: no wand in hand yet)
+    pump(host, {&sa, &sb}, [] { return false; }, 0.2);
+    CHECK(!sb.props[target].gravity && !sb.props[target].collide);
+    sa.moveProp(wid, sa.props[wid].xf, 1);
+    pump(host, {&sa, &sb}, [] { return false; }, 0.1);
+    sa.setPropPhysics(target, 3, true, true);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[target].gravity && sb.props[target].collide && std::fabs(sb.props[target].mass - 3) < 1e-4f; }));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[target].xf.pos.y < 0.5f; }, 3));   // (it fell)
+    // someone joining later is told its physics too
+    Session sc;
+    auto c = characters::create("C", err);
+    CHECK(sc.connect("127.0.0.1", host.port(), "C", c->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb, &sc}, [&] { return sc.props.count(target) && sc.props[target].gravity && sc.props[target].collide; }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] abilities\n");
+}
+
+static void testEditor() {
+    // Place > Models: the most used first, of as many the latest; forgotten when taken out; kept as JSON, what is
+    // wrong in it skipped; never more than MAX
+    {
+        ModelHistory h;
+        h.use("a.prop", 1), h.use("b.prop", 2), h.use("b.prop", 3), h.use("c.prop", 4);
+        auto o = h.ordered();
+        CHECK(o.size() == 3 && o[0].path == "b.prop" && o[0].uses == 2 && o[1].path == "c.prop" && o[2].path == "a.prop");
+        CHECK(h.remove("c.prop") && !h.remove("c.prop") && !h.has("c.prop") && h.size() == 2);
+        ModelHistory k;
+        CHECK(k.fromJson(h.toJson()) && k.ordered().size() == 2 && k.ordered()[0].path == "b.prop" && k.ordered()[0].uses == 2);
+        CHECK(k.fromJson(R"({"models": [{"path": 5}, {"path": "x.prop", "uses": -3}, {"path": "x.prop"}, "junk", {"path": "y.prop", "uses": 4}]})"));
+        CHECK(k.size() == 2 && k.ordered()[0].path == "y.prop" && k.ordered()[1].uses == 0);
+        CHECK(!k.fromJson("[1, 2]") && !k.fromJson("not json"));
+        ModelHistory big;
+        for (size_t i = 0; i < ModelHistory::MAX + 20; ++i) big.use("m" + std::to_string(i), double(i));
+        CHECK(big.size() == ModelHistory::MAX && big.has("m219") && !big.has("m0"));
+    }
+    // Place > Primitives: each a prop that passes the packer's checks, drawn, small enough to hold, its .forma a
+    // closed solid (so the editor's booleans take it)
+    CHECK(primitiveCount() >= 10 && std::string(primitiveId(0)) == "box" && std::string(primitiveLabel(primitiveCount())).empty());
+    for (int i = 0; i < primitiveCount(); ++i) {
+        const std::vector<uint8_t> bytes = primitiveProp(i);
+        Model m;
+        std::string err;
+        PropConfig pc;
+        std::vector<uint8_t> forma;
+        std::vector<std::pair<std::string, std::string>> scripts;
+        forma::ModelState st;
+        const bool ok = !bytes.empty() && checkPackage(bytes).ok() && loadModel(bytes, m, err) && m.stats.triangles > 0 && readProp(bytes, pc, forma, scripts) &&
+                        !forma.empty() && readFormaState(forma, st, err) && forma::isSolid(st.mesh);
+        CHECK(ok);
+        if (!ok) std::printf("  primitive %s: %s\n", primitiveId(i), err.c_str());
+        CHECK(m.max.y - m.min.y > 0.1f && m.max.y - m.min.y < 0.6f && std::fabs(m.min.y) < 1e-3f);   // (standing on its base, Y up)
+    }
+    // the editor's work: two boxes united (one solid, more than either, less than both), split (three pieces), a face
+    // pulled out (more volume); each made a prop again that passes
+    {
+        forma::Mesh a, b, u, aOnly, both, bOnly;
+        CHECK(primitiveMesh(0, a) && primitiveMesh(0, b));
+        std::set<forma::Id> all;
+        for (forma::Id i = 0; i < forma::Id(b.vertices.size()); ++i) all.insert(i);
+        forma::Mat4 shift;
+        shift.at(0, 3) = 0.18;
+        b.transformVertices(all, shift, false);
+        const double va = forma::solidVolume(a);
+        std::string err;
+        CHECK(forma::booleanMeshes(a, b, forma::BoolOp::Union, u, &err) && forma::isSolid(u));
+        CHECK(forma::solidVolume(u) > va * 1.2 && forma::solidVolume(u) < va * 1.9);
+        const float grey[3] = {0.5f, 0.5f, 0.5f};
+        CHECK(checkPackage(meshProp(u, "Shape", grey)).ok());
+        CHECK(forma::splitMeshes(a, b, aOnly, both, bOnly, &err) && aOnly.aliveFaceCount() > 0 && both.aliveFaceCount() > 0 && bOnly.aliveFaceCount() > 0);
+        CHECK(std::fabs(forma::solidVolume(aOnly) + forma::solidVolume(both) - va) < va * 0.01);
+        forma::Mesh p = a;
+        forma::Id top = forma::kNone;
+        for (forma::Id f = 0; f < forma::Id(p.faces.size()); ++f)
+            if (p.faces[size_t(f)].alive && p.faces[size_t(f)].normal.z > 0.9) top = f;
+        CHECK(top != forma::kNone && p.pushPull(top, 0.1) != forma::kNone && forma::solidVolume(p) > va * 1.2);
+        CHECK(meshProp(forma::Mesh(), "Empty", grey).empty());
+    }
+    // the world's setting: off unless the host says so, over the wire and in its saved config
+    {
+        Policy p;
+        CHECK(!p.editor);
+        p.editor = true;
+        Writer w;
+        p.write(w);
+        Reader r(w.buf);
+        Policy q;
+        CHECK(q.read(r) && q.editor);
+        HostConfig hc, back;
+        hc.policy.editor = true;
+        back.fromJson(hc.toJson());
+        CHECK(back.policy.editor);
+    }
+    // a session: the editor switched on by the host reaches the players; two primitives put up, then (as Union does)
+    // taken away and their union put up where the first was: the other player sees the one shape; the editor switched
+    // off, what it made stays (a prop like any)
+    const std::string dir = (fs::temp_directory_path() / ("spatia-editor-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined; }));
+    CHECK(!sa.policy.editor);
+    Abilities pol = host.config().defaults;
+    pol.editor = true;
+    host.setDefaultAbilities(pol);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.policy.editor && sb.policy.editor; }));
+    Transform x1, x2;
+    x1.pos = {0, 0, -1}, x2.pos = {0.08f, 0, -1};   // (the union within the defaults' 50 cm)
+    sa.placeProp(primitiveProp(0), x1), sa.placeProp(primitiveProp(0), x2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props.size() == 2; }));
+    forma::Mesh ma, mb, mu;
+    primitiveMesh(0, ma), primitiveMesh(0, mb);
+    std::set<forma::Id> all;
+    for (forma::Id i = 0; i < forma::Id(mb.vertices.size()); ++i) all.insert(i);
+    forma::Mat4 shift;
+    shift.at(0, 3) = 0.08;
+    mb.transformVertices(all, shift, false);
+    CHECK(forma::booleanMeshes(ma, mb, forma::BoolOp::Union, mu, &err));
+    const float grey[3] = {0.8f, 0.8f, 0.8f};
+    const std::vector<uint8_t> united = meshProp(mu, "Shape", grey);
+    std::vector<uint32_t> ids;
+    for (const auto& [id, pr] : sa.props) ids.push_back(id);
+    for (uint32_t id : ids) sa.removeProp(id);
+    sa.placeProp(united, x1);
+    const std::string uh = sha256Hex(united);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props.size() == 1 && sb.props.begin()->second.hash == uh; }));
+    pol.editor = false;
+    host.setDefaultAbilities(pol);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sa.policy.editor && !sb.policy.editor; }));
+    pump(host, {&sa, &sb}, [] { return false; }, 0.3);
+    CHECK(sb.props.size() == 1);
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] editor\n");
 }
 
 static void testQuickRing() {
@@ -1813,6 +2090,8 @@ static void testQuickRing() {
 
 int main() {
     testQuickRing();
+    testEditor();
+    testAbilities();
     testRayPick();
     testCollisionAndSpawns();
     testFreshClientGetsAssets();

@@ -23,6 +23,7 @@ bool readPropConfig(const Files& files, PropConfig& cfg) {
     if (j.contains("grab") && j.at("grab").is_boolean()) cfg.grab = j.at("grab").get<bool>();
     if (j.contains("camera") && j.at("camera").is_boolean()) cfg.camera = j.at("camera").get<bool>();
     if (j.contains("pen") && j.at("pen").is_boolean()) cfg.pen = j.at("pen").get<bool>();
+    if (j.contains("wand") && j.at("wand").is_boolean()) cfg.wand = j.at("wand").get<bool>();
     if (j.contains("physics") && j.at("physics").is_object()) {
         const json& p = j.at("physics");
         cfg.gravity = true;   // (physics given: it falls, unless it says it doesn't)
@@ -30,6 +31,7 @@ bool readPropConfig(const Files& files, PropConfig& cfg) {
         if (p.contains("mass") && p.at("mass").is_number()) cfg.mass = std::clamp(p.at("mass").get<float>(), 0.01f, 10000.0f);
         if (p.contains("friction") && p.at("friction").is_number()) cfg.friction = std::clamp(p.at("friction").get<float>(), 0.0f, 1.0f);
         if (p.contains("bounce") && p.at("bounce").is_number()) cfg.bounce = std::clamp(p.at("bounce").get<float>(), 0.0f, 1.0f);
+        if (p.contains("collision") && p.at("collision").is_boolean()) cfg.collide = p.at("collision").get<bool>();
     }
     return true;
 }
@@ -174,6 +176,21 @@ std::vector<uint8_t> penProp() {
     f["model.mtl"] = bytesOf("newmtl Body\nKd 0.92 0.92 0.94\nnewmtl Grip\nKd 0.12 0.12 0.14\nnewmtl Point\nKd 0.1 0.1 0.1\n"
                              "newmtl Band\nKd 0.75 0.75 0.78\nnewmtl Eraser\nKd 0.95 0.45 0.5\n");
     f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Pen", "grab": true, "pen": true})");
+    return writeZip(f);
+}
+
+std::vector<uint8_t> wandProp() {
+    Obj o;
+    const float r = 0.007f;
+    o.box("Rod", -r, -r, -0.13f, r, r, 0.12f);
+    o.box("Grip", -r - 0.002f, -r - 0.002f, 0.04f, r + 0.002f, r + 0.002f, 0.12f);
+    o.box("Band", -r - 0.001f, -r - 0.001f, -0.135f, r + 0.001f, r + 0.001f, -0.13f);
+    o.box("Tip", -0.012f, -0.012f, WAND_TIP_Z, 0.012f, 0.012f, -0.135f);
+    Files f;
+    f["model.obj"] = o.text();
+    f["model.mtl"] = bytesOf("newmtl Rod\nKd 0.35 0.22 0.12\nnewmtl Grip\nKd 0.12 0.1 0.09\nnewmtl Band\nKd 0.85 0.7 0.25\n"
+                             "newmtl Tip\nKd 0.3 0.8 1.0\nKe 0.2 0.6 0.9\n");
+    f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Phys Wand", "grab": true, "wand": true})");
     return writeZip(f);
 }
 

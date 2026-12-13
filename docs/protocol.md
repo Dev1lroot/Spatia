@@ -88,6 +88,25 @@ A pen is a prop whose prop.json says `"pen": true` (the policy's `pens` and `pro
 Protocol 11 added these, and `mirrors`, `browsers` and `pens` at the end of the policy: off, the host turns new ones
 down and takes those up away (a player's own mirrors and browsers, which never reach the host, its client takes down).
 
+Protocol 12 added `editor` after them (off unless the host switches it on): whether players may use the editor
+(Place > Editor). What the editor makes is a prop like any other, put up with `PropPlace` and checked as one; the old
+shapes are taken away with `PropRemove`. Switched off, what it made stays.
+
+Protocol 13 made the limits each player's. The host keeps, by signature, what each may do (the defaults for whoever
+joins; the admin anything), and sends each player the policy with their own in it (`Welcome`, and `PolicyUpdate`
+when the world's or theirs changes): `props`, `maxPropTriangles`, `maxPropSize`, `maxPropsPerPlayer`, `mirrors`,
+`browsers`, `pens` and `editor` are theirs, and two more come after `editor`: `physWand` (u8) and `interact` (u8).
+Interact off, the host turns down all they would do (place, move, take away, press, draw, put up or change a
+screen); a move turned down is answered with the prop's (or screen's) `PropMoved` (`ScreenMoved`), so their copy
+goes back.
+
+- `PropPhysics` (C->S: u32 prop, f32 mass, u8 flags: 1 gravity, 2 collision): the phys wand. The host takes it only
+  from one who may use the wand (and interact), holding a wand prop, of a prop they could move (one that says
+  `grab`, their own, or any for the admin); the mass is kept between 0.01 and 10000 kg. S->C the same, to all who
+  see its owner, when it changes and after each `PropSpawn`. A prop that collides lands on the others that do (on
+  their boxes, as turned), and players walk against it. A prop.json may say `"physics": {"collision": true}`, and
+  `"wand": true` makes a prop a phys wand.
+
 ## The world changed
 
 The admin may move everyone to another world while they are there (World > Change the world). The host reads the new
