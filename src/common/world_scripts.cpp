@@ -329,8 +329,8 @@ bool checkEntityScript(const std::string& code, bool worldScript, std::string& e
 }
 
 // ---------------------------------------------------------------- the entities
-bool WorldEntities::load(const std::vector<uint8_t>& forma, std::string& error) {
-    if (!readFormaState(forma, state, error)) return false;
+bool WorldEntities::load(const std::vector<uint8_t>& forma, std::string& error, bool materials) {
+    if (!readFormaState(forma, state, error, materials)) return false;
     entities = forma::prepareEntities(state);
     linked.assign(entities.size(), 0);
     for (size_t i = 0; i < entities.size(); ++i)

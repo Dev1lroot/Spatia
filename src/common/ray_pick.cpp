@@ -71,24 +71,35 @@ vec3 closestOnTri(vec3 p, const Tri& t) {   // (Ericson, Real-Time Collision Det
 }
 
 vec3 wallPush(vec3 feet, float radius, float height, const std::vector<const Tri*>& near) {
-    constexpr float STEP = 0.4f;   // (below it: a step, climbed, never a wall)
+    // what is within the body's height, above a step (climbed, never a wall: as the walker's step up), and nearer
+    // its middle than its radius sideways, pushes it out; any triangle, either side, open or closed. The body is
+    // looked at every half radius up it, so nothing taller than a step slips between (a rock, a kerb, a bench).
     vec3 total;
+    const float lo = WALL_STEP + 0.01f, hi = std::max(lo, height - 0.01f);
+    const int n = std::max(2, int(std::ceil((hi - lo) / (radius * 0.5f))) + 1);
     for (int iter = 0; iter < 4; ++iter) {
         vec3 push;
         float most = 0;
-        const int n = std::max(2, int(std::ceil((height - STEP - radius) / radius)) + 1);
         for (int k = 0; k < n; ++k) {
-            const float h = std::min(height - radius * 0.5f, STEP + radius + (height - STEP - radius * 1.5f) * float(k) / float(n - 1));
-            const vec3 c = feet + total + vec3(0, h, 0);
+            const vec3 c = feet + total + vec3(0, lo + (hi - lo) * float(k) / float(n - 1), 0);
             for (const Tri* t : near) {
                 const vec3 q = closestOnTri(c, *t);
+                if (q.y <= feet.y + WALL_STEP || q.y > feet.y + height) continue;   // (a floor, what is stepped onto, a ceiling)
                 vec3 d = c - q;
                 d.y = 0;   // (sideways only)
                 const float len = length(d);
-                if (len >= radius || len < 1e-6f) continue;
-                if (std::fabs((c - q).y) > radius * 0.9f) continue;   // (above or below: a floor's edge, a ceiling)
-                const float depth = radius - len;
-                if (depth > most) most = depth, push = d * (depth / len);
+                if (len >= radius) continue;
+                // right on it (a thin wall's plane): out the way its face looks
+                if (len < 1e-5f) {
+                    const vec3 e1{t->b[0] - t->a[0], t->b[1] - t->a[1], t->b[2] - t->a[2]}, e2{t->c[0] - t->a[0], t->c[1] - t->a[1], t->c[2] - t->a[2]};
+                    vec3 nrm = cross(e1, e2);
+                    nrm.y = 0;
+                    if (length(nrm) < 1e-6f) continue;
+                    d = normalize(nrm) * 1e-5f;
+                }
+                const float l = std::max(length(d), 1e-5f);
+                const float depth = radius - l;
+                if (depth > most) most = depth, push = d * (depth / l);
             }
         }
         if (most < 1e-5f) break;

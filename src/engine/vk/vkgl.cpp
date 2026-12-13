@@ -78,6 +78,7 @@ struct Image {
     bool depth = false, integer = false;
     VkImageView view = VK_NULL_HANDLE;                  // all of it, to sample
     std::unordered_map<uint32_t, VkImageView> att;      // (level << 16 | layer): one level of one layer, to draw into
+    bool external = false;                              // (another's: wrapExternal; not destroyed here)
     ~Image();
 };
 
@@ -337,7 +338,7 @@ struct Ctx {
 Ctx* g = nullptr;
 
 Image::~Image() {
-    if (!g || !g->dev) return;
+    if (!g || !g->dev || external) return;
     for (auto& [k, v] : att) vkDestroyImageView(g->dev, v, nullptr);
     if (view) vkDestroyImageView(g->dev, view, nullptr);
     if (img) vmaDestroyImage(g->vma, img, mem);
@@ -2905,7 +2906,35 @@ Handles handles() {
     Handles h;
     if (!g) return h;
     h.instance = g->inst, h.physicalDevice = g->phys, h.device = g->dev, h.queueFamily = g->family, h.queueIndex = 0;
+    h.queue = g->queue, h.wideLines = g->wideLines, h.anisotropy = g->anisotropy;
     return h;
+}
+
+unsigned wrapExternal(uint64_t vkImage, uint64_t vkView, int w, int h, bool depth) {
+    if (!g || !g->dev || !vkImage || !vkView || w <= 0 || h <= 0) return 0;
+    const GLuint name = newName();
+    Texture& t = g->textures[name];
+    t.target = GL_TEXTURE_2D;
+    auto im = std::make_shared<Image>();
+    im->img = reinterpret_cast<VkImage>(vkImage), im->view = reinterpret_cast<VkImageView>(vkView);
+    im->external = true;
+    im->w = uint32_t(w), im->h = uint32_t(h), im->depth = depth;
+    im->fmt = depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    t.im = std::move(im);
+    t.ifmt = depth ? GL_DEPTH_COMPONENT32F : GL_RGBA8;
+    t.sp.minF = t.sp.magF = GL_NEAREST;
+    t.sp.wrap[0] = t.sp.wrap[1] = t.sp.wrap[2] = GL_CLAMP_TO_EDGE;
+    t.sp.maxLevel = 0;
+    return name;
+}
+
+void externalWritten() {
+    ALIVE;
+    // (its owner's work went to the queue before ours: a barrier here, the rendering under way ended for it and
+    // taken up again at the next draw)
+    endRendering();
+    g->unsynced = true;
+    sync();
 }
 
 void copyToExternal(unsigned texture, uint64_t vkImage, int w, int h) {

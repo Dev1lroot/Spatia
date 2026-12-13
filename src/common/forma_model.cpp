@@ -11,6 +11,7 @@
 #include <mapbox/earcut.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <fstream>
@@ -545,7 +546,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     // geometry: the loose mesh, the component definitions
     size_t vertsSoFar = 0;
     MeshData loose;
-    size_t maskTiles = 8192;   // (the Texture Brush's paint, all told: as forma_state's)
+    size_t maskTiles = kMaxMaskTiles;   // (the Texture Brush's paint, all told: as forma_state's)
     if (!readMesh(root, loose, nmat, lim, vertsSoFar, maskTiles, error)) return false;
     std::vector<MeshData> defs;
     if (auto cs = root.find("components"); cs != root.end() && cs->is_array()) {
@@ -1200,6 +1201,13 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         };
         colour("skyColor", out.sky.sky);
         colour("groundColor", out.sky.ground);
+        auto flag = [&](const char* key, bool& v) {
+            if (const json& b = at(st, key); b.is_boolean()) v = b.get<bool>();
+        };
+        flag("sky", out.sky.showSky), flag("ground", out.sky.showGround), flag("ambientOcclusion", out.sky.ambientOcclusion);
+        flag("cinematic", out.sky.cinematic), flag("backfaceCulling", out.sky.backfaceCulling);
+        flag("colors", out.sky.colors), flag("textures", out.sky.textures), flag("shaders", out.sky.shaders);
+        out.sky.lightRays = float(std::clamp(dbl(st, "lightRays", 0.5), 0.0, 1.0));
     }
     // an avatar's menu and wiring, kept in the file (the same keys as a package's avatar.json)
     if (const json& av = at(root, "avatar"); av.is_object() && !statsOnly) applyAvatarJson(av.dump(), {}, out);
@@ -1312,6 +1320,74 @@ std::vector<uint8_t> defaultAvatarForma() {
     root["view"] = json::object();
     const std::string s = root.dump();
     return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+// One of Forma's materials whole, as Animus has it (Forma's NativeFormat's materialFromJson, without Qt): what
+// Animus' renderer draws a Forma level with (client/level_renderer), so that it looks as it does in Forma. Its
+// pictures' bytes are only kept (decoded when drawn, by stb_image: a bad picture is none); revision tells the
+// renderer's cache one picture from another.
+forma::Material readFormaMaterial(const json& o) {
+    static std::atomic<uint64_t> revisions{1};
+    forma::Material m;
+    if (!o.is_object()) return m;
+    m.name = text(o, "name");
+    if (auto c = o.find("color"); c != o.end() && c->is_array() && c->size() >= 3) {
+        float v4[4] = {1, 1, 1, 1};
+        for (size_t i = 0; i < std::min<size_t>(4, c->size()); ++i) {
+            double v;
+            if (num((*c)[i], v)) v4[i] = float(std::clamp(v, 0.0, 1.0));
+        }
+        m.color = forma::Color(v4[0], v4[1], v4[2], v4[3]);
+    }
+    m.opacity = float(std::clamp(dbl(o, "opacity", 1), 0.0, 1.0));
+    auto picture = [&](const json& t, forma::Texture& out) {
+        if (!t.is_object()) return;
+        std::vector<uint8_t> bytes = base64(text(t, "data"));
+        if (bytes.empty() || bytes.size() > (64u << 20)) return;
+        out.data = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+        const std::string mime = text(t, "mime");
+        out.mime = mime.empty() ? "image/png" : mime;
+        out.worldWidth = std::clamp(dbl(t, "width", 1), 1e-4, 1e5), out.worldHeight = std::clamp(dbl(t, "height", 1), 1e-4, 1e5);
+        out.revision = revisions++;
+    };
+    picture(at(o, "texture"), m.texture);
+    m.pbr = flag(o, "pbr");
+    m.baseStrength = float(std::clamp(dbl(o, "baseStrength", 1), 0.0, 1.0));
+    if (auto e = o.find("emission"); e != o.end() && e->is_array() && e->size() >= 3) {
+        float v4[4] = {0, 0, 0, 1};
+        for (size_t i = 0; i < std::min<size_t>(4, e->size()); ++i) {
+            double v;
+            if (num((*e)[i], v)) v4[i] = float(std::clamp(v, 0.0, 1000.0));
+        }
+        m.emission = forma::Color(v4[0], v4[1], v4[2], v4[3]);
+    }
+    m.flipNormalY = flag(o, "flipNormalY");
+    m.blend = flag(o, "blend");
+    if (const json& maps = at(o, "maps"); maps.is_object())
+        for (int i = 0; i < forma::MapSlotCount; ++i) {
+            const json& mj = at(maps, forma::mapSlotKey(forma::MapSlot(i)));
+            if (!mj.is_object()) continue;
+            m.maps[size_t(i)].strength = float(std::clamp(dbl(mj, "strength", m.maps[size_t(i)].strength), 0.0, 100.0));
+            picture(at(mj, "texture"), m.maps[size_t(i)].tex);
+        }
+    m.shader = text(o, "shader");
+    if (m.shader.size() > (1u << 20)) m.shader.clear();
+    m.shaderOn = !m.shader.empty() && flag(o, "shaderOn");
+    if (const json& p = at(o, "shaderProps"); p.is_object())
+        for (auto& [k, v] : p.items()) {
+            std::array<float, 4> a{0, 0, 0, 0};
+            if (v.is_array())
+                for (size_t i = 0; i < std::min<size_t>(4, v.size()); ++i) {
+                    double x;
+                    if (num(v[i], x)) a[i] = float(x);
+                }
+            if (m.shaderProps.size() < 64) m.shaderProps[k] = a;
+        }
+    m.surface = readSurface(at(o, "surface"));
+    m.cutout = flag(o, "cutout");
+    m.foliage = flag(o, "foliage");
+    m.surfaceOnly = flag(o, "surfaceOnly");
+    return m;
 }
 
 } // namespace spatia

@@ -56,6 +56,15 @@ a surface is lit (render/Shading.h: Forma's look): client/render.cpp only adds S
 baked shadows, its shadow map) around those chunks, so models look in Spatia as they do in Forma. A Forma mesh's
 triangles come from Animus' render/MeshDraw.h (common/forma_state.cpp's appendFormaMesh).
 
+A Forma level is drawn by Animus' own renderer (render/SceneRenderer.h), as Forma draws it, on our Vulkan device
+(client/level_renderer: World keeps the level as Forma's model, its materials whole; engine/vk's wrapExternal samples
+what Animus drew; Renderer::composite puts it in the frame with its depth). Its look goes there, never into a copy in
+render.cpp. Where it can't (OpenGL, Windows, mirrors' views, levels not from Forma), World::draw draws it as before;
+SPATIA_LEVEL_SPATIA=1 forces that, to compare. Animus draws it as the player's Video settings ask (shadows, their
+size and reach, antialiasing; LevelRenderer::quality), never richer than they allow, and Spatia then keeps no GPU copy
+of its own (World::deferGpu: made only if a mirror or the fallback asks). Its level of detail (far func_detail, grass and strewn things left
+out) is Animus' (SceneRenderer::setDetailReach); SPATIA_NO_LOD=1 turns it off.
+
 ## Engine code is Strata's
 
 These files came from Strata and should stay as close to it as they can (namespace `spatia`, macros `SPATIA_`),

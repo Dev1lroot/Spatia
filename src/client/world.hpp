@@ -20,8 +20,25 @@ public:
     bool level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error, Model* read = nullptr);
     // a .prop's model with its entities (drawn where the prop is, its lights its own business: none set)
     bool prop(Renderer& r, const std::vector<uint8_t>& bytes, std::string& error);
-    bool isFlat() const { return !gpu_; }
+    bool isFlat() const { return !loaded_; }
+    // a level Animus draws (client/level_renderer) keeps no copy on the GPU of Spatia's own until something asks
+    // for it (a mirror's view, the OpenGL fallback): set by the game when Animus' renderer is there
+    bool deferGpu = false;
     void draw(Renderer& r, const mat4& base = mat4()) const;
+    // Forma's model of the level as it stands, its moving parts where their poses put them (null: not a Forma level,
+    // or a prop's scene), for Animus' renderer to draw it as Forma does (client/level_renderer). revision: changes when
+    // it does (read, a part posed); shapeRevision: when a part's mesh changed shape.
+    const forma::ModelState* formaLevel() const { return formaOk_ ? &ents_.state : nullptr; }
+    forma::ModelState* formaLevelState() { return formaOk_ ? &ents_.state : nullptr; }   // (lent to the renderer, given back as it was)
+    uint64_t formaRevision() const { return formaRev_; }
+    uint64_t formaShapeRevision() const { return shapeRev_; }
+    const ModelSky& sky() const { return sky_; }
+    // its moving parts' instances in formaLevel() (what changes as they are posed)
+    std::vector<forma::Id> partInstances() const {
+        std::vector<forma::Id> out;
+        for (const Part& p : parts_) out.push_back(p.instance);
+        return out;
+    }
     // the ground under (x, z), the highest no higher than `fromY` (+ a step); -inf if nothing
     float groundAt(float x, float z, float fromY) const;
     // the body of water p is in (the level's func_water: swum in, seen through its shader), nullptr where there is none
@@ -48,6 +65,9 @@ public:
     // a walking body (its feet, radius, height) moved out of the walls it is in (the level's, its moving parts'):
     // sideways, so it slides along them. Steps (lower than 40 cm) and what doesn't collide are not walls
     void keepOutOfWalls(V3& feet, float radius, float height) const;
+    // moves the feet by mv (sideways), in steps of at most half the radius, each kept out of walls: nothing thin is
+    // passed through, however far a frame moves (a slow frame, running)
+    void walk(V3& feet, vec3 mv, float radius, float height) const;
     // the entities a body (its feet, its height, its radius) stands in or touches
     std::set<int> touching(V3 feet, float height, float radius) const;
     bool hasEntities() const { return !parts_.empty(); }
@@ -69,7 +89,9 @@ private:
         void build();
     };
     Grid solid_;
-    std::shared_ptr<GpuModel> gpu_;
+    mutable std::shared_ptr<GpuModel> gpu_;   // (made when first drawn, if deferGpu: from pending_)
+    mutable Model pending_;
+    bool loaded_ = false;                     // (a level is here, whether or not on the GPU)
     std::vector<Tri> tris_;
     std::vector<std::vector<uint32_t>> cells_;   // (a grid over x, z: the triangles over each cell)
     float cellMin_[2] = {0, 0}, cell_ = 2;
@@ -80,6 +102,9 @@ private:
     bool asProp_ = false;
     // the moving parts
     WorldEntities ents_;
+    bool formaOk_ = false;   // (ents_.state is the level: read from a Forma file)
+    uint64_t formaRev_ = 0, shapeRev_ = 0;
+    ModelSky sky_;
     std::vector<ModelMaterial> materials_;
     struct Part {
         int entity = -1;

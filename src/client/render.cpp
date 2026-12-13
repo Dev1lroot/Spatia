@@ -290,6 +290,21 @@ void main() {
     fragColor = vec4(pow(pow(c, vec3(2.2)) * uExposure, vec3(1.0 / (2.2 * uGamma))), 1.0);
 }
 )";
+// a picture another renderer drew of this view (Animus' of the level: client/level_renderer) and its depth, put
+// into the frame as if drawn here: the player's exposure and gamma on its colour, its depth what hides what comes after
+const char* COMPOSITE_FS = R"(#version 330 core
+in vec2 vNdc;
+uniform sampler2D uPicture, uPictureDepth;
+uniform float uExposure, uGamma;
+out vec4 fragColor;
+void main() {
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    vec3 c = texelFetch(uPicture, at, 0).rgb;
+    gl_FragDepth = texelFetch(uPictureDepth, at, 0).r;
+    fragColor = vec4(pow(pow(c, vec3(2.2)) * uExposure, vec3(1.0 / (2.2 * uGamma))), 1.0);
+}
+)";
+
 std::string skyFragmentSource() {
     return std::string("#version 330 core\n") + animus::shading::glslEnvironment() + animus::shading::glslSky() + SKY_MAIN;
 }
@@ -575,6 +590,7 @@ GpuModel::~GpuModel() {
 
 bool Renderer::init() {
     skyProg_ = tryProgram(SKY_VS, skyFragmentSource());
+    compositeProg_ = tryProgram(SKY_VS, COMPOSITE_FS);
     floorProg_ = tryProgram(FLOOR_VS, FLOOR_FS);
     panelProg_ = tryProgram(PANEL_VS, PANEL_FS);
     mirrorProg_ = tryProgram(MIRROR_VS, MIRROR_FS);
@@ -973,6 +989,26 @@ void Renderer::sky() {
     glDepthMask(GL_TRUE);
 }
 
+void Renderer::composite(GLuint picture, GLuint depth) {
+    if (shadowPass_ || !compositeProg_ || !picture || !depth) return;
+    glUseProgram(compositeProg_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, picture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    glUniform1i(glGetUniformLocation(compositeProg_, "uPicture"), 0);
+    glUniform1i(glGetUniformLocation(compositeProg_, "uPictureDepth"), 1);
+    glUniform1f(glGetUniformLocation(compositeProg_, "uExposure"), look.exposure);
+    glUniform1f(glGetUniformLocation(compositeProg_, "uGamma"), look.gamma);
+    glDepthFunc(GL_ALWAYS);
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glDepthFunc(GL_LEQUAL);   // (the scene's: beginScene)
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 void Renderer::floor(float size) {
     if (shadowPass_) return;
     glUseProgram(floorProg_);
@@ -1106,6 +1142,7 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform4f(glGetUniformLocation(p, "uEmission"), m ? m->emission[0] : 0, m ? m->emission[1] : 0, m ? m->emission[2] : 0, 0);
             glUniform1f(glGetUniformLocation(p, "uCutout"), m && m->cutout ? 1.0f : 0.0f);
             if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uFoliage"), m && m->foliage ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1i(glGetUniformLocation(p, "uMatte"), m && m->foliage ? 1 : 0);   // (Animus' shading: no shine)
             if (!shadowPass_) {
                 glUniform1f(glGetUniformLocation(p, "uBaseMix"), m ? m->baseStrength : -1.0f);   // Forma's surface (as Forma's renderer sets it): tiles varied, strands a tile, relief
                 const forma::SurfaceSpec none;

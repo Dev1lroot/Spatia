@@ -296,6 +296,10 @@ struct ModelSky {
     bool sun = true;
     float azimuth = 207, altitude = 48, intensity = 1;   // degrees clockwise from north (+Y), above the horizon
     float sky[3] = {166 / 255.f, 205 / 255.f, 236 / 255.f}, ground[3] = {206 / 255.f, 202 / 255.f, 190 / 255.f};
+    // the rest of Forma's look the file was saved with (Animus' renderer draws a level with it: client/level_renderer)
+    bool showSky = true, showGround = true, ambientOcclusion = false, cinematic = false, backfaceCulling = false;
+    float lightRays = 0.5f;
+    bool colors = true, textures = true, shaders = true;
 };
 
 struct Model {

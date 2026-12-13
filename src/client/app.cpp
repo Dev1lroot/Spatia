@@ -94,6 +94,8 @@ App::~App() {
     defaultAvatar_ = Avatar(), myAvatar_ = Avatar();
     if (vr_) vr_->stop();
     vr_.reset();
+    world_.flat();
+    levelRenderer_.shutdown();   // (before the device it shares goes)
 #ifdef SPATIA_VULKAN
     vkgl::shutdown();
 #endif
@@ -1269,9 +1271,8 @@ void App::input(double dt) {
         float walk = holdingWith(0) ? 0.0f : 1.0f;   // (the left hand holding: its stick moves what it holds)
         if (walk > 0 && std::hypot(L.stick[0], L.stick[1]) > 0.3f) walk *= postureMoves();   // (crouched, crawling: slower; sitting, lying: up)
         const vec3 mv = (fwd * L.stick[1] + right * L.stick[0]) * (WALK * float(dt) * walk * (swimming_ ? 0.6f : 1.0f));
-        feet_.x += mv.x, feet_.z += mv.z;
         if (swimming_) swimDy_ = qrot(p.headRot, {0, 0, -1}).y * L.stick[1] * WALK * 0.6f * float(dt) * walk;   // (in water: the way the head looks)
-        if (length(mv) > 0) world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
+        world_.walk(feet_, mv, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
         keepOutOfProps();
         const float stepTurn = float(settings.vrTurnDegrees) * 3.14159265f / 180;
         // (the right hand holding: its stick rolls what it holds, it doesn't turn you)
@@ -1425,10 +1426,10 @@ void App::input(double dt) {
         // a step up a stair, never through a wall too high to climb
         const V3 next{feet_.x + mv.x, feet_.y, feet_.z + mv.z};
         const float g = world_.groundAt(next.x, next.z, feet_.y);
-        if (!world_.isFlat() && std::isfinite(g) && g > feet_.y + 0.36f) mv = {};
-        feet_.x += mv.x, feet_.z += mv.z;
+        if (!world_.isFlat() && std::isfinite(g) && g > feet_.y + pick::WALL_STEP + 0.01f) mv = {};
         if (swimming_ && ahead != 0) swimDy_ = std::sin(pitch_) * (ahead > 0 ? 1.0f : -1.0f) * WALK * 0.6f * float(dt) * postureMoves();
-        world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
+        world_.walk(feet_, mv, BODY_RADIUS, bodyHeight());   // (walls stop you, and you slide along them)
+        world_.keepOutOfWalls(feet_, BODY_RADIUS, bodyHeight());   // (and what moved into you: a door, a lift)
         keepOutOfProps();
         swimUp_ = held(win_, settings, Act::Jump);
         swimDown_ = swimming_ && held(win_, settings, Act::Crouch);
@@ -1682,8 +1683,14 @@ void App::castShadows(const View& view) {
 
 void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool shadow) {
     renderer_.beginScene(view, float(now));
-    renderer_.sky();
-    world_.draw(renderer_);
+    // the level: as Forma draws it (Animus' renderer, its sky with it), else Spatia's own drawing (and into the sun's
+    // shadow map, for what stands on it)
+    if (shadow) {   // (a level Animus draws casts its shadows there, not into ours: drawn twice was a frame lost)
+        if (!levelRenderer_.ready(world_)) world_.draw(renderer_);
+    } else if (!levelRenderer_.ready(world_) || !levelRenderer_.draw(world_, view, renderer_)) {
+        renderer_.sky();
+        world_.draw(renderer_);
+    }
     if (shadow) firstPerson = false;   // (our head casts its shadow too)
     // the screens: mirrors show what their reflected view drew; browsers their page
     for (const Screen& sc : (shadow ? std::vector<Screen>() : allScreens())) {
@@ -2274,6 +2281,9 @@ void App::frame(double dt) {
     backspace_ = enter_ = escape_ = tab_ = false;
     wheel_ = 0;
 
+    levelRenderer_.beginFrame();
+    levelRenderer_.occlusionAfter = settings.ambientOcclusion;   // (the post-processing's, over the whole frame)
+    levelRenderer_.quality = {settings.shadows, settings.shadowDistance, settings.antialias, settings.softShadows};
     if (inVr()) {
         bool draw = false;
         if (vr_->beginFrame(draw)) {
@@ -2519,6 +2529,8 @@ void App::capture(int fw, int fh) {
 void App::shoot(int fw, int fh) {
     static const int at = std::getenv("SPATIA_SHOT_FRAMES") ? std::atoi(std::getenv("SPATIA_SHOT_FRAMES")) : 90;
     if (cfg.screenshot.empty()) return;
+    // (with a view to stand at: the frames counted once in the world, not while it loads)
+    if (std::getenv("SPATIA_SHOT_VIEW") && (session.state() != Session::State::Joined || loading.on)) return;
     {   // (dev aid: how long the frames took over the last third before the picture)
         static double since = 0;
         const double t = glfwGetTime();
@@ -2559,6 +2571,14 @@ int App::run() {
     if (!painter_.init(cfg.assetsDir) || !renderer_.init()) {
         std::cerr << "can't set up drawing (shaders)\n";
         return 1;
+    }
+    {
+        std::string err;
+        if (levelRenderer_.init(err)) {
+            std::cerr << "level: drawn by Animus (" << levelRenderer_.deviceName() << ")\n";
+            world_.deferGpu = true;   // (Spatia's own copy of a level only if a mirror or the fallback asks for it)
+        }
+        else std::cerr << "level: drawn by Spatia (" << err << ")\n";
     }
     {
         Model m;

@@ -14,7 +14,11 @@
 
 namespace spatia {
 
-bool readFormaState(const std::vector<uint8_t>& bytes, forma::ModelState& out, std::string& error);
+// materials: whole (colours, pictures, maps, surfaces, shaders: to draw it, client/level_renderer), else only their
+// names (what geometry and physics need)
+bool readFormaState(const std::vector<uint8_t>& bytes, forma::ModelState& out, std::string& error, bool materials = false);
+// one of Forma's materials (its JSON) whole: its colours, pictures, maps, surface and shader (common/forma_model.cpp)
+forma::Material readFormaMaterial(const nlohmann::json& material);
 
 // a Forma mesh (Z up) as batches of `out` (Y up), placed by xf (Forma's), its faces' materials as they are (they index
 // the same materials as out's, read from the same file); part: the batches' part. Returns its triangles.
@@ -26,7 +30,11 @@ size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part,
 void formaToSpatia(const forma::Mat4& m, float out[16]);
 
 // A face's Texture Brush paint (its "mask": core/PaintMask.h) as Forma writes it, its picture inlined ("data"); null
-// if there is none or it can't be read. tilesLeft: how many more tiles the model may have (taken from as read).
+// if there is none or it can't be read. tilesLeft: how many more tiles the model may have (taken from as read; past
+// it, the rest of the model's paint is left out, and the log says so once).
+// A model's Texture Brush paint, all told: 32768 tiles (64 x 64, half a metre square at 128 px/m: 8192 m² of paint,
+// 1 GB as read at most; a long painted path in a big world takes some 30000)
+constexpr size_t kMaxMaskTiles = 32768;
 std::shared_ptr<const forma::FaceMask> readFormaMask(const nlohmann::json& o, int materials, size_t& tilesLeft);
 // A face's mask as layers over it (laid out on out.masks): over its triangles' corners, three a triangle, each made by
 // corner(k, material) (its place, normal, uv ...: as the face's own) at pointAt(k) (the mesh's own coordinates, as

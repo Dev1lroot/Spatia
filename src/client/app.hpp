@@ -19,6 +19,7 @@
 #include "client/avatar.hpp"
 #include "client/browser.hpp"
 #include "client/file_dialog.hpp"
+#include "client/level_renderer.hpp"
 #include "client/lipsync.hpp"
 #include "client/recorder.hpp"
 #include "client/postfx.hpp"
@@ -491,6 +492,7 @@ private:
     Painter painter_;
     Gui gui_{painter_};
     Renderer renderer_;
+    LevelRenderer levelRenderer_;   // (the level as Forma draws it: Animus' renderer on our Vulkan device)
     void waterView(PostFx& fx, vec3 eye);   // (before fx.begin: the eye in a func_water's volume or not)
     PostFx post_[3];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
                        // the desktop's, or each VR eye's, TAA's history its own)

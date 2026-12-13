@@ -34,11 +34,18 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr 
 struct Handles {
     void *instance = nullptr, *physicalDevice = nullptr, *device = nullptr;
     uint32_t queueFamily = 0, queueIndex = 0;
+    void* queue = nullptr;                     // (the one the GL calls' work goes to: index queueIndex)
+    bool wideLines = false, anisotropy = false;   // (the device's features, as they were turned on)
 };
 Handles handles();
 // a texture (GL name) copied into an image not ours (a VR swapchain's, VkImage), left ready to be shown
 // (COLOR_ATTACHMENT_OPTIMAL); recorded in order with the frame's drawing
 void copyToExternal(unsigned texture, uint64_t vkImage, int w, int h);
+// An image not ours, on this device (Animus' renderer draws the level into it): a GL texture name to sample it by,
+// nearest, clamped (depth: its depth). Its owner keeps it in VK_IMAGE_LAYOUT_GENERAL and destroys it (after
+// glDeleteTextures of the name); externalWritten() after each time it is drawn into, before it is read.
+unsigned wrapExternal(uint64_t vkImage, uint64_t vkView, int w, int h, bool depth);
+void externalWritten();
 // what is recorded so far, to the GPU now (and waited for): before the image is handed over
 void submit();
 bool active();

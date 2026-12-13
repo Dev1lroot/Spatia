@@ -85,6 +85,9 @@ public:
     std::shared_ptr<GpuModel> upload(Model&& m, std::shared_ptr<GpuModel> sharing = nullptr);
     void beginScene(const View& v, float time);
     void sky();
+    // a picture of this view drawn elsewhere (Animus' of the level, on our device: client/level_renderer) and its
+    // depth (both the view's size), put into what is drawn as if drawn here
+    void composite(GLuint picture, GLuint depth);
     void floor(float size = 200);   // the flat world's
     // a model placed (model -> world), as `st` says
     void draw(const GpuModel& m, const mat4& xf, const DrawState& st = {});
@@ -145,7 +148,7 @@ private:
     GLuint strokeProg_ = 0, strokeVao_[2] = {0, 0}, strokeVbo_[2] = {0, 0}, strokeEbo_[2] = {0, 0};
     uint32_t strokeRev_[2] = {~0u, ~0u};
     GLsizei strokeCount_[2] = {0, 0};
-    GLuint mirrorProg_ = 0, skyProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
+    GLuint mirrorProg_ = 0, skyProg_ = 0, compositeProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
     std::shared_ptr<GpuModel> cube_;
     View v_;
     float time_ = 0;

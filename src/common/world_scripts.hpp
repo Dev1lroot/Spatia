@@ -35,7 +35,7 @@ struct WorldEntities {
     forma::ModelState state;
     std::vector<forma::AnimEntity> entities;
     std::vector<char> linked;   // another entity targets it (then only "trigger" moves it, as in Hammer)
-    bool load(const std::vector<uint8_t>& forma, std::string& error);
+    bool load(const std::vector<uint8_t>& forma, std::string& error, bool materials = false);   // (materials: whole, to draw it)
     bool usable(int i) const;
     // poses entity i (and what rides on it); returns true if a part's mesh changed shape (not only moved)
     bool pose(int i, const EntityPose& p, std::vector<int>* moved = nullptr);

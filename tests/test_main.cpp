@@ -243,6 +243,7 @@ static void testModels() {
     }
 #ifdef SPATIA_PRIVATE_TESTS
     testPrivateAvatar();   // (an avatar of the user's own, kept out of the public repository)
+    testPrivateLobbyWalls();
 #endif
     std::printf("[ ok ] models\n");
 }
@@ -356,6 +357,49 @@ static void testFormaMasks() {
     const std::string sb = bad.dump();
     Model rb;
     CHECK(loadForma({sb.begin(), sb.end()}, rb, err) && rb.masks.cover.empty());
+    // the cap on a model's paint, all told: a big world's painted paths (some 30000 tiles) are kept whole; past the
+    // cap, that mask and the rest are left out (said once), never read in part
+    CHECK(kMaxMaskTiles >= 30000);
+    const nlohmann::json& mj = j["faces"][0]["mask"];
+    size_t left = 2;
+    CHECK(readFormaMask(mj, 4, left) && left == 1);
+    CHECK(readFormaMask(mj, 4, left) && left == 0);
+    CHECK(!readFormaMask(mj, 4, left) && left == 0);
+}
+
+// a level's materials read whole for Animus' renderer (client/level_renderer): colours, pictures, maps, surface
+static void testFormaMaterials() {
+    std::printf("forma materials (whole, for Animus' renderer)\n");
+    // (a 1x1 PNG)
+    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    nlohmann::json mat = {{"name", "Grass"}, {"color", {0.2, 0.6, 0.1, 1}}, {"opacity", 0.9}, {"pbr", true}, {"baseStrength", 0.75},
+                          {"texture", {{"mime", "image/png"}, {"width", 2.5}, {"height", 1.5}, {"data", png}}},
+                          {"emission", {1, 0.5, 0, 2}},
+                          {"maps", {{"normal", {{"strength", 1.5}, {"texture", {{"data", png}}}}}, {"roughness", {{"strength", 0.3}}}}},
+                          {"shaderOn", true}, {"shader", "void surface() {}"}, {"shaderProps", {{"uTint", {1, 0, 0, 1}}}},
+                          {"surface", {{"relief", {{"amount", 0.2}, {"pattern", "noise"}}}}}, {"cutout", true}};
+    nlohmann::json j = {{"format", "Forma"}, {"version", 1}, {"materials", {mat, {{"name", "Bad"}, {"texture", {{"data", 7}}}, {"color", "x"}}}}};
+    const std::string s = j.dump();
+    std::string err;
+    forma::ModelState st;
+    CHECK(readFormaState({s.begin(), s.end()}, st, err, true));
+    CHECK(st.materials.size() == 2);
+    if (st.materials.size() == 2) {
+        const forma::Material& m = st.materials[0];
+        CHECK(m.name == "Grass" && std::fabs(m.color.g - 0.6f) < 1e-5f && std::fabs(m.opacity - 0.9f) < 1e-5f && m.pbr);
+        CHECK(std::fabs(m.baseStrength - 0.75f) < 1e-5f && m.cutout && m.shaderOn && m.shaderProps.count("uTint"));
+        CHECK(m.hasTexture() && m.texture.worldWidth == 2.5 && m.texture.worldHeight == 1.5 && m.texture.revision != 0);
+        CHECK(m.hasMap(forma::MapNormal) && std::fabs(m.maps[forma::MapNormal].strength - 1.5f) < 1e-5f);
+        CHECK(!m.hasMap(forma::MapRoughness) && std::fabs(m.maps[forma::MapRoughness].strength - 0.3f) < 1e-5f);
+        CHECK(std::fabs(m.emission.r - 1) < 1e-5f && std::fabs(m.emission.a - 2) < 1e-5f && m.surface.relief > 0.19);
+        CHECK(m.texture.revision != m.maps[forma::MapNormal].tex.revision);   // (each picture its own, for the GPU's cache)
+        // a material that says nonsense: read as a plain one, never a crash
+        const forma::Material& b = st.materials[1];
+        CHECK(b.name == "Bad" && !b.hasTexture() && b.color == forma::Material().color);
+    }
+    // for geometry and physics alone: their names only, no pictures kept
+    forma::ModelState plain;
+    CHECK(readFormaState({s.begin(), s.end()}, plain, err) && plain.materials.size() == 2 && !plain.materials[0].hasTexture());
 }
 
 static void testPolicy() {
@@ -1325,6 +1369,20 @@ static void testRayPick() {
         const float S[9] = {1, 0, -1, 1, 0.2f, -1, 1, 0, 1};
         std::copy(S, S + 3, step.a), std::copy(S + 3, S + 6, step.b), std::copy(S + 6, S + 9, step.c);
         CHECK(length(wallPush({0.9f, 0, -0.5f}, 0.25f, 1.8f, {&step})) < 1e-6f);
+        Tri low;    // (a rock's side 50 cm high: too high to step onto, so a wall)
+        const float R[9] = {1, 0, -1, 1, 0.5f, -1, 1, 0, 1};
+        std::copy(R, R + 3, low.a), std::copy(R + 3, R + 6, low.b), std::copy(R + 6, R + 9, low.c);
+        CHECK(wallPush({0.9f, 0, -0.5f}, 0.25f, 1.8f, {&low}).x < -0.1f);
+        Tri kerb;   // (30 cm: stepped onto)
+        const float K[9] = {1, 0, -1, 1, 0.3f, -1, 1, 0, 1};
+        std::copy(K, K + 3, kerb.a), std::copy(K + 3, K + 6, kerb.b), std::copy(K + 6, K + 9, kerb.c);
+        CHECK(length(wallPush({0.9f, 0, -0.5f}, 0.25f, 1.8f, {&kerb})) < 1e-6f);
+        {   // a whole metre in one (slow) frame at a thin wall, moved as World::walk does: in steps of half the radius
+            vec3 f{0.2f, 0, -0.5f};
+            const int n = int(std::ceil(1.0f / 0.125f));
+            for (int i = 0; i < n; ++i) f.x += 1.0f / float(n), f = f + wallPush(f, 0.25f, 1.8f, {&wall, &floor});
+            CHECK(f.x < 0.76f);   // (stopped in front of it, never through)
+        }
         const vec3 q = closestOnTri({3, 1, 0}, wall);
         CHECK(std::fabs(q.x - 1) < 1e-5f && std::fabs(q.y - 1) < 1e-5f);
     }
@@ -2354,6 +2412,7 @@ int main() {
     testModels();
     testFormaLook();
     testFormaMasks();
+    testFormaMaterials();
     testPolicy();
     testSessions();
     std::printf("%d passed, %d failed\n", passed, failed);

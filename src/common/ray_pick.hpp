@@ -31,6 +31,8 @@ int pressed(const std::vector<Met>& parts, float wall, float reach, float* at = 
 
 // the point of a triangle nearest to p
 vec3 closestOnTri(vec3 p, const Tri& t);
+// the highest a walker steps up (onto a stair, a kerb); anything higher in its way is a wall (wallPush)
+constexpr float WALL_STEP = 0.35f;
 // a body walking (a stack of spheres up it, from a step's height to its head) kept out of the triangles near it: how
 // far its feet must go, sideways only (floors and ceilings are the ground's business), to leave every wall it is in.
 // Run it again after a move; walls met at an angle slide it along them

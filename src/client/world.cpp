@@ -30,12 +30,17 @@ mat4 placed(const forma::Mat4& xf) {   // a Forma placement, for a mesh already 
 
 void World::flat() {
     gpu_.reset();
+    pending_ = Model();
+    loaded_ = false;
     tris_.clear();
     cells_.clear();
     solid_ = Grid();
     parts_.clear();
     water_.clear();
     ents_ = WorldEntities();
+    formaOk_ = false;
+    ++formaRev_, ++shapeRev_;
+    sky_ = ModelSky();
     name.clear();
     spawn_ = {0, 0, 2};
     spawns_.clear();
@@ -105,7 +110,10 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     if (wj.is_object() && wj.contains("name") && wj["name"].is_string()) name = wj["name"].get<std::string>();
     std::string eerr;
     Model shown;
-    const bool entities = ents_.load(levelForma, eerr) && !ents_.entities.empty();
+    const bool formaRead = ents_.load(levelForma, eerr, !asProp);   // (a level's materials whole: Animus draws it)
+    formaOk_ = formaRead && !asProp;   // (a prop's scene is drawn as Spatia draws props)
+    ++formaRev_, ++shapeRev_;
+    const bool entities = formaRead && !ents_.entities.empty();
     if (entities) materials_ = full.materials;
     // what doesn't move (common/level_shape: the host's physics takes the level apart the same way)
     static const WorldEntities none;
@@ -134,9 +142,12 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
             for (int j = i0; j <= i1; ++j) cells_[size_t(k) * size_t(nx_) + size_t(j)].push_back(i);
     }
     const float cx = (mn[0] <= 0 && mx[0] >= 0) ? 0 : (mn[0] + mx[0]) / 2, cz = (mn[1] <= 0 && mx[1] >= 0) ? 0 : (mn[1] + mx[1]) / 2;
+    sky_ = shown.sky;
     if (!asProp) r.setLights(shown.lights, shown.sky);
     if (!asProp && !std::getenv("SPATIA_NO_LOD")) chunkModel(shown);   // (drawn by chunks: those out of view, and far detail, left out)
-    gpu_ = r.upload(std::move(shown));
+    loaded_ = true;
+    if (deferGpu && formaOk_) pending_ = std::move(shown);   // (Animus draws it: Spatia's copy only if ever asked for)
+    else gpu_ = r.upload(std::move(shown));
     // its entities' parts, each drawn on its own, where its entity's pose puts it
     if (entities)
         for (int e = 0; e < int(ents_.entities.size()); ++e)
@@ -172,6 +183,8 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
 void World::pose(Renderer& r, int entity, const EntityPose& p) {
     std::vector<int> moved;
     const bool shape = ents_.pose(entity, p, &moved);
+    ++formaRev_;
+    if (shape) ++shapeRev_;
     for (Part& pt : parts_) {
         if (std::find(moved.begin(), moved.end(), pt.entity) == moved.end()) continue;
         placePart(pt);
@@ -180,9 +193,15 @@ void World::pose(Renderer& r, int entity, const EntityPose& p) {
 }
 
 void World::draw(Renderer& r, const mat4& base) const {
-    if (!gpu_) {
+    if (!loaded_) {
         r.floor();
         return;
+    }
+    if (!gpu_) {   // (deferred: a mirror, or the fallback, asks for it now; its parts take its pictures)
+        gpu_ = r.upload(std::move(pending_));
+        pending_ = Model();
+        for (const Part& p : parts_)
+            if (p.gpu) p.gpu->textures = gpu_->textures, p.gpu->emissionMaps = gpu_->emissionMaps, p.gpu->pbrMaps = gpu_->pbrMaps, p.gpu->ownsTextures = false;
     }
     r.draw(*gpu_, base, nullptr, true);
     for (const Part& p : parts_) r.draw(*p.gpu, base * p.xf, nullptr, true);
@@ -214,7 +233,7 @@ using pick::rayTri;
 
 float World::levelHit(vec3 o, vec3 d, float reach) const {
     float best = reach;
-    if (!gpu_) {   // (the flat world: its floor)
+    if (!loaded_) {   // (the flat world: its floor)
         if (d.y < -1e-9f && o.y >= 0) best = std::min(best, -o.y / d.y);
         return best < reach ? best : -1;
     }
@@ -270,7 +289,7 @@ V3 World::spawn(float* yaw) const {
 }
 
 float World::groundAt(float x, float z, float fromY) const {
-    if (!gpu_) return 0;   // (the flat world's floor)
+    if (!loaded_) return 0;   // (the flat world's floor)
     float best = -std::numeric_limits<float>::infinity();
     auto test = [&](const float* a, const float* b, const float* c) {
         const float d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
@@ -280,7 +299,7 @@ float World::groundAt(float x, float z, float fromY) const {
         const float w = 1 - u - v;
         if (u < -1e-4f || v < -1e-4f || w < -1e-4f) return;
         const float y = u * a[1] + v * b[1] + w * c[1];
-        if (y <= fromY + 0.35f && y > best) best = y;   // (a step up of 35 cm at most)
+        if (y <= fromY + pick::WALL_STEP && y > best) best = y;   // (a step up of 35 cm at most: as walls go, ray_pick)
     };
     const int j = int((x - cellMin_[0]) / cell_), k = int((z - cellMin_[1]) / cell_);
     if (j >= 0 && k >= 0 && j < nx_ && k < nz_)
@@ -313,7 +332,7 @@ int World::entityAt(vec3 o, vec3 d, float reach, bool usable, float* at) const {
 }
 
 void World::keepOutOfWalls(V3& feet, float radius, float height) const {
-    if (!gpu_) return;   // (the flat world: nothing to walk into)
+    if (!loaded_) return;   // (the flat world: nothing to walk into)
     std::vector<const Tri*> near;
     const Grid& g = solid_;
     if (g.nx > 0 && g.nz > 0) {
@@ -345,6 +364,17 @@ void World::keepOutOfWalls(V3& feet, float radius, float height) const {
     if (near.empty()) return;
     const vec3 d = pick::wallPush({feet.x, feet.y, feet.z}, radius, height, near);
     feet.x += d.x, feet.z += d.z;
+}
+
+void World::walk(V3& feet, vec3 mv, float radius, float height) const {
+    mv.y = 0;
+    const float len = length(mv);
+    if (len <= 0) return;
+    const int n = std::min(64, std::max(1, int(std::ceil(len / (radius * 0.5f)))));
+    for (int i = 0; i < n; ++i) {
+        feet.x += mv.x / float(n), feet.z += mv.z / float(n);
+        keepOutOfWalls(feet, radius, height);
+    }
 }
 
 std::set<int> World::touching(V3 feet, float height, float radius) const {

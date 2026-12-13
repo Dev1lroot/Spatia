@@ -4,6 +4,7 @@
 #include "render/MeshDraw.h"
 #include "core/Components.h"
 #include "engine/image.hpp"
+#include <cstdio>
 #include <tuple>
 #include <limits>
 #include <functional>
@@ -46,7 +47,6 @@ FaceSide side(const json& o) {
     if (at(o, "axis").is_array()) s.axis = vec(at(o, "axis")).normalized();
     return s;
 }
-constexpr size_t kMaxMaskTiles = 8192;   // a model's Texture Brush paint: 2048 m² at 128 px/m (8 pages of each)
 
 // (fileFaces: each face's id by its number in the file, kNone where it couldn't be read: the bake's charts name them so)
 void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = nullptr, size_t* maskTiles = nullptr) {
@@ -114,8 +114,13 @@ std::shared_ptr<const FaceMask> readFormaMask(const json& o, int materials, size
     constexpr int across = 32, perPicture = 1024;
     const json& keys = at(o, "tiles");
     const json& pictures = at(o, "pictures");
-    if (!keys.is_array() || keys.empty() || keys.size() > tilesLeft || !pictures.is_array() ||
-        pictures.size() != (keys.size() + perPicture - 1) / perPicture)
+    if (keys.is_array() && keys.size() > tilesLeft) {   // (over the cap: this and the rest left out, said once)
+        if (tilesLeft > 0)
+            std::fprintf(stderr, "model: its Texture Brush paint is more than %zu tiles: the rest of it is left out\n", kMaxMaskTiles);
+        tilesLeft = 0;
+        return nullptr;
+    }
+    if (!keys.is_array() || keys.empty() || !pictures.is_array() || pictures.size() != (keys.size() + perPicture - 1) / perPicture)
         return nullptr;
     for (size_t p = 0; p < pictures.size(); ++p) {
         const json& data = at(pictures[p], "data");
@@ -168,16 +173,20 @@ size_t appendMaskLayers(Model& out, const FaceMask& mask, size_t corners, const 
     return tris;
 }
 
-bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::string& error) {
+bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::string& error, bool materials) {
     std::vector<uint8_t> text;   // (a zipped .forma: its JSON, its files in it)
     if (!formaJson(bytes, text, error)) return false;
     const json root = json::parse(text.begin(), text.end(), nullptr, false);
     if (!root.is_object() || (str(at(root, "format")) != "Forma" && str(at(root, "format")) != "GNUSketch")) return error = "not a Forma model", false;
     st = ModelState();
     for (const json& mj : at(root, "materials").is_array() ? at(root, "materials") : json::array()) {
-        Material m;   // (their names, for their numbers: Spatia draws them from its own reading of the file)
-        m.name = str(at(mj, "name"));
-        st.materials.push_back(m);
+        if (st.materials.size() >= 4096) break;
+        if (materials) st.materials.push_back(readFormaMaterial(mj));   // (whole: Animus' renderer draws with them, as Forma does)
+        else {
+            Material m;   // (their names, for their numbers)
+            m.name = str(at(mj, "name"));
+            st.materials.push_back(m);
+        }
     }
     const Id nm = Id(st.materials.size());
     std::vector<Id> looseFaces;
@@ -234,7 +243,7 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
         if (e.is_object()) {
             in.entity.classname = str(at(e, "classname"));
             if (in.entity.classname == "func_water") in.entity.classname.clear(), in.collides = false;   // (water: not a moving part)
-            if (in.entity.classname == "func_detail") in.entity.classname.clear();                      // (detail: nor that)
+            // (func_detail stays: still, as Animus has it, and drawn only while near enough: SceneRenderer's reach)
             in.entity.targetname = str(at(e, "targetname"));
             for (const json& tj : at(e, "targets").is_array() ? at(e, "targets") : json::array())
                 in.entity.targets.push_back({str(at(tj, "name")), std::max(0.0, num(at(tj, "delay")))});

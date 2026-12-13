@@ -106,6 +106,8 @@ target_compile_options(miniz PRIVATE -w)
 set(ANIMUS_DIR "${CMAKE_SOURCE_DIR}/../Animus" CACHE PATH "Animus' source tree")
 set(ANIMUS_SHARED OFF CACHE BOOL "" FORCE)
 set(ANIMUS_TESTS OFF CACHE BOOL "" FORCE)
+# (its renderer draws the level on Vulkan, on our device: src/engine/vk compiles the memory allocator it shares)
+set(ANIMUS_VMA_IMPLEMENTATION OFF CACHE BOOL "" FORCE)
 if(EXISTS "${ANIMUS_DIR}/CMakeLists.txt")
   add_subdirectory("${ANIMUS_DIR}" "${CMAKE_BINARY_DIR}/animus" EXCLUDE_FROM_ALL)
 else()
@@ -215,6 +217,7 @@ add_executable(spatia
   src/client/recorder.cpp
   src/client/previews.cpp
   src/client/world.cpp
+  src/client/level_renderer.cpp
   src/client/pen.cpp
   src/client/editor.cpp
   src/client/wand.cpp
