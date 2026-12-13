@@ -2283,7 +2283,7 @@ void App::frame(double dt) {
 
     levelRenderer_.beginFrame();
     levelRenderer_.occlusionAfter = settings.ambientOcclusion;   // (the post-processing's, over the whole frame)
-    levelRenderer_.quality = {settings.shadows, settings.shadowDistance, settings.antialias, settings.softShadows};
+    levelRenderer_.quality = {settings.shadows, settings.shadowDistance, settings.antialias, settings.softShadows, settings.reflections};
     if (inVr()) {
         bool draw = false;
         if (vr_->beginFrame(draw)) {

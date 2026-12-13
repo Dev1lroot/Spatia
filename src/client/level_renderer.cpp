@@ -201,6 +201,7 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
         const int side = q.shadows >= 3 ? 4096 : q.shadows == 2 ? 2048 : 1024;
         d.scene->setShadowMapSize(side, side);
         d.scene->setSoftShadows(q.shadows > 0 && q.softShadows, std::clamp(double(q.shadowDistance), 4.0, 200.0));
+        d.scene->setReflections(q.reflections > 0 ? 32 << std::clamp(q.reflections, 1, 3) : 0);
     }
     // the camera: Spatia's view of Forma's axes, Spatia's projection (its near and far read back from it)
     const float m10 = view.proj.m[10], m14 = view.proj.m[14];

@@ -191,7 +191,8 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
   above and the ground's bounce, and the level's lights. Plain materials take Forma's plain look; materials with maps,
   a surface, cut-outs or a shader of their own are physically based and reflect the sky. A level made in Forma brings
   its sun and sky (as its render style in Forma has them). Avatars may carry lights of their own. Settings > Video > Lighting: Simple
-  draws everything in the plain look; exposure and gamma still apply.
+  draws everything in the plain look; exposure and gamma still apply. Reflections (Off, Low, Medium, High) take light
+  probes from the level itself: shiny things and water reflect what is round them, and shade gets the light around it.
 - **Browser screens** have an address bar (click it, type, Enter; VR: a window with well-known sites). Anyone may
   take a shared one to another page; only its owner moves it. Only well-known sites (YouTube, Google, Wikipedia ...)
   load unless Settings > Browser > Load unknown sources is on; a page that goes elsewhere is stopped.

@@ -115,6 +115,7 @@ struct Settings {
     int shadows = 2;              // 0 off, 1 low, 2 medium, 3 high (the sun's shadow map: 1024 .. 4096)
     int shadowDistance = 18;      // metres round you
     bool softShadows = true;
+    int reflections = 2;          // 0 off, 1 low, 2 medium, 3 high (Animus' light probes, a side of 64 .. 256: reflections and the light around)
     int lighting = 1;             // 0 simple (the sun and the sky), 1 full (fill, rim, highlights)
     bool avatarLights = true;     // avatars' own lights (a cat's night vision)
     bool fog = true;

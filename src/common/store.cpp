@@ -517,6 +517,8 @@ void Settings::load() {
     take(j, "unknownSources", unknownSources);
     take(j, "fov", fov), take(j, "fullscreen", fullscreen), take(j, "maxFps", maxFps), take(j, "brightness", brightness), take(j, "gamma", gamma);
     take(j, "shadows", shadows), take(j, "shadowDistance", shadowDistance), take(j, "softShadows", softShadows), take(j, "lighting", lighting);
+    take(j, "reflections", reflections);
+    reflections = std::clamp(reflections, 0, 3);
     take(j, "avatarLights", avatarLights), take(j, "fog", fog), take(j, "mirrorQuality", mirrorQuality), take(j, "textureQuality", textureQuality);
     take(j, "anisotropy", anisotropy), take(j, "invertY", invertY), take(j, "vrSmoothTurn", vrSmoothTurn), take(j, "lasers", lasers), take(j, "keyboardDesktop", keyboardDesktop), take(j, "titleBarBelow", titleBarBelow), take(j, "cornerRadius", cornerRadius), take(j, "antialias", antialias), take(j, "sharpen", sharpen), take(j, "ambientOcclusion", ambientOcclusion), take(j, "bloom", bloom), take(j, "aoStrength", aoStrength), take(j, "bloomStrength", bloomStrength), take(j, "vrTurnDegrees", vrTurnDegrees);
     take(j, "taaBlend", taaBlend), take(j, "aoRadius", aoRadius), take(j, "cameraRes", cameraRes);
@@ -547,6 +549,7 @@ int Settings::profile() const {
         Settings t = *this;
         t.setProfile(p);
         if (t.shadows == shadows && t.shadowDistance == shadowDistance && t.softShadows == softShadows && t.lighting == lighting &&
+            t.reflections == reflections &&
             t.mirrorQuality == mirrorQuality && t.textureQuality == textureQuality && t.anisotropy == anisotropy && t.avatarLights == avatarLights &&
             t.antialias == antialias && t.ambientOcclusion == ambientOcclusion && t.bloom == bloom)
             return p;
@@ -567,6 +570,7 @@ void Settings::setProfile(int p) {
     const auto& q = P[std::clamp(p, 0, PROFILES - 1)];
     shadows = q.shadows, shadowDistance = q.dist, softShadows = q.soft, lighting = q.lighting, mirrorQuality = q.mirror, textureQuality = q.tex;
     anisotropy = q.aniso, avatarLights = q.lights, antialias = q.aa, ambientOcclusion = q.ao, bloom = q.bloom;
+    reflections = std::clamp(p, 0, 3);   // (off, low, medium, high: as the profile)
 }
 void Settings::save() const {
     writeJson(dataDir() + "/settings.json",
@@ -578,7 +582,7 @@ void Settings::save() const {
                {"eq", {eq[0], eq[1], eq[2], eq[3], eq[4]}}, {"vsync", vsync}, {"mouseSpeed", mouseSpeed},
                {"unknownSources", unknownSources}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
                {"gamma", gamma}, {"shadows", shadows}, {"shadowDistance", shadowDistance}, {"softShadows", softShadows}, {"lighting", lighting},
-               {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
+               {"reflections", reflections}, {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
                {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"taaBlend", taaBlend}, {"aoRadius", aoRadius}, {"cameraRes", cameraRes}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
                {"controls", [&] {
                     json c = json::object();

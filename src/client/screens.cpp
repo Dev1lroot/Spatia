@@ -811,6 +811,9 @@ void App::buildWindows() {
             pick("Lighting", {"Simple", "Full"}, settings.lighting,
                  settings.lighting ? "The sun, the sky, a fill from the other side, a rim round the edges, highlights" : "The sun and the sky only: cheaper");
             if (g.check("Avatars' own lights (a cat's night vision)", settings.avatarLights)) settings.save();
+            pick("Reflections", {"Off", "Low", "Medium", "High"}, settings.reflections,
+                 "Shiny things and water reflect the world, and shade gets the light around it (light probes, one each 50 m "
+                 "square near you): off is the cheapest, high the sharpest");
         } else if (videoPage == 3) {   // (client/postfx: Strata's, for strong graphics cards)
             // anti-aliasing: its kind as tiles, then what that kind has to set
             const int aa = settings.antialias;
