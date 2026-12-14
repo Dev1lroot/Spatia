@@ -38,6 +38,7 @@ public:
         int shadows = 2, shadowDistance = 18, antialias = 0;
         bool softShadows = true;
         int reflections = 2;   // 0 off .. 3 high (light probes 64, 128, 256 texels a side)
+        int globalIllumination = 2;   // 0 off .. 3 high (16, 32, 64 rays a probe; with light probes, at least 64)
     } quality;
 
 private:

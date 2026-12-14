@@ -814,6 +814,9 @@ void App::buildWindows() {
             pick("Reflections", {"Off", "Low", "Medium", "High"}, settings.reflections,
                  "Shiny things and water reflect the world, and shade gets the light around it (light probes, one each 50 m "
                  "square near you): off is the cheapest, high the sharpest");
+            pick("Global illumination", {"Off", "Low", "Medium", "High"}, settings.globalIllumination,
+                 "Light traced as it goes and bounces: closed places dark, a room as light as what comes in. Uses the "
+                 "reflections' sky (at least Low)");
         } else if (videoPage == 3) {   // (client/postfx: Strata's, for strong graphics cards)
             // anti-aliasing: its kind as tiles, then what that kind has to set
             const int aa = settings.antialias;
