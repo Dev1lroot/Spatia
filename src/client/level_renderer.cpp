@@ -146,6 +146,7 @@ bool LevelRenderer::init(std::string& error) {
     s.shared.instance = h.instance, s.shared.physicalDevice = h.physicalDevice, s.shared.device = h.device;
     s.shared.queue = h.queue, s.shared.queueFamily = h.queueFamily;
     s.shared.wideLines = h.wideLines, s.shared.anisotropy = h.anisotropy;
+    s.shared.rayQuery = vkgl::rtAvailable();   // (its ray queries on: Animus traces with them)
     d_->dev = forma::gpu::createVulkan(s, error);
     if (!d_->dev) return false;
     d_->scene = std::make_unique<forma::SceneRenderer>(*d_->dev, decodeForGpu);
