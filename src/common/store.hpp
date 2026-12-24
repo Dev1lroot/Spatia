@@ -125,7 +125,7 @@ struct Settings {
     // world drawn 1.5 times as big and filtered down, 3 twice, 4 twice and FXAA, 5 TAA, 6 DLAA, 7 .. 9 DLSS quality,
     // balanced, performance: NVIDIA's, RTX cards, the desktop; else TAA), sharpening after TAA and DLSS (0 .. 1),
     // ambient occlusion (corners and creases darkened, so much), bloom (what is brightest glows, so much)
-    int antialias = 0;
+    int antialias = 7;            // (DLSS quality: where it can't run, TAA takes its place)
     float sharpen = 0.2f;
     bool ambientOcclusion = false, bloom = false;
     float aoStrength = 0.8f, bloomStrength = 0.6f;

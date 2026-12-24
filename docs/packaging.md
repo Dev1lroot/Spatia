@@ -212,7 +212,7 @@ its baked shadows: the static world's shadows and creases come from them (soft, 
 they were baked for; what moves (players, props, doors) still casts the live shadow. The Lobby comes baked.
 
 What a world's level is made of comes as Forma shows it: its PBR materials (normal, roughness, metallic and occlusion
-maps), smooth shading across soft and smooth edges, and textures painted with the Texture Brush (each a layer over the
+maps), smooth shading across soft and smooth edges, and textures painted with the Material Brush (each a layer over the
 surface). Players walk on floors and are stopped by walls (sliding along them); a component whose **Collides** is off
 in Forma is only seen, walked through.
 

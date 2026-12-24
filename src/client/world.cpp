@@ -39,7 +39,8 @@ void World::flat() {
     water_.clear();
     ents_ = WorldEntities();
     formaOk_ = false;
-    ++formaRev_, ++shapeRev_;
+    ++formaRev_, ++shapeRev_, ++levelId_;
+    materials_.clear();
     sky_ = ModelSky();
     name.clear();
     spawn_ = {0, 0, 2};
@@ -112,7 +113,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     Model shown;
     const bool formaRead = ents_.load(levelForma, eerr, !asProp);   // (a level's materials whole: Animus draws it)
     formaOk_ = formaRead && !asProp;   // (a prop's scene is drawn as Spatia draws props)
-    ++formaRev_, ++shapeRev_;
+    ++formaRev_, ++shapeRev_, ++levelId_;
     const bool entities = formaRead && !ents_.entities.empty();
     if (entities) materials_ = full.materials;
     // what doesn't move (common/level_shape: the host's physics takes the level apart the same way)

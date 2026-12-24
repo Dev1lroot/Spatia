@@ -20,7 +20,7 @@ layout(location = 5) in float aPaint;
 layout(location = 6) in vec2 aUv2;
 layout(location = 7) in vec4 aSurf;   // (Forma's surface: layer, part, seed, height)
 layout(location = 8) in vec3 aTint;
-layout(location = 9) in vec2 aMaskUv;       // (a Texture Brush layer's: its texel from its tiles' box,
+layout(location = 9) in vec2 aMaskUv;       // (a Material Brush layer's: its texel from its tiles' box,
 layout(location = 10) in vec4 aMaskRegion;  // the box's run of the index (first, across, down), its slot and those below)
 uniform mat4 uViewProj;
 uniform mat4 uModel;
@@ -84,7 +84,7 @@ in float vPaint;
 in vec2 vUv2;
 in vec4 vSurf;
 in vec3 vTint;
-centroid in vec2 vMaskUv;      // a Texture Brush layer's: its texel from its tiles' box,
+centroid in vec2 vMaskUv;      // a Material Brush layer's: its texel from its tiles' box,
 flat in vec4 vMaskRegion;      // the box's run of the index (first, across, down), its slot and those below (k + 4 * bits)
 uniform float uMaskColour;     // (the layer is its colour, not its material)
 uniform sampler2D uLightmap;   // (baked shadows: red the sun's share, green the sky's)
@@ -164,7 +164,7 @@ void main() {
         else base = vec4(mix(base.rgb, t.rgb, uBaseMix), base.a * mix(1.0, t.a, uBaseMix));   // (Forma's)
     }
     base.rgb = hueTurn(base.rgb, uHue);
-    {   // a Texture Brush layer: as much of it as its mask says
+    {   // a Material Brush layer: as much of it as its mask says
         int info = int(vMaskRegion.w + 0.5);
         int k = info % 4, bits = info / 4;
         vec4 sel = vec4(k == 0, k == 1, k == 2, k == 3);
@@ -177,7 +177,8 @@ void main() {
     s.metallic = uPbr.x * (uHasMaps.z > 0.5 ? mt_tex(_MetallicMap, vUv).r : 1.0);
     s.roughness = uPbr.y * (uHasMaps.y > 0.5 ? mt_tex(_RoughnessMap, vUv).r : 1.0);
     s.normal = ng;
-    if (uHasMaps.x > 0.5) {   // the normal map, in a frame made from how the texture runs across the screen
+    float detail = mt_detail(vUv);   // (the maps' fine detail: none far off, as Animus draws it)
+    if (uHasMaps.x > 0.5 && detail > 0.0) {   // the normal map, in a frame made from how the texture runs across the screen
         vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
         vec2 du1 = dFdx(vUv), du2 = dFdy(vUv);
         vec3 p2 = cross(dp2, s.normal), p1 = cross(s.normal, dp1);
@@ -186,14 +187,14 @@ void main() {
         if (k > 1e-20) {
             k = inversesqrt(k);
             vec3 t = mt_tex(_NormalMap, vUv).xyz * 2.0 - 1.0;
-            t.xy *= uPbr.z;
+            t.xy *= uPbr.z * detail;
             s.normal = normalize(T * k * t.x + B * k * t.y + s.normal * max(t.z, 1e-3));
         }
     }
     s.emission = uEmission.rgb;
     if (uHasEmission > 0.5) s.emission += hueTurn(texture(uEmissionTex, vUv).rgb, uHue);
     s.emission = lin(s.emission);
-    s.ao = uHasMaps.w > 0.5 ? mix(1.0, mt_tex(_OcclusionMap, vUv).r, uPbr.w) : 1.0;
+    s.ao = uHasMaps.w > 0.5 && detail > 0.0 ? mix(1.0, mt_tex(_OcclusionMap, vUv).r, uPbr.w * detail) : 1.0;
     s.uv = vUv;
     // from here on Forma's coordinates (Z up), as in Forma and Materia: a material's own shader, the same look
     s.worldPos = zUp(vWorld);
@@ -710,7 +711,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
     auto g = std::make_shared<GpuModel>();
     if (sharing && sharing->textures.size() == m.materials.size()) {   // (its textures: the other's)
         g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->lightmaps = sharing->lightmaps, g->ownsTextures = false;
-        g->maskCover = sharing->maskCover, g->maskColor = sharing->maskColor, g->maskIndex = sharing->maskIndex;
+        g->maskCover = sharing->maskCover, g->maskColor = sharing->maskColor, g->maskOne = sharing->maskOne, g->maskIndex = sharing->maskIndex;
         g->texOwner = sharing->texOwner ? sharing->texOwner : sharing;
         m.extraTextures.clear();   // (the owner keeps those, and makes them)
     } else {
@@ -734,13 +735,13 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
             }
             g->lightmaps.push_back(t);
         }
-        // its Texture Brush paint: the pages (no mipmaps: tiles lie side by side) and their index (exact texels)
-        auto page = [&](const std::vector<uint8_t>& px, int w, int h, GLint filter) {
+        // its Material Brush paint: the pages (no mipmaps: tiles lie side by side) and their index (exact texels)
+        auto page = [&](const std::vector<uint8_t>& px, int w, int h, GLint filter, bool one = false) {
             GLuint t = 0;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            glTexImage2D(GL_TEXTURE_2D, 0, one ? GL_R8 : GL_RGBA8, w, h, 0, one ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, px.data());
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
@@ -748,9 +749,11 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             return t;
         };
-        for (size_t k = 0; k < m.masks.cover.size(); ++k) {
-            g->maskCover.push_back(page(m.masks.cover[k], forma::kMaskPageSize, forma::kMaskPageSize, GL_LINEAR));
-            g->maskColor.push_back(page(m.masks.color[k], forma::kMaskPageSize, forma::kMaskPageSize, GL_LINEAR));
+        // (a page of one slot: a byte a texel; its colour only where some was painted: core/PaintMask.h)
+        for (const forma::MaskAtlas::Page& pg : m.masks.pages) {
+            g->maskCover.push_back(page(pg.cover, forma::kMaskPageSize, forma::kMaskPageSize, GL_LINEAR, pg.one));
+            g->maskColor.push_back(pg.color.empty() ? 0 : page(pg.color, forma::kMaskPageSize, forma::kMaskPageSize, GL_LINEAR));
+            g->maskOne.push_back(pg.one);
         }
         if (m.masks.indexRows() > 0) g->maskIndex = page(m.masks.index, forma::kMaskIndexWidth, m.masks.indexRows(), GL_NEAREST);
     }
@@ -788,7 +791,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         glEnableVertexAttribArray(8);
         glVertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, tint));
         gb.layer = b.layer, gb.lightmap = b.lightmap, gb.shell = b.shell, gb.farCut = b.farCut;
-        if (b.maskPage >= 0 && b.maskVerts.size() == b.verts.size()) {   // (a Texture Brush layer: its mask data beside)
+        if (b.maskPage >= 0 && b.maskVerts.size() == b.verts.size()) {   // (a Material Brush layer: its mask data beside)
             gb.maskPage = b.maskPage, gb.maskColour = b.maskColour;
             glGenBuffers(1, &gb.maskVbo);
             glBindBuffer(GL_ARRAY_BUFFER, gb.maskVbo);
@@ -1195,10 +1198,12 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                 glBindTexture(GL_TEXTURE_2D, lmTex ? lmTex : white_);
                 glUniform1i(glGetUniformLocation(p, "uLightmap"), 10);
                 glUniform1f(glGetUniformLocation(p, "uHasLightmap"), lmTex ? 1.0f : 0.0f);
-                // a Texture Brush layer: its mask page and the index, on units 11 and 12
-                const bool masked = b.maskPage >= 0 && b.maskPage < int(g.maskCover.size()) && g.maskIndex;
+                // a Material Brush layer: its mask page and the index, on units 11 and 12
+                const bool masked = b.maskPage >= 0 && b.maskPage < int(g.maskCover.size()) && g.maskIndex &&
+                                    (b.maskColour ? g.maskColor : g.maskCover)[size_t(b.maskPage)];
                 glActiveTexture(GL_TEXTURE11);
                 glBindTexture(GL_TEXTURE_2D, masked ? (b.maskColour ? g.maskColor : g.maskCover)[size_t(b.maskPage)] : white_);
+                glUniform1i(glGetUniformLocation(p, "uMaskOne"), masked && !b.maskColour && g.maskOne[size_t(b.maskPage)] ? 1 : 0);
                 glUniform1i(glGetUniformLocation(p, "uMaskTex"), 11);
                 glActiveTexture(GL_TEXTURE12);
                 glBindTexture(GL_TEXTURE_2D, masked ? g.maskIndex : white_);

@@ -279,7 +279,7 @@ lens sees, named `..._camera`).
 
 **Settings > Video** has four pages: Picture, Shadows and light, **Effects** and Detail. Effects holds anti-aliasing
 (Off, FXAA, SSAA 1.5x / 2x / 2x + FXAA, TAA, NVIDIA DLAA, NVIDIA DLSS Quality / Balanced / Performance: on RTX cards,
-TAA where they can't run, and in VR), the sharpening after TAA, DLAA and DLSS, TAA's steadiness (smoother and steadier,
+TAA where they can't run, and in VR; DLSS Quality from the start, the Medium preset DLSS and High DLAA), the sharpening after TAA, DLAA and DLSS, TAA's steadiness (smoother and steadier,
 or quicker to follow), and ambient occlusion (its strength and reach) and bloom (its glow). Screenshots are PNGs in your
 Pictures folder (Pictures/Spatia), videos are AVIs in Videos/Spatia: 30 pictures a second (at most 1920 wide) with the
 sound, what your speakers play and what you say as it is sent (a browser screen's own sound isn't in it). Every player

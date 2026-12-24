@@ -567,7 +567,7 @@ void Settings::setProfile(int p) {
         int aa;
         bool ao, bloom;
     } P[PROFILES] = {{0, 12, false, 0, 0, 1, 1, false, 0, false, false}, {1, 14, true, 1, 1, 2, 4, true, 1, false, false},
-                     {2, 18, true, 1, 2, 2, 8, true, 1, true, false}, {3, 30, true, 1, 2, 2, 16, true, 3, true, true}};
+                     {2, 18, true, 1, 2, 2, 8, true, 7, true, false}, {3, 30, true, 1, 2, 2, 16, true, 6, true, true}};   // (medium DLSS, high DLAA)
     const auto& q = P[std::clamp(p, 0, PROFILES - 1)];
     shadows = q.shadows, shadowDistance = q.dist, softShadows = q.soft, lighting = q.lighting, mirrorQuality = q.mirror, textureQuality = q.tex;
     anisotropy = q.aniso, avatarLights = q.lights, antialias = q.aa, ambientOcclusion = q.ao, bloom = q.bloom;

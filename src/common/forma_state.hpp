@@ -29,13 +29,13 @@ size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part,
 // Forma's coordinates (Z up) to Spatia's (Y up), for a matrix: C * m (C: (x, y, z) -> (x, z, -y))
 void formaToSpatia(const forma::Mat4& m, float out[16]);
 
-// A face's Texture Brush paint (its "mask": core/PaintMask.h) as Forma writes it, its picture inlined ("data"); null
-// if there is none or it can't be read. tilesLeft: how many more tiles the model may have (taken from as read; past
-// it, the rest of the model's paint is left out, and the log says so once).
-// A model's Texture Brush paint, all told: 32768 tiles (64 x 64, half a metre square at 128 px/m: 8192 m² of paint,
-// 1 GB as read at most; a long painted path in a big world takes some 30000)
-constexpr size_t kMaxMaskTiles = 32768;
-std::shared_ptr<const forma::FaceMask> readFormaMask(const nlohmann::json& o, int materials, size_t& tilesLeft);
+// A face's Material Brush paint (its "mask": core/PaintMask.h) as Forma writes it, its pictures inlined ("data"),
+// read as Forma reads it (Animus: readMaskPicture, finishedMask): made as small as it can be for its face (corners:
+// its outline; fewer than 3, kept as it is) and taken from the model's budget (kMaxMaskBytes, all its meshes' paint
+// together: what does not fit is left out, and budget.over says so). Null if there is none, it can't be read, or it
+// does not fit. Safe to run on several threads at once (one budget for them all).
+std::shared_ptr<const forma::FaceMask> readFormaMask(const nlohmann::json& o, int materials, const std::vector<forma::Vec3>& corners,
+                                                     forma::MaskBudget& budget);
 // A face's mask as layers over it (laid out on out.masks): over its triangles' corners, three a triangle, each made by
 // corner(k, material) (its place, normal, uv ...: as the face's own) at pointAt(k) (the mesh's own coordinates, as
 // the mask's); batchFor(material, page, colour) the batch each layer goes in (material -1: the colour's). Returns

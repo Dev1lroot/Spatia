@@ -5,7 +5,7 @@ other tools share. This is the one declaration of them; each repository keeps a 
 
 | Format | What it is | Container | Status |
 |---|---|---|---|
-| `.forma` | a **body**: the physical shape alone | JSON | in use |
+| `.forma` | a **body**: the physical shape alone | binary (version 4), or JSON | in use |
 | `.materia` | a **material**: its settings, its pictures, its shaders (and the node graph they were made from) | zip | in use: what Materia saves |
 | `.textura` | a **texture** | (planned) | reserved: any image file (PNG, JPEG) stands in |
 | `.spina` | the **bones** of a body: skeletons and their weights | JSON | in use |
@@ -16,7 +16,9 @@ cap sizes, check every index, and refuse paths that climb out of a zip (`..`, ab
 
 ## `.forma`: a body
 
-The shape alone: vertices, edges, faces (n-gons with holes), the components and where each is placed.
+The shape alone: vertices, edges, faces (n-gons with holes), the components and where each is placed. Forma writes
+version 4, the same body with its meshes binary (below); version 3 is all JSON, simple to write by hand or from a
+script, and always read:
 
 ```json
 { "format": "Forma", "version": 3,
@@ -31,7 +33,7 @@ The shape alone: vertices, edges, faces (n-gons with holes), the components and 
 ```
 
 - A face's `material` is a number: the scene's material of that number (a `.forma` alone has none: drawn white).
-- `paint`: materials painted over the surface with the Texture Brush, by vertex; surfaces (`surfaceOnly` materials)
+- `paint`: materials painted over the surface with the Material Brush, by vertex; surfaces (`surfaceOnly` materials)
   painted with the Surface Painter, at a density (`weight`) and a size (`scale`, times their own: 1 when left out).
 - `collision: false`: a component only seen, walked through.
 - `baked: true`: a component Forma's Bake Materials made or remade (relief, strewn things, grass layers as faces). In
@@ -40,9 +42,47 @@ The shape alone: vertices, edges, faces (n-gons with holes), the components and 
   back in place of `file`.
 - A body has no materials, bones, lights, cameras, scripts, animation timeline or view: those are the scene's.
 
+### Version 4: binary meshes
+
+Written since December 2026, alone and inside a `.scena`: some ten times faster to open, and smaller. Little-endian:
+
+```
+89 'F' 'O' 'R' 'M' 'A' 0D 0A    u32 version (4)    u32 number of chunks
+then each chunk:  char[4] what   u32 zero   u64 length   its bytes, then zeros up to a multiple of 8
+  "JSON"   the body as above, without its geometry: where a mesh's "vertices", "edges", "faces", "paint" and "nextCurve"
+           were (the body's own, and each component's), "mesh": n, the n-th MESH chunk; its faces' Material Brush paint
+           as "masks": [[face, {...}], ...]
+  "MESH"   one mesh
+  (others: skip them)
+```
+
+A mesh chunk: 14 `u32`, then its columns, one after the other, nothing between them.
+
+- The `u32`s: vertices `V`, edges `E`, faces `F`, holes `H`, corners `C` (of all loops), sides with a map `U`, axes
+  `A`, bent maps `B`, their corners `BC` and loops `BL`, paint `P`, nextCurve, different maps `M`, zero.
+- A column of `n` numbers has first the first byte of each, then the second byte of each, and so on (they compress
+  well so). *int*: `i32`, each kept as its step from the one before (the first: from 0), zigzag (0, -1, 1, -2, 2 ... as 0, 1, 2,
+  3, 4 ...) in a `u32`. *vec*: three columns of `f64`, all x, all y, all z.
+
+| Columns, in this order | |
+|---|---|
+| vec `V` | the vertices |
+| int `E`, int `E`, int `E`, u8 `E` | edges: from, to, curve (-1 none), flags: 1 soft, 2 smooth, 4 hidden |
+| int `F`, int `F`, int `H`, int `C` | faces: outer loop's length, number of holes; each hole's length; every face's corners: outer loop, then its holes |
+| vec `F`, u8 `F` | the faces' normals; flags: 1 hidden |
+| (int `F`, u8 `F`) twice | fronts, then backs: material (-1 none), flags: 1 has a map, 2 shared, 4 projected, 8 has an axis, 16 a bent map, 32 (backs) the front's axis turned round |
+| int `U`, vec `M`, vec `M`, vec `M` | for each side with a map (face by face, front then back) its map; the maps: origin, u, v |
+| vec `A` | for each side with an axis, it |
+| int `B`, int `B`, vec `BC`, f64 `BC`, f64 `BC`, int `BL` | bent maps: number of corners, of loops; corners' places, corrections u and v; loops' lengths |
+| int `P`, int `P`, f32 `P`, f32 `P` | paint: vertex, material, weight, scale |
+
+Animus' core/BodyFile reads and writes it. A reader checks the counts against the chunk's length before it makes room for
+them, and every index after.
+
 Older `.forma` files are still read:
 - **version 1**: plain JSON holding everything (materials with base64 pictures, skeletons, lights ...);
-- **version 2**: a zip, `model.json` (version 1's JSON, pictures as files beside it). It is now `.scena`.
+- **version 2**: a zip, `model.json` (version 1's JSON, pictures as files beside it). It is now `.scena`;
+- **version 3**: plain JSON, the body alone (above).
 
 ## `.materia`: a material
 
@@ -96,7 +136,7 @@ core/SurfaceGen: integer hashing, never the order things are drawn in, so every 
   with the ground's normal. Bake Materials makes them faces with a cut-out picture of their blades.
 - `variation`: the picture's tiles shifted at random and blended (`tiles`: no repeating), its colour varied by
   `tint` in patches of `scale` metres.
-- Painted on (the Texture Brush), a material's surface counts by its weight: relief mixes, layers and things thin out.
+- Painted on (the Material Brush), a material's surface counts by its weight: relief mixes, layers and things thin out.
 
 - `props`: what the Surface Painter plants where the surface is painted (trees, bushes, boulders, crystals): a
   generator plugin's (Forma's Draw > Nature) `kind`, `density` a hundred square metres, `size` times its own, made in
@@ -164,8 +204,8 @@ thumbnail.png         a picture of it (256 px) for file managers' previews; Form
 ```
 
 ```json
-{ "format": "Scena", "version": 1,
-  "body": "body.forma",
+{ "format": "Scena", "version": 2,
+  "binaryBody": "body.forma",
   "skeleton": "skeleton.spina",
   "materials": ["materials/00-Red Brick.materia", ...],
   "objects": [ lights, cameras, spawn points ],
@@ -177,6 +217,9 @@ thumbnail.png         a picture of it (256 px) for file managers' previews; Form
   "view": {...} }
 ```
 
+- `binaryBody`: its body, a `.forma` of version 4. Scenes of version 1 name it `body` instead (a `.forma` of version 3, JSON);
+  both are read. (Version 2's `body` is a text that is no file's name: programs from before it then say they can't
+  open the scene, rather than show it empty.)
 - `objects`: point, spot and directional lights, cameras, and **spawn points** (`"kind": "spawn"`: where players come
   into the world in Spatia, facing its `target`).
 - `entities`: what an instance does (doors, buttons, actors, their scripts, physics), by the instance's number.

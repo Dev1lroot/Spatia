@@ -81,7 +81,7 @@ struct LevelRenderer::Impl {
     };
     std::vector<Picture> pictures;
     size_t used = 0;
-    uint64_t revision = ~0ull, shapeRevision = ~0ull;
+    uint64_t revision = ~0ull, shapeRevision = ~0ull, levelId = ~0ull;
 
     void free(Picture& p) {
         if (p.glColor) glDeleteTextures(1, &p.glColor);
@@ -187,8 +187,14 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
     Impl::Picture& p = d.pictures[d.used];
     if (!d.make(p, view.width, view.height)) return false;
     ++d.used;
-    // a new level (or one taken back): what the renderer kept of the last let go
-    if (d.revision == ~0ull || world.formaRevision() < d.revision) d.scene->invalidate();
+    // a new level (World > Switch, or one taken back): what the renderer kept of the last let go. Its pictures are
+    // kept by their materials' numbers, read again only when the document's materials change: the next level's
+    // material 0 is not the last one's
+    if (d.levelId != world.formaLevelId() || world.formaRevision() < d.revision) {
+        d.scene->invalidate();
+        ++d.doc.materialsRevision;
+        d.levelId = world.formaLevelId();
+    }
     d.revision = world.formaRevision();
     d.style(world.sky());
     {   // as the Video settings ask: the level's file says how it may look, the player how fast it must be

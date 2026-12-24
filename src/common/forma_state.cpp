@@ -3,6 +3,7 @@
 #include "common/forma_state.hpp"
 #include "render/MeshDraw.h"
 #include "core/Components.h"
+#include "core/Parallel.h"
 #include "engine/image.hpp"
 #include <cstdio>
 #include <tuple>
@@ -49,7 +50,7 @@ FaceSide side(const json& o) {
 }
 
 // (fileFaces: each face's id by its number in the file, kNone where it couldn't be read: the bake's charts name them so)
-void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = nullptr, size_t* maskTiles = nullptr) {
+void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = nullptr, MaskBudget* masks = nullptr) {
     m = Mesh();
     for (const json& v : at(root, "vertices").is_array() ? at(root, "vertices") : json::array()) {
         Vertex vx;
@@ -76,7 +77,11 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
         m.edges.push_back(e);
     }
     if (fileFaces) fileFaces->clear();
-    for (const json& fj : at(root, "faces").is_array() ? at(root, "faces") : json::array()) {
+    std::vector<std::pair<Id, const json*>> maskJson;   // (the faces' paint: read all at once, after them)
+    static const json noFaces = json::array();
+    // (by reference, never a copy: the masks are read from it after the loop)
+    const json& faces = at(root, "faces").is_array() ? at(root, "faces") : noFaces;
+    for (const json& fj : faces) {
         Face f;
         bool ok = true;
         f.outer = ids(at(fj, "outer"), nv, ok);
@@ -89,9 +94,15 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
         f.back = side(at(fj, "back"));
         if (f.front.material >= materials) f.front.material = kNone;
         if (f.back.material >= materials) f.back.material = kNone;
-        if (maskTiles && at(fj, "mask").is_object()) f.mask = readFormaMask(at(fj, "mask"), int(materials), *maskTiles);
+        if (masks && at(fj, "mask").is_object()) maskJson.push_back({Id(m.faces.size()), &at(fj, "mask")});
         m.faces.push_back(std::move(f));
     }
+    parallelFor(maskJson.size(), [&](size_t i) {
+        Face& f = m.faces[size_t(maskJson[i].first)];
+        std::vector<Vec3> corners;
+        for (Id v : f.outer) corners.push_back(m.vertices[size_t(v)].p);
+        f.mask = readFormaMask(*maskJson[i].second, int(materials), corners, *masks);
+    });
     m.compact();
     for (Id f = 0; f < Id(m.faces.size()); ++f)
         if (m.faces[f].normal.length2() < 0.5) m.recomputeNormal(f);
@@ -99,50 +110,30 @@ void mesh(const json& root, Mesh& m, Id materials, std::vector<Id>* fileFaces = 
 }
 } // namespace
 
-std::shared_ptr<const FaceMask> readFormaMask(const json& o, int materials, size_t& tilesLeft) {
-    auto mk = std::make_shared<FaceMask>();
-    mk->origin = vec(at(o, "origin")), mk->u = vec(at(o, "u")), mk->v = vec(at(o, "v"));
-    const double du = mk->u.length(), dv = mk->v.length();
-    if (!(du > 1e-3 && du < 1e5 && dv > 1e-3 && dv < 1e5)) return nullptr;
-    const json& mats = at(o, "mats");
+std::shared_ptr<const FaceMask> readFormaMask(const json& o, int materials, const std::vector<Vec3>& corners, MaskBudget& budget) {
+    if (budget.left.load() == 0) return nullptr;   // (spent: not even read)
+    std::array<int, kMaskSlots> mats{-1, -1, -1, -1};
+    const json& ma = at(o, "mats");
     for (int i = 0; i < kMaskSlots; ++i)
-        if (mats.is_array() && size_t(i) < mats.size() && mats[size_t(i)].is_number_integer()) {
-            const int m = mats[size_t(i)].get<int>();
-            mk->mats[i] = m >= 0 && m < materials ? m : -1;
-        }
-    // its tiles, in pictures of up to 1024 (32 a row; a tile: its materials' channels above its colour, 64 x 128)
-    constexpr int across = 32, perPicture = 1024;
-    const json& keys = at(o, "tiles");
+        if (ma.is_array() && size_t(i) < ma.size() && ma[size_t(i)].is_number_integer()) mats[size_t(i)] = ma[size_t(i)].get<int>();
+    auto mk = maskFromFrame(vec(at(o, "origin")), vec(at(o, "u")), vec(at(o, "v")), mats, materials);
+    const json& ka = at(o, "tiles");
     const json& pictures = at(o, "pictures");
-    if (keys.is_array() && keys.size() > tilesLeft) {   // (over the cap: this and the rest left out, said once)
-        if (tilesLeft > 0)
-            std::fprintf(stderr, "model: its Texture Brush paint is more than %zu tiles: the rest of it is left out\n", kMaxMaskTiles);
-        tilesLeft = 0;
-        return nullptr;
-    }
-    if (!keys.is_array() || keys.empty() || !pictures.is_array() || pictures.size() != (keys.size() + perPicture - 1) / perPicture)
-        return nullptr;
+    if (!mk || !ka.is_array() || ka.empty() || !pictures.is_array() || pictures.size() != maskPictureCount(ka.size())) return nullptr;
+    std::vector<MaskTileKey> keys;
+    keys.reserve(ka.size());
+    for (const json& k : ka)
+        keys.push_back(k.is_array() && k.size() == 2 && k[0].is_number_integer() && k[1].is_number_integer() ? MaskTileKey{k[0].get<int>(), k[1].get<int>()}
+                                                                                                           : kNoMaskKey);
     for (size_t p = 0; p < pictures.size(); ++p) {
         const json& data = at(pictures[p], "data");
         Image img;
         if (!data.is_string() || !decodePng(fromBase64(data.get_ref<const std::string&>()), img)) return nullptr;
-        const int first = int(p) * perPicture, n = std::min(perPicture, int(keys.size()) - first);
-        if (img.w != kMaskTile * std::min(n, across) || img.h != 2 * kMaskTile * ((n + across - 1) / across)) return nullptr;
-        for (int i = 0; i < n; ++i) {
-            const json& k = keys[size_t(first + i)];
-            if (!k.is_array() || k.size() != 2 || !k[0].is_number_integer() || !k[1].is_number_integer()) continue;
-            auto t = std::make_shared<MaskTile>();
-            const int x = (i % across) * kMaskTile, y = (i / across) * 2 * kMaskTile;
-            for (int r = 0; r < kMaskTile; ++r) {
-                std::copy_n(img.px(x, y + r), kMaskTile * 4, t->cover.data() + size_t(r) * kMaskTile * 4);
-                std::copy_n(img.px(x, y + kMaskTile + r), kMaskTile * 4, t->color.data() + size_t(r) * kMaskTile * 4);
-            }
-            t->revision = 1;
-            mk->tiles[{k[0].get<int>(), k[1].get<int>()}] = std::move(t);
-        }
+        if (!readMaskPicture(*mk, keys, p, img.rgba.data(), img.w, img.h, size_t(img.w) * 4)) return nullptr;
     }
-    tilesLeft -= mk->tiles.size();
-    return mk->tiles.empty() ? nullptr : mk;
+    std::vector<Vec3> outline = corners;
+    if (outline.size() < 3) outline.clear();   // (kept as it is)
+    return finishedMask(mk, outline, budget);
 }
 
 size_t appendMaskLayers(Model& out, const FaceMask& mask, size_t corners, const std::function<Vec3(size_t)>& pointAt,
@@ -174,9 +165,8 @@ size_t appendMaskLayers(Model& out, const FaceMask& mask, size_t corners, const 
 }
 
 bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::string& error, bool materials) {
-    std::vector<uint8_t> text;   // (a zipped .forma: its JSON, its files in it)
-    if (!formaJson(bytes, text, error)) return false;
-    const json root = json::parse(text.begin(), text.end(), nullptr, false);
+    json root;   // (a zipped or binary .forma: its files and meshes in it)
+    if (!formaRoot(bytes, root, error)) return false;
     if (!root.is_object() || (str(at(root, "format")) != "Forma" && str(at(root, "format")) != "GNUSketch")) return error = "not a Forma model", false;
     st = ModelState();
     for (const json& mj : at(root, "materials").is_array() ? at(root, "materials") : json::array()) {
@@ -191,14 +181,14 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
     const Id nm = Id(st.materials.size());
     std::vector<Id> looseFaces;
     std::vector<std::vector<Id>> defFaces;
-    size_t maskTiles = kMaxMaskTiles;   // (its Texture Brush paint, all told)
-    mesh(root, st.mesh, nm, &looseFaces, &maskTiles);
+    MaskBudget masks;   // (its Material Brush paint, all told)
+    mesh(root, st.mesh, nm, &looseFaces, &masks);
     const json& comps = at(root, "components");
     if (comps.is_array() && comps.size() > 100000) return error = "too many components", false;
     for (const json& cj : comps.is_array() ? comps : json::array()) {
         ComponentDef d;
         defFaces.emplace_back();
-        mesh(cj, d.mesh, nm, &defFaces.back(), &maskTiles);
+        mesh(cj, d.mesh, nm, &defFaces.back(), &masks);
         d.name = str(at(cj, "name"));
         d.uid = str(at(cj, "uid"));
         if (d.uid.empty()) d.uid = newComponentUid();
@@ -291,6 +281,7 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
         }
         st.bake = b;
     }
+    if (masks.over) std::fprintf(stderr, "model: its Material Brush paint is more than %zu MB: what did not fit is left out\n", kMaxMaskBytes >> 20);
     return true;
 }
 

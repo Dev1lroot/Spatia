@@ -24,6 +24,7 @@
 #include "common/osc.hpp"
 #include "engine/image.hpp"
 #include "common/forma_pack.hpp"
+#include "core/BodyFile.h"
 #include "common/forma_state.hpp"
 #include "core/MaterialGraph.h"
 #include "common/ground.hpp"
@@ -105,6 +106,40 @@ static void testModels() {
     for (const ModelBatch& b : m.batches)
         for (const ModelVertex& v : b.verts) followHead += v.weight[0] == 1 && v.bone[0] == 0;
     CHECK(followHead == 24 * 3);   // the head's two boxes follow the head bone
+    // a binary .forma (version 4) reads as the same body in JSON does, alone and in a .scena; damaged ones are refused
+    {
+        using namespace forma;
+        Mesh box;
+        for (int i = 0; i < 4; ++i) box.addVertexRaw(forma::Vec3(i == 1 || i == 2 ? 2 : 0, i > 1 ? 2 : 0, 0));
+        for (int i = 0; i < 4; ++i) box.addVertexRaw(forma::Vec3(i == 1 || i == 2 ? 1.5 : 0.5, i > 1 ? 1.5 : 0.5, 0));
+        box.addFaceRaw({0, 1, 2, 3}, {{4, 5, 6, 7}}, forma::Vec3(0, 0, 1));
+        box.addFaceRaw({4, 5, 6, 7}, {}, forma::Vec3(0, 0, 1));
+        box.faces[1].front.material = 0;
+        box.vertices[0].paint = {{0, 0.5f, 1.75f}};
+        const nlohmann::json body = {{"format", "Forma"}, {"version", 4}, {"mesh", 1},
+                                     {"components", {{{"name", "Part"}, {"mesh", 0}}}},
+                                     {"instances", {{{"component", 0}, {"transform", {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1}}}}}};
+        const std::string mesh = packMesh(box), none = packMesh(Mesh()), file = writeBodyFile(body.dump(), {mesh, none});
+        Model r;
+        CHECK(loadForma({file.begin(), file.end()}, r, err));
+        CHECK(r.stats.triangles == 10 && std::fabs(r.max.x - 2) < 1e-5f && std::fabs(r.max.y - 1) < 1e-5f);   // (8 round the hole, 2 in it)
+        ModelState st;
+        CHECK(readFormaState({file.begin(), file.end()}, st, err) && st.defs.size() == 1 && st.defs[0].mesh.faces.size() == 2 &&
+              st.defs[0].mesh.faces[0].holes.size() == 1 && st.defs[0].mesh.vertices.size() == 8);
+        auto bytes = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+        Files scene;
+        scene["scene.json"] = bytes(R"({"format":"Scena","version":2,"body":"(newer) ","binaryBody":"body.forma","materials":[]})");
+        scene["body.forma"] = bytes(file);
+        CHECK(loadForma(writeZip(scene), r, err) && r.stats.triangles == 10);
+        scene["body.forma"] = bytes(file.substr(0, file.size() - 40));
+        CHECK(!loadForma(writeZip(scene), r, err) && !err.empty());
+        std::string wrong = file;
+        wrong[file.find("MESH") + 16] = char(0x7F);   // (more vertices than there is room for)
+        CHECK(!loadForma(bytes(wrong), r, err) && !err.empty());
+        nlohmann::json twice = body;   // (one mesh named again and again: a small file made huge)
+        twice["components"].push_back({{"name", "Again"}, {"mesh", 0}});
+        CHECK(!loadForma(bytes(writeBodyFile(twice.dump(), {mesh, none})), r, err));
+    }
     // water (Forma's func_water): plain geometry, not walked on, its top face the water's outline and level; a painted
     // weight with a size (the Surface Painter's) reads
     {
@@ -248,7 +283,7 @@ static void testModels() {
     std::printf("[ ok ] models\n");
 }
 
-// Forma's Texture Brush paint (a face's mask, Animus/src/core/PaintMask.h) read by both readers, as layers over the
+// Forma's Material Brush paint (a face's mask, Animus/src/core/PaintMask.h) read by both readers, as layers over the
 // face: a material's (its slot and those below it) and the colour's, over the mask's pages and their index
 // Forma's look (Animus' render/Shading.h): a level's sun and sky, which materials are physically based, its lights
 static void testFormaLook() {
@@ -333,12 +368,17 @@ static void testFormaMasks() {
             }
         }
         CHECK(mat == 1 && colour == 1 && other == 1 && sized && info);
-        CHECK(m.masks.cover.size() == 1 && m.masks.color.size() == 1 && m.masks.indexRows() == 1);
-        // the tile's texel (10, 10), through the index: its cell's, on the page
+        // one material: a page of a byte a texel, its colour beside it (some was painted)
+        CHECK(m.masks.pages.size() == 1 && m.masks.pages[0].one && !m.masks.pages[0].color.empty() && m.masks.indexRows() == 1);
+        // the tile's texel (10, 10), through the index: its cell's, on the page. As read, the mask was laid out again
+        // from the corner of its face's box (two texels round it): that texel is (12, 12) now, the red one (42, 12)
         const uint8_t* e = m.masks.index.data();
         CHECK(e[3] == 255);
-        const int px = e[0] * forma::kMaskCell + 1 + 10, py = e[1] * forma::kMaskCell + 1 + 10;
-        CHECK(m.masks.cover[0][(size_t(py) * forma::kMaskPageSize + px) * 4] == 255);
+        const int px = e[0] * forma::kMaskCell + 1 + 12, py = e[1] * forma::kMaskCell + 1 + 12;
+        CHECK(m.masks.pages[0].cover.size() == size_t(forma::kMaskPageSize) * forma::kMaskPageSize);
+        CHECK(m.masks.pages[0].cover[size_t(py) * forma::kMaskPageSize + px] == 255);
+        CHECK(m.masks.pages[0].cover[size_t(py) * forma::kMaskPageSize + px + 30] == 0);   // (its right half: not painted)
+        CHECK(m.masks.pages[0].color[(size_t(py) * forma::kMaskPageSize + px + 30) * 4 + 3] == 255);
         if (!(mat == 1 && colour == 1)) std::printf("  (masks read by %s)\n", how);
     };
     Model r;
@@ -356,15 +396,22 @@ static void testFormaMasks() {
     bad["faces"][0]["mask"]["pictures"][0]["data"] = "AAAA";
     const std::string sb = bad.dump();
     Model rb;
-    CHECK(loadForma({sb.begin(), sb.end()}, rb, err) && rb.masks.cover.empty());
-    // the cap on a model's paint, all told: a big world's painted paths (some 30000 tiles) are kept whole; past the
-    // cap, that mask and the rest are left out (said once), never read in part
-    CHECK(kMaxMaskTiles >= 30000);
+    CHECK(loadForma({sb.begin(), sb.end()}, rb, err) && rb.masks.pages.empty());
+    // the budget on a model's paint, all told (Animus': kMaxMaskBytes, as Forma reads it): a big world's painted
+    // paths (some 100000 tiles of one material) are kept whole; past it, a mask that does not fit is left out, never
+    // read in part
+    CHECK(forma::kMaxMaskBytes >= size_t(100000) * forma::kMaskTexels);
     const nlohmann::json& mj = j["faces"][0]["mask"];
-    size_t left = 2;
-    CHECK(readFormaMask(mj, 4, left) && left == 1);
-    CHECK(readFormaMask(mj, 4, left) && left == 0);
-    CHECK(!readFormaMask(mj, 4, left) && left == 0);
+    const std::vector<forma::Vec3> corners = {{0, 0, 0}, {0.6, 0, 0}, {0.6, 0.6, 0}, {0, 0.6, 0}};
+    forma::MaskBudget budget;
+    budget.left = 2 * forma::kMaskTexels + forma::kMaskTileBytes;   // (two tiles of one material, and a colour: one tile, with its colour, fits)
+    auto first = readFormaMask(mj, 4, corners, budget);
+    CHECK(first && first->tiles.size() == 1 && !budget.over && budget.left == forma::kMaskTexels);
+    CHECK(!readFormaMask(mj, 4, corners, budget) && budget.over && budget.left == forma::kMaskTexels);
+    // its materials past the model's: none
+    forma::MaskBudget all;
+    auto none = readFormaMask(mj, 0, corners, all);
+    CHECK(none && none->mats[0] == -1);
 }
 
 // a level's materials read whole for Animus' renderer (client/level_renderer): colours, pictures, maps, surface

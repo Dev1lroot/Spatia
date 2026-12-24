@@ -15,7 +15,7 @@
 #include <limits>
 #include <cstdint>
 #include "core/Material.h"   // (Forma's: its SurfaceSpec)
-#include "core/PaintMask.h"  // (Forma's: its Texture Brush's paint, laid out for drawing)
+#include "core/PaintMask.h"  // (Forma's: its Material Brush's paint, laid out for drawing)
 #include <map>
 #include <string>
 #include <vector>
@@ -82,13 +82,13 @@ struct ModelBatch {
     int material = -1;                 // -1: the default (white)
     int part = -1;                     // into Model::parts (-1: the model itself)
     bool solid = true;                 // walked on and into (a Forma component's "collision" off: only seen)
-    bool layer = false;                // a painted layer (Forma's Texture Brush): drawn over what is under it, by each vertex's paint
+    bool layer = false;                // a painted layer (Forma's Material Brush): drawn over what is under it, by each vertex's paint
     bool shell = false;                // layers over a surface (Forma's grass): only seen, cast no shadow
     // detail (Forma's func_detail, what a surface strews): drawn only this near the eye, metres, thinning out before
     // it (by its size: what is small on screen is not drawn); 0 always drawn
     float farCut = 0;
     int lightmap = -1;                 // its baked shadows' page (Model::lightmaps), -1 none
-    // a painted layer of Forma's Texture Brush over its faces' masks (Model::masks): drawn as `layer`, its cover from
+    // a painted layer of Forma's Material Brush over its faces' masks (Model::masks): drawn as `layer`, its cover from
     // the mask page (the materials' channels; maskColour: the colour painted over them, not its material)
     int maskPage = -1;
     bool maskColour = false;
@@ -295,7 +295,7 @@ struct ModelSky {
     bool set = false;                  // (the file said; else Forma's defaults)
     bool sun = true;
     float azimuth = 207, altitude = 48, intensity = 1;   // degrees clockwise from north (+Y), above the horizon
-    float sky[3] = {166 / 255.f, 205 / 255.f, 236 / 255.f}, ground[3] = {206 / 255.f, 202 / 255.f, 190 / 255.f};
+    float sky[3] = {98 / 255.f, 160 / 255.f, 232 / 255.f}, ground[3] = {206 / 255.f, 202 / 255.f, 190 / 255.f};
     // the rest of Forma's look the file was saved with (Animus' renderer draws a level with it: client/level_renderer)
     bool showSky = true, showGround = true, ambientOcclusion = false, cinematic = false, backfaceCulling = false;
     float lightRays = 0.5f;
@@ -315,7 +315,7 @@ struct Model {
     std::vector<ModelWater> water;                   // (a level's: Forma's func_water, at most 64)
     // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's
     std::vector<std::vector<uint8_t>> lightmaps;
-    // a level's Texture Brush paint (Forma's face masks): pages and their index, as the mask layers' batches use them
+    // a level's Material Brush paint (Forma's face masks): pages and their index, as the mask layers' batches use them
     forma::MaskAtlas masks;
     AvatarConfig avatar;
     V3 min, max;                       // its box

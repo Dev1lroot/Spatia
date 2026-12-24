@@ -1,6 +1,7 @@
 #include "common/forma_pack.hpp"
 #include "common/model.hpp"
 #include "common/forma_state.hpp"
+#include "core/Parallel.h"
 #include "core/SurfaceGen.h"
 #include "engine/image.hpp"
 #include <memory>
@@ -140,7 +141,7 @@ struct Face {
     bool hidden = false;
     Side front, back;
     int file = -1;   // (its number in the file: what the bake's charts name)
-    std::shared_ptr<const forma::FaceMask> mask;   // (the Texture Brush's paint on it)
+    std::shared_ptr<const forma::FaceMask> mask;   // (the Material Brush's paint on it)
 };
 struct MeshData {
     std::vector<D3> verts;
@@ -214,7 +215,7 @@ void MeshData::smooth() {
     }
 }
 
-bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim, size_t& vertsSoFar, size_t& maskTiles, std::string& error) {
+bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim, size_t& vertsSoFar, forma::MaskBudget& masks, std::string& error) {
     auto vs = o.find("vertices");
     if (vs != o.end() && vs->is_array()) {
         if (vertsSoFar + vs->size() > lim.maxVertices) return error = "too many vertices", false;
@@ -236,6 +237,7 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
         return true;
     };
     int fileFace = -1;
+    std::vector<std::pair<size_t, const json*>> maskJson;   // (the faces' paint: read all at once, after them)
     for (const json& fj : *fs) {
         ++fileFace;
         if (!fj.is_object()) continue;
@@ -251,9 +253,15 @@ bool readMesh(const json& o, MeshData& m, int materials, const ModelLimits& lim,
         f.hidden = flag(fj, "hidden");
         f.front = side(at(fj, "front"), materials);
         f.back = side(at(fj, "back"), materials);
-        if (const json& mj = at(fj, "mask"); mj.is_object()) f.mask = readFormaMask(mj, materials, maskTiles);
+        if (const json& mj = at(fj, "mask"); mj.is_object()) maskJson.push_back({m.faces.size(), &mj});
         m.faces.push_back(std::move(f));
     }
+    forma::parallelFor(maskJson.size(), [&](size_t i) {
+        Face& f = m.faces[maskJson[i].first];
+        std::vector<forma::Vec3> corners;
+        for (int v : f.outer) corners.emplace_back(m.verts[size_t(v)].x, m.verts[size_t(v)].y, m.verts[size_t(v)].z);
+        f.mask = readFormaMask(*maskJson[i].second, materials, corners, masks);
+    });
     if (auto es = o.find("edges"); es != o.end() && es->is_array())
         for (const json& ej : *es) {
             if (!ej.is_object() || !(flag(ej, "smooth") || flag(ej, "soft"))) continue;
@@ -525,9 +533,8 @@ float detailReach(const MeshData& m, const M4& xf) {
 bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error, const ModelLimits& lim, bool statsOnly) {
     out = Model();
     if (bytes.size() > lim.maxBytes) return error = "the file is too big", false;
-    std::vector<uint8_t> unwrapped;   // (a zipped .forma: its JSON, its files in it)
-    if (!formaJson(bytes, unwrapped, error)) return false;
-    json root = json::parse(unwrapped.begin(), unwrapped.end(), nullptr, false);
+    json root;   // (a zipped or binary .forma: its files and meshes in it)
+    if (!formaRoot(bytes, root, error)) return false;
     if (root.is_discarded() || !root.is_object()) return error = "not a Forma model (unreadable JSON)", false;
     const std::string format = text(root, "format");
     if (format != "Forma" && format != "GNUSketch") return error = "not a Forma model", false;
@@ -546,15 +553,16 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     // geometry: the loose mesh, the component definitions
     size_t vertsSoFar = 0;
     MeshData loose;
-    size_t maskTiles = kMaxMaskTiles;   // (the Texture Brush's paint, all told: as forma_state's)
-    if (!readMesh(root, loose, nmat, lim, vertsSoFar, maskTiles, error)) return false;
+    forma::MaskBudget masks;   // (the Material Brush's paint, all told: as forma_state's)
+    if (!readMesh(root, loose, nmat, lim, vertsSoFar, masks, error)) return false;
     std::vector<MeshData> defs;
     if (auto cs = root.find("components"); cs != root.end() && cs->is_array()) {
         if (cs->size() > lim.maxInstances) return error = "too many components", false;
         defs.resize(cs->size());
         for (size_t i = 0; i < cs->size(); ++i)
-            if ((*cs)[i].is_object() && !readMesh((*cs)[i], defs[i], nmat, lim, vertsSoFar, maskTiles, error)) return false;
+            if ((*cs)[i].is_object() && !readMesh((*cs)[i], defs[i], nmat, lim, vertsSoFar, masks, error)) return false;
     }
+    if (masks.over) std::fprintf(stderr, "model: its Material Brush paint is more than %zu MB: what did not fit is left out\n", forma::kMaxMaskBytes >> 20);
     struct Inst {
         int def = -1, parent = -1;
         M4 xf;
@@ -999,7 +1007,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             std::vector<int> t;
             triangulate(*p.mesh, f, t);
             const bool twoSided = f.back.material >= 0 && f.back.material != f.front.material;
-            // its painted layers (Forma's Texture Brush): the materials painted on its corners, each a layer over it
+            // its painted layers (Forma's Material Brush): the materials painted on its corners, each a layer over it
             std::vector<int> layers;
             if (!p.mesh->paint.empty())
                 for (int i : t)
@@ -1084,7 +1092,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     }
                 }
             }
-            // the paint on its mask (the Texture Brush's now): its layers over its front, by the default projection
+            // the paint on its mask (the Material Brush's now): its layers over its front, by the default projection
             if (f.mask) {
                 const size_t added = appendMaskLayers(
                     out, *f.mask, t.size() - t.size() % 3,
@@ -1200,6 +1208,9 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 }
         };
         colour("skyColor", out.sky.sky);
+        // (the sky's former default, 166 205 236, kept by the file: today's default, as Forma reads it)
+        if (std::fabs(out.sky.sky[0] * 255 - 166) < 0.6f && std::fabs(out.sky.sky[1] * 255 - 205) < 0.6f && std::fabs(out.sky.sky[2] * 255 - 236) < 0.6f)
+            out.sky.sky[0] = 98 / 255.f, out.sky.sky[1] = 160 / 255.f, out.sky.sky[2] = 232 / 255.f;
         colour("groundColor", out.sky.ground);
         auto flag = [&](const char* key, bool& v) {
             if (const json& b = at(st, key); b.is_boolean()) v = b.get<bool>();

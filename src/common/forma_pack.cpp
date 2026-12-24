@@ -1,5 +1,6 @@
 #include "common/forma_pack.hpp"
 #include "common/archive.hpp"
+#include "core/BodyFile.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -53,14 +54,101 @@ std::vector<uint8_t> fromBase64(const std::string& s) {
     return out;
 }
 
+// A mesh of a binary .forma as version 3's JSON has it, so one reader takes both
+void meshToJson(const forma::Mesh& m, const std::vector<forma::Id>& fileFaces, json& o) {
+    auto vec = [](const forma::Vec3& v) { return json::array({v.x, v.y, v.z}); };
+    auto side = [&](const forma::FaceSide& s) {
+        json j = {{"material", s.material}};
+        if (s.tex.valid) {
+            json& uv = j["uv"] = {{"origin", vec(s.tex.origin)}, {"u", vec(s.tex.u)}, {"v", vec(s.tex.v)}};
+            if (s.tex.shared) uv["shared"] = true;
+            if (s.tex.projected) uv["projected"] = true;
+            if (s.tex.hasCorners()) {
+                json cs = json::array();
+                for (size_t k = 0; k < s.tex.cornerPos.size(); ++k) {
+                    const forma::Vec3& p = s.tex.cornerPos[k];
+                    cs.push_back(json::array({p.x, p.y, p.z, s.tex.cornerFix[k].x, s.tex.cornerFix[k].y}));
+                }
+                uv["corners"] = std::move(cs), uv["cornerLoops"] = s.tex.cornerLoops;
+            }
+        }
+        if (s.axis.length2() > 0.5) j["axis"] = vec(s.axis);
+        return j;
+    };
+    json vs = json::array(), es = json::array(), fs = json::array(), paint = json::array();
+    for (size_t i = 0; i < m.vertices.size(); ++i) {
+        vs.push_back(vec(m.vertices[i].p));
+        for (const forma::PaintWeight& w : m.vertices[i].paint) paint.push_back(json::array({i, w.material, w.weight, w.scale}));
+    }
+    for (const forma::Edge& e : m.edges) {
+        json j = {{"v", {e.v[0], e.v[1]}}};
+        if (e.soft) j["soft"] = true;
+        if (e.smooth) j["smooth"] = true;
+        if (e.hidden) j["hidden"] = true;
+        es.push_back(std::move(j));
+    }
+    for (const forma::Id id : fileFaces) {   // (one left out: still counted, the masks and the bake go by its number)
+        if (id == forma::kNone) {
+            fs.push_back(json::object());
+            continue;
+        }
+        const forma::Face& f = m.faces[size_t(id)];
+        json j = {{"outer", f.outer}, {"normal", vec(f.normal)}, {"front", side(f.front)}, {"back", side(f.back)}};
+        if (!f.holes.empty()) j["holes"] = f.holes;
+        if (f.hidden) j["hidden"] = true;
+        fs.push_back(std::move(j));
+    }
+    if (auto ms = o.find("masks"); ms != o.end() && ms->is_array())
+        for (json& p : *ms)
+            if (p.is_array() && p.size() == 2 && p[0].is_number_unsigned() && p[0].get<size_t>() < fs.size() && p[1].is_object()) fs[p[0].get<size_t>()]["mask"] = std::move(p[1]);
+    o["vertices"] = std::move(vs), o["edges"] = std::move(es), o["faces"] = std::move(fs);
+    if (!paint.empty()) o["paint"] = std::move(paint);
+    o.erase("masks");
+}
+
+// A .forma's JSON: as it is, or (version 4: Animus' core/BodyFile.h) with its binary meshes written into it
+// (elements: what it all holds so far, a scene's parts together: as JSON it takes far more memory than in the file)
+bool bodyJson(const std::vector<uint8_t>& bytes, json& root, size_t& elements, std::string& error) {
+    const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (!forma::isBodyFile(view)) {
+        root = json::parse(bytes.begin(), bytes.end(), nullptr, false);
+        return true;
+    }
+    forma::BodyFile file;
+    if (!forma::readBodyFile(view, file, &error)) return false;
+    root = json::parse(file.json.begin(), file.json.end(), nullptr, false);
+    if (!root.is_object()) return error = "the .forma's JSON is unreadable", false;
+    std::vector<char> used(file.meshes.size(), 0);   // (each named once: naming one a thousand times makes a small file huge)
+    auto put = [&](json& o) {
+        auto at = o.find("mesh");
+        if (at == o.end()) return true;
+        const size_t n = at->is_number_unsigned() ? at->get<size_t>() : SIZE_MAX;
+        forma::MeshCounts c;
+        if (n >= file.meshes.size() || used[n]++ || !forma::packedCounts(file.meshes[n], c)) return error = "a mesh in the .forma is damaged", false;
+        elements += size_t(c.vertices) + c.edges + c.faces;
+        if (elements > 12'000'000) return error = "the .forma's meshes are too big", false;
+        forma::Mesh m;
+        std::vector<forma::Id> faces;
+        if (!forma::unpackMesh(file.meshes[n], m, &faces, &error)) return false;
+        o.erase("mesh");
+        meshToJson(m, faces, o);
+        return true;
+    };
+    if (!put(root)) return false;
+    if (auto cs = root.find("components"); cs != root.end() && cs->is_array())
+        for (json& c : *cs)
+            if (c.is_object() && !put(c)) return false;
+    return true;
+}
+
 // A .scena put back together as the one model's JSON (as Forma's scenaToJson does): the body, its bones, each
 // material from its .materia (that material's files joined to the scene's, under its own name), the scene's keys
 bool scenaModel(Files& files, json& root, std::string& error) {
+    size_t elements = 0;
     auto parse = [&](const std::string& name, json& out) {
         auto it = files.find(cleanPath(name));
         if (it == files.end()) return false;
-        out = json::parse(it->second.begin(), it->second.end(), nullptr, false);
-        return out.is_object();
+        return bodyJson(it->second, out, elements, error) && out.is_object();
     };
     json scene;
     if (!parse("scene.json", scene)) return error = "the scene's scene.json isn't JSON", false;
@@ -68,7 +156,7 @@ bool scenaModel(Files& files, json& root, std::string& error) {
         auto it = o.find(k);
         return it != o.end() && it->is_string() ? it->get<std::string>() : std::string(def);
     };
-    if (!parse(strAt(scene, "body", "body.forma"), root)) return error = "the scene's body is missing", false;
+    if (!parse(strAt(scene, "binaryBody", strAt(scene, "body", "body.forma").c_str()), root)) return error = error.empty() ? "the scene's body is missing" : error, false;
     root["format"] = "Forma", root["version"] = 1;
     // components kept as .forma files of their own (Forma's Bake Materials: parts/): their geometry back in
     if (auto cs = root.find("components"); cs != root.end() && cs->is_array())
@@ -77,7 +165,7 @@ bool scenaModel(Files& files, json& root, std::string& error) {
             auto f = c.find("file");
             if (f == c.end() || !f->is_string()) continue;
             json part;
-            if (!parse(f->get<std::string>(), part)) return error = "the scene's part " + f->get<std::string>() + " is missing", false;
+            if (!parse(f->get<std::string>(), part)) return error = error.empty() ? "the scene's part " + f->get<std::string>() + " is missing" : error, false;
             for (auto& [k, v] : part.items())
                 if (k != "format" && k != "version") c[k] = std::move(v);
             c.erase("file");
@@ -138,7 +226,7 @@ bool scenaModel(Files& files, json& root, std::string& error) {
     }
     root["materials"] = std::move(mats);
     for (auto& [k, v] : scene.items())
-        if (k != "format" && k != "version" && k != "body" && k != "skeleton" && k != "materials" && k != "entities") root[k] = v;
+        if (k != "format" && k != "version" && k != "body" && k != "binaryBody" && k != "skeleton" && k != "materials" && k != "entities") root[k] = v;
     return true;
 }
 
@@ -164,11 +252,14 @@ bool isFormaPack(const std::vector<uint8_t>& b) {
     return model && !manifest;
 }
 
-bool formaJson(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& out, std::string& error) {
-    if (!isFormaPack(bytes)) return out = bytes, true;
+bool isFormaBody(const std::vector<uint8_t>& b) { return forma::isBodyFile({reinterpret_cast<const char*>(b.data()), b.size()}); }
+
+bool formaRoot(const std::vector<uint8_t>& bytes, json& root, std::string& error) {
+    error.clear();
+    size_t elements = 0;
+    if (!isFormaPack(bytes)) return bodyJson(bytes, root, elements, error);
     Files files;
     if (!readZip(bytes, files, error, 512u << 20, 65536)) return false;
-    json root;
     if (files.count("scene.json")) {
         if (!scenaModel(files, root, error)) return false;
     } else {
@@ -195,6 +286,13 @@ bool formaJson(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& out, std
             for (json& v : j) inline_(v, depth + 1);
     };
     inline_(root, 0);
+    return true;
+}
+
+bool formaJson(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& out, std::string& error) {
+    if (!isFormaPack(bytes) && !isFormaBody(bytes)) return out = bytes, true;
+    json root;
+    if (!formaRoot(bytes, root, error)) return false;
     const std::string s = root.dump();
     out.assign(s.begin(), s.end());
     return true;

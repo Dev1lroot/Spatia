@@ -32,6 +32,9 @@ public:
     forma::ModelState* formaLevelState() { return formaOk_ ? &ents_.state : nullptr; }   // (lent to the renderer, given back as it was)
     uint64_t formaRevision() const { return formaRev_; }
     uint64_t formaShapeRevision() const { return shapeRev_; }
+    // changes only when another level is read (or the world goes flat): what was kept of the last (its materials'
+    // pictures, by their numbers) is no longer this one's
+    uint64_t formaLevelId() const { return levelId_; }
     const ModelSky& sky() const { return sky_; }
     // its moving parts' instances in formaLevel() (what changes as they are posed)
     std::vector<forma::Id> partInstances() const {
@@ -103,7 +106,7 @@ private:
     // the moving parts
     WorldEntities ents_;
     bool formaOk_ = false;   // (ents_.state is the level: read from a Forma file)
-    uint64_t formaRev_ = 0, shapeRev_ = 0;
+    uint64_t formaRev_ = 0, shapeRev_ = 0, levelId_ = 0;
     ModelSky sky_;
     std::vector<ModelMaterial> materials_;
     struct Part {

@@ -1,6 +1,6 @@
 #pragma once
 // The level drawn by Animus' renderer (Animus/src/render/SceneRenderer.h): Forma's own, on Vulkan, on our device
-// (engine/vk's: Animus' device shares it), so that a level looks in Spatia as it does in Forma, its Texture Brush
+// (engine/vk's: Animus' device shares it), so that a level looks in Spatia as it does in Forma, its Material Brush
 // paint, ambient occlusion, sky and shadows all Forma's. Each view (the desktop's, an eye's, a mirror's) is drawn into
 // a picture and its depth, which Renderer::composite puts into the frame; what Spatia draws after (avatars, props,
 // screens) is hidden by the level where it should be.

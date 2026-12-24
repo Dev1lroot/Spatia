@@ -534,7 +534,7 @@ bool isGltf(const std::vector<uint8_t>& b) {
 }
 
 bool isForma(const std::vector<uint8_t>& b) {
-    if (isFormaPack(b)) return true;   // (Forma's own zip: format version 2)
+    if (isFormaPack(b) || isFormaBody(b)) return true;   // (Forma's own zip; a binary body)
     size_t i = 0;
     while (i < b.size() && std::isspace(b[i])) ++i;
     if (i >= b.size() || b[i] != '{') return false;
