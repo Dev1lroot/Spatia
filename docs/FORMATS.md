@@ -238,6 +238,25 @@ Readers put a scene back together as one model: the body, each material's settin
 the scene's own keys. Forma writes `.scena` when it saves; Spatia takes a `.scena` anywhere it takes a model (levels,
 props, avatars, and inside `.world`, `.prop` and `.avatar` packages).
 
+### Protected scenes
+
+A `.scena` saved with a password is not a zip but one encrypted message holding the zip; it keeps its extension.
+Nothing of it can be read without the password, its thumbnail neither, and any change to it is noticed. Little-endian:
+
+```
+ 0  8   89 'S' 'C' 'X' 0D 0A 1A 0A
+ 8  4   u32 version (1)
+12  4   u8 key derivation (1: scrypt), u8 log2 N, u8 r, u8 p      (Forma writes 17, 8, 1: 128 MB)
+16  4   u8 cipher (1: AES-256-GCM), three zeros
+20 16   salt
+36 12   nonce, another every time it is saved
+48  n   the zip, encrypted
+ .. 16  the GCM tag; the 48 bytes before the zip are its additional data
+```
+
+The key is scrypt's 32 bytes from the password in UTF-8 (Unicode NFC) and the salt. Readers cap N, r and p before
+using them. Only Forma reads protected scenes so far.
+
 ## Mass import
 
 File > Import > Files… (Ctrl+I) and dropping files on the window take any number of files, and folders (the model
