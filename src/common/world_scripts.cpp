@@ -13,7 +13,29 @@ namespace {
 // Forma's animator, in JavaScript (Forma/src/io/EntityScript.cpp kPrelude, as it is), then the world's own scripts
 const char* kPrelude = R"JS(
 var __E = [], __timers = [], __time = 0, __nextTimer = 1;
-var game = { get time() { return __time; } };
+// The game around the level. Its own values (set, get) are kept from level to level, and a game made with Forma's Game
+// Creator Companion shares them with its HUD; there is none here: what is sent goes nowhere.
+var __heard = {}, __kept = {};
+var game = {
+    get time() { return __time; },
+    send: function (name, data) { __tell("send", name, data); return this; },
+    on: function (name, fn) { (__heard[name] = __heard[name] || []).push(fn); return this; },
+    set: function (key, value) { __kept[key] = value; __tell("set", key, value); return this; },
+    get: function (key, otherwise) { return __kept[key] === undefined ? otherwise : __kept[key]; },
+    level: function (name) { __tell("level", name); },
+    restart: function () { __tell("restart", ""); },
+    quit: function () { __tell("quit", ""); }
+};
+function __tell(what, name, data) {
+    if (__native.game) __native.game(what, String(name), data === undefined ? "null" : JSON.stringify(data));
+}
+// From the HUD: a message, or a value it set.
+function __hear(what, name, json) {
+    var data = JSON.parse(json);
+    if (what === "set") __kept[name] = data;
+    var h = __heard[what === "set" ? "set:" + name : name];
+    if (h) h.slice().forEach(function (fn) { __guard(function () { fn(data); }); });
+}
 var __ease = {
     linear: function (t) { return t; },
     inQuad: function (t) { return t * t; },

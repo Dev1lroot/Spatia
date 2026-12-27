@@ -1,6 +1,6 @@
 # Dev1lroot Software: file formats
 
-The formats Forma (the modeller), Materia (the material editor), Spatia (the VR platform), its Creator Companion and the
+The formats Forma (the modeller), Materia (the material editor), Spatia (the VR platform), its Creator Companion, Lira (the DAW) and the
 other tools share. This is the one declaration of them; each repository keeps a copy in `docs/FORMATS.md`.
 
 | Format | What it is | Container | Status |
@@ -10,6 +10,7 @@ other tools share. This is the one declaration of them; each repository keeps a 
 | `.textura` | a **texture** | (planned) | reserved: any image file (PNG, JPEG) stands in |
 | `.spina` | the **bones** of a body: skeletons and their weights | JSON | in use |
 | `.scena` | a **scene**: a body with its materials and bones, its lights, cameras, spawn points, animation and baked shadows | zip | in use: what Forma saves |
+| `.musica` | a **piece of music**: Lira's project, with its audio files and its plugins' states | zip | in use: what Lira saves (described in Lira's `docs/FORMAT.md`) |
 
 All JSON is UTF-8. Coordinates are metres, Z up (`"units": "meter"`, `"up": "Z"`). Readers never trust a file: they
 cap sizes, check every index, and refuse paths that climb out of a zip (`..`, absolute paths).
@@ -92,6 +93,8 @@ A zip:
 material.json     its settings (below); its pictures and shaders named by their paths in this zip
 textures/*.png    its pictures (any image files: see .textura)
 shaders/*.glsl    its custom surface shader, if it has one
+thumbnail.png     a ball made of it, nothing round it (see-through: ARGB, 512 px), for file managers' previews;
+                  kept as it is (not compressed); nothing needs it
 ```
 
 ```json
@@ -200,7 +203,9 @@ skeleton.spina        its bones (if it has any)
 materials/*.materia   its materials, in their order (a face's material number is its place in this list)
 lightmaps/*.png       its baked shadows (if baked)
 parts/*.forma         components' geometry kept apart (Bake Materials' baked components: see .forma's "baked")
-thumbnail.png         a picture of it (256 px) for file managers' previews; Forma writes it, nothing needs it
+thumbnail.png         a picture of it for file managers' previews: as Forma's view showed it when saved (512 px
+                      its longer side), kept as it is (not compressed); Forma writes it, nothing needs it. A file
+                      without one gets it when Forma opens it: added after the last entry, the others untouched
 ```
 
 ```json
@@ -224,9 +229,11 @@ thumbnail.png         a picture of it (256 px) for file managers' previews; Form
   into the world in Spatia, facing its `target`).
 - `entities`: what an instance does (doors, buttons, actors, their scripts, physics), by the instance's number.
   `func_water` is water: its component is a closed volume (any shape), walked into (`collision: false`), swum in
-  and seen under (Spatia: Jump held up, Crouch held down); its optional `shader` (GLSL, at most 64 KB) is how the
-  world looks from inside it (empty: Strata's underwater look; Spatia/docs/water.md). A component of one flat face
-  alone (older files) is water everywhere under that face. It has no script and doesn't move.
+  and seen under (Spatia: Jump held up, Crouch held down). A component of one flat face alone (older files) is water
+  everywhere under that face. It has no script and doesn't move. Its own keys: `shader` (GLSL, at most 64 KB), how the
+  world looks from inside it (none: Strata's underwater look; Spatia/docs/water.md); `waterColor`, `[r, g, b]` 0..1,
+  the water's colour seen from inside (none: its material's), the shader's `uWaterColor`; `visibility`, how far one
+  sees through it in metres (default 16), the shader's `uVisibility`.
   `func_detail` is detail (the Surface Painter plants its trees, bushes, rocks and crystals so): drawn only as near as
   its size makes worth it (Spatia: some 55 metres a metre of its height), fading out before; it is still walked on
   and into where it collides, has no script and doesn't move.

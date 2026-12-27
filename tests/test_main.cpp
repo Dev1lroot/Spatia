@@ -1642,7 +1642,8 @@ static void testCollisionAndSpawns() {
         zb.insert(zb.end(), 10, 0);
         Reader zr(zb);
         CHECK(readPose(zr).body.empty() && zr.ok);
-        Reader cut(std::vector<uint8_t>(bw.buf.begin(), bw.buf.begin() + long(bw.buf.size() - 5)));
+        const std::vector<uint8_t> most(bw.buf.begin(), bw.buf.begin() + long(bw.buf.size() - 5));
+        Reader cut(most);   // (a Reader only looks at the bytes: they must outlive it)
         readPose(cut);
         CHECK(!cut.ok);   // (cut short: refused)
     }
