@@ -1035,6 +1035,11 @@ void App::buildWindows() {
                 if (k > 0) settings.antialias = 6 + k;
                 else if (settings.antialias >= 7) settings.antialias = 5;   // (TAA)
             } else g.note("DLSS can't run here (" + PostFx::dlssWhy() + ")", theme::dim);
+#ifdef SPATIA_VULKAN
+            if (vkgl::handles().shadingRate)
+                pick("Foveated rendering", {"Off", "Low", "Medium", "High"}, settings.foveation,
+                     "Light and textures drawn in full where the lens is sharp, more coarsely towards its edges. Faster; shapes stay sharp everywhere");
+#endif
             pick("On the computer's screen", {"Nothing (fastest)", "The left eye", "The right eye"}, settings.vrMirror,
                  "What the game's window shows while you play in the headset. Screenshots and recordings work either way");
         } else {

@@ -147,6 +147,7 @@ bool LevelRenderer::init(std::string& error) {
     s.shared.instance = h.instance, s.shared.physicalDevice = h.physicalDevice, s.shared.device = h.device;
     s.shared.queue = h.queue, s.shared.queueFamily = h.queueFamily;
     s.shared.wideLines = h.wideLines, s.shared.anisotropy = h.anisotropy, s.shared.blockCompression = h.blockCompression;
+    s.shared.shadingRate = h.shadingRate;
     s.shared.rayQuery = vkgl::rtAvailable();   // (its ray queries on: Animus traces with them)
     d_->dev = forma::gpu::createVulkan(s, error);
     if (!d_->dev) return false;
@@ -222,6 +223,16 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
     cam.setViewport(view.width, view.height);
     cam.setMatrices(toForma(view.view) * formaToSpatiaAxes(), toForma(view.proj), std::fabs(zn), std::fabs(zf));
     if (view.cut) cam.cutBefore({view.plane[0], -view.plane[2], view.plane[1]}, view.plane[3]);   // (Y up to Z up)
+    {   // through a lens: its edges shaded coarsely (its middle rounded, or TAA's jitter would move it every frame)
+        forma::SceneRenderer::Foveation f;
+        if (view.lens && !view.cut && quality.foveation > 0) {
+            static const float R[3][2] = {{0.85f, 1.4f}, {0.65f, 1.05f}, {0.5f, 0.8f}};   // (tangents: 40, 33, 27 degrees fine)
+            const float* r = R[std::clamp(quality.foveation, 1, 3) - 1];
+            auto step = [](float v) { return std::round(v * 50) / 50; };
+            f = {step(-view.proj.m[8]), step(-view.proj.m[9]), step(1 / view.proj.m[0]), step(1 / std::fabs(view.proj.m[5])), r[0], r[1]};
+        }
+        d.scene->setFoveation(f);
+    }
     int sw = 0, sh = 0;
     if (!d.dev->beginFrame(sw, sh)) return false;
     // (the level lent to our document while it is drawn: moved, not copied, and given back)

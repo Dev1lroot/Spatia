@@ -19,12 +19,12 @@ Settings eased(const Settings& s, int step, bool dlss, float& resolution) {
         else if (e.antialias >= 2 && e.antialias <= 4) e.antialias = 5;
         else resolution = 0.9f;
     }
-    if (step >= 2) e.ambientOcclusion = e.bloom = false, most(e.globalIllumination, 1);
+    if (step >= 2) e.ambientOcclusion = e.bloom = false, most(e.globalIllumination, 1), e.foveation = std::max(e.foveation, 2);
     if (step >= 3) {
         if (dlss) e.antialias = std::max(e.antialias, 8);
         else resolution = 0.8f;
     }
-    if (step >= 4) most(e.shadows, 1), most(e.reflections, 1), most(e.mirrorQuality, 1);
+    if (step >= 4) most(e.shadows, 1), most(e.reflections, 1), most(e.mirrorQuality, 1), e.foveation = 3;
     if (step >= 5) {
         if (dlss) e.antialias = std::max(e.antialias, 9);
         else resolution = 0.7f;

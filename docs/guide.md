@@ -341,6 +341,10 @@ boxes), and only when nothing solid is before them: what the laser shows green i
 Screenshots and videos: what the window shows, without the menus' 2D windows over it (or, with a camera in hand, what its
 lens sees, named `..._camera`).
 
+Foveated rendering (Settings > Video, in VR, where the graphics card has shading rates): light and textures are worked
+out in full where the headset's lens is sharp, and more coarsely towards its edges (Low, Medium, High; Medium from the
+start). Shapes stay sharp everywhere.
+
 **Settings > Video > Keep it smooth**: when the graphics card can't keep up with your screen or headset, or memory
 runs short, Spatia lowers its settings step by step (DLSS or resolution first, then effects, shadows and reflections,
 global illumination last) and brings them back when there is room again. Your own settings aren't changed; the page

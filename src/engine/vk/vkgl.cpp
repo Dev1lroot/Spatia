@@ -233,6 +233,7 @@ struct Ctx {
     PFN_vkCmdPushDescriptorSetKHR pushDescriptors = nullptr;
     PFN_vkCmdSetVertexInputEXT setVertexInput = nullptr;
     bool rt = false;
+    bool shadingRate = false;   // (VK_KHR_fragment_shading_rate: Animus shades a view's edges coarsely, foveated)
     PFN_vkCreateAccelerationStructureKHR rtCreate = nullptr;
     PFN_vkDestroyAccelerationStructureKHR rtDestroy = nullptr;
     PFN_vkGetAccelerationStructureBuildSizesKHR rtSizes = nullptr;
@@ -2423,6 +2424,7 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
     std::vector<const char*> exts2(std::begin(need), std::end(need));
     bool layouts = false;   // (VK_EXT_vertex_input_dynamic_state: not every device has it; then a pipeline for each layout)
     bool unified = false;   // (VK_KHR_unified_image_layouts: GENERAL as fast as the layouts made for each use)
+    bool rates = false;     // (VK_KHR_fragment_shading_rate: Handles::shadingRate)
     bool budget = false;    // (VK_EXT_memory_budget: how much of the GPU's memory the system gives us, and we use)
     {
         uint32_t m = 0;
@@ -2433,6 +2435,7 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
             if (std::strcmp(e.extensionName, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME) == 0) unified = true;
             if (std::strcmp(e.extensionName, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) == 0) layouts = !std::getenv("SPATIA_NO_VERTEX_INPUT");
             if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) budget = true;
+            if (std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0) rates = true;
         }
     }
     if (layouts) exts2.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
@@ -2504,6 +2507,18 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
         rqf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
         rqf.rayQuery = VK_TRUE;
         rqf.pNext = &asf, asf.pNext = f2.pNext, f2.pNext = &rqf;
+    }
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    if (rates) {
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        q.pNext = &fsr;
+        vkGetPhysicalDeviceFeatures2(g->phys, &q);
+        g->shadingRate = fsr.pipelineFragmentShadingRate && fsr.attachmentFragmentShadingRate;
+        if (g->shadingRate) {
+            fsr.primitiveFragmentShadingRate = VK_FALSE, fsr.pNext = f2.pNext, f2.pNext = &fsr;
+            if (std::none_of(exts2.begin(), exts2.end(), [](const char* e) { return std::strcmp(e, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0; }))
+                exts2.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+        }
     }
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -2992,6 +3007,7 @@ Handles handles() {
     if (!g) return h;
     h.instance = g->inst, h.physicalDevice = g->phys, h.device = g->dev, h.queueFamily = g->family, h.queueIndex = 0;
     h.queue = g->queue, h.wideLines = g->wideLines, h.anisotropy = g->anisotropy, h.blockCompression = g->blocks;
+    h.shadingRate = g->shadingRate;
     return h;
 }
 

@@ -187,6 +187,34 @@ static void testModels() {
             CHECK(std::fabs(w.surfaceAbove({1, 2, -1}) - 3.5f) < 1e-4f);
         }
     }
+    // a mirror (func_mirror): a pane's front and back, not its rims; where it stands, whatever way it is turned
+    {
+        nlohmann::json pane = {{"name", "Mirror"},
+                               {"vertices", {{0, 0, 0}, {2, 0, 0}, {2, 0.1, 0}, {0, 0.1, 0}, {0, 0, 3}, {2, 0, 3}, {2, 0.1, 3}, {0, 0.1, 3}}},
+                               {"faces", {{{"outer", {0, 3, 2, 1}}, {"normal", {0, 0, -1}}}, {{"outer", {4, 5, 6, 7}}, {"normal", {0, 0, 1}}},
+                                          {{"outer", {0, 1, 5, 4}}, {"normal", {0, -1, 0}}}, {{"outer", {2, 3, 7, 6}}, {"normal", {0, 1, 0}}},
+                                          {{"outer", {1, 2, 6, 5}}, {"normal", {1, 0, 0}}}, {{"outer", {3, 0, 4, 7}}, {"normal", {-1, 0, 0}}}}}};
+        nlohmann::json j = {{"format", "Forma"}, {"vertices", nlohmann::json::array()}, {"faces", nlohmann::json::array()}, {"components", {pane}},
+                            {"instances", {{{"component", 0}, {"transform", {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 1, 1}},
+                                            {"entity", {{"classname", "func_mirror"}, {"targetname", "glass"}}}}}}};
+        for (const bool flipped : {false, true}) {   // (turned round by a mirroring transform: its sides still face out)
+            if (flipped) j["instances"][0]["transform"] = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 0, 1, 1};
+            const std::string s = j.dump();
+            Model r;
+            CHECK(loadForma({s.begin(), s.end()}, r, err) && r.mirrors.size() == 2);
+            for (const ModelMirror& m : r.mirrors) {
+                CHECK(std::fabs(m.w - 2) < 1e-4f && std::fabs(m.h - 3) < 1e-4f && m.shape.size() == 6);
+                CHECK(std::fabs(m.at.x - 6) < 1e-4f && std::fabs(m.at.y - 2.5f) < 1e-4f && std::fabs(m.up.y - 1) < 1e-4f);
+                const float out = m.at.z > -0.05f ? 1.0f : -1.0f;   // (Forma's y 0 is Spatia's z 0: that side faces +z)
+                CHECK(std::fabs(m.normal.z - out) < 1e-4f);
+            }
+        }
+        nlohmann::json many = j;
+        for (int i = 0; i < 40; ++i) many["instances"].push_back(j["instances"][0]);
+        const std::string s = many.dump();
+        Model r;
+        CHECK(loadForma({s.begin(), s.end()}, r, err) && r.mirrors.size() == MAX_LEVEL_MIRRORS);
+    }
     // detail (func_detail) gets a reach by its size; a level cut into chunks keeps every triangle, each chunk small
     {
         nlohmann::json quad = {{"name", "Tree"},

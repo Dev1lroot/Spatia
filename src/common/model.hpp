@@ -125,6 +125,14 @@ struct ModelSpawn {
     float yaw = 0;
 };
 
+// A mirror of the level's own (Forma's func_mirror): one flat face of it, any outline.
+struct ModelMirror {
+    V3 at, right, up, normal;   // its rectangle's middle and axes (unit), Spatia's; the normal: the side that reflects
+    float w = 0, h = 0;
+    std::vector<V3> shape;      // its triangles in the rectangle, -0.5 .. 0.5 each way (z 0)
+};
+constexpr size_t MAX_LEVEL_MIRRORS = 16;
+
 // A body of water (Forma's func_water): a volume, any closed shape (a box, a pond's basin, a tank in the air). Players
 // inside it swim in it (Jump held: up, Crouch held: down, looking up or down while moving: that way) and see through
 // its shader while their eyes are in it. From older files, a flat face alone: the water is everything under it.
@@ -315,6 +323,7 @@ struct Model {
     std::vector<ModelLight> lights;
     ModelSky sky;
     std::vector<ModelSpawn> spawns;                  // (a level's: Forma's spawn points)
+    std::vector<ModelMirror> mirrors;                // (a level's: Forma's func_mirror)
     std::vector<ModelWater> water;                   // (a level's: Forma's func_water, at most 64)
     // a level's baked shadows (Forma's Bake Shadows): each page a picture (PNG): red the sun's share, green the sky's
     std::vector<std::vector<uint8_t>> lightmaps;

@@ -74,6 +74,7 @@ struct View {
     // a mirror's: nothing nearer than its glass (n . p + d >= 0, the eye on the other side), the near plane laid on it
     bool cut = false;
     float plane[4] = {0, 0, 0, 0};
+    bool lens = false;      // a headset's eye: shaded finely in its middle only (Settings::foveation)
     mat4 cutProj() const;   // (its projection so)
 };
 
@@ -127,7 +128,7 @@ public:
     void strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot = 0);   // (slots 2, 3: walls')
     // a mirror on a unit quad: tex is what its reflected view drew, left and right swapped, of this part of this view
     // (rect: x0, y0, x1, y1 of its -1 .. 1)
-    void mirror(GLuint tex, const mat4& xf, Round rd = {}, const float* rect = nullptr);
+    void mirror(GLuint tex, const mat4& xf, Round rd = {}, const float* rect = nullptr, const std::vector<V3>* shape = nullptr);   // (shape: triangles in it, -0.5 .. 0.5; none: all of it)
     const View& view() const { return v_; }
     void setLights(const std::vector<ModelLight>& lights, const ModelSky& sky = {});   // (a level's: and its sun and sky)
     void addLights(const std::vector<ModelLight>& lights);   // (after the level's: avatars' own, this frame)
@@ -160,6 +161,7 @@ private:
     GLuint strokeProg_ = 0, strokeVao_[4] = {}, strokeVbo_[4] = {}, strokeEbo_[4] = {};
     uint32_t strokeRev_[4] = {~0u, ~0u, ~0u, ~0u};
     GLsizei strokeCount_[4] = {};
+    void overlayBuffer();
     GLuint mirrorProg_ = 0, skyProg_ = 0, compositeProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
     std::shared_ptr<GpuModel> cube_;
     View v_;

@@ -40,6 +40,7 @@ public:
         bool softShadows = true;
         int reflections = 2;   // 0 off .. 3 high (light probes 64, 128, 256 texels a side)
         int globalIllumination = 2;   // 0 off .. 3 high (16, 32, 64 rays a probe; with light probes, at least 64)
+        int foveation = 0;     // a headset's eyes: 0 off .. 3 high (View::lens)
     } quality;
 
 private:

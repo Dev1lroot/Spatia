@@ -542,8 +542,8 @@ void Settings::load() {
     take(j, "avatarLights", avatarLights), take(j, "fog", fog), take(j, "mirrorQuality", mirrorQuality), take(j, "textureQuality", textureQuality);
     take(j, "anisotropy", anisotropy), take(j, "invertY", invertY), take(j, "vrTurnsSmoothly", vrSmoothTurn), take(j, "lasers", lasers), take(j, "keyboardDesktop", keyboardDesktop), take(j, "titleBarBelow", titleBarBelow), take(j, "cornerRadius", cornerRadius), take(j, "antialias", antialias), take(j, "sharpen", sharpen), take(j, "ambientOcclusion", ambientOcclusion), take(j, "bloom", bloom), take(j, "aoStrength", aoStrength), take(j, "bloomStrength", bloomStrength), take(j, "vrTurnDegrees", vrTurnDegrees);
     take(j, "taaBlend", taaBlend), take(j, "aoRadius", aoRadius), take(j, "cameraRes", cameraRes);
-    take(j, "renderScale", renderScale), take(j, "vrScale", vrScale), take(j, "vrMirror", vrMirror), take(j, "keepSmooth", keepSmooth);
-    renderScale = std::clamp(renderScale, 50, 150), vrScale = std::clamp(vrScale, 50, 150), vrMirror = std::clamp(vrMirror, 0, 2);
+    take(j, "renderScale", renderScale), take(j, "vrScale", vrScale), take(j, "vrMirror", vrMirror), take(j, "foveation", foveation), take(j, "keepSmooth", keepSmooth);
+    renderScale = std::clamp(renderScale, 50, 150), vrScale = std::clamp(vrScale, 50, 150), vrMirror = std::clamp(vrMirror, 0, 2), foveation = std::clamp(foveation, 0, 3);
     taaBlend = std::isfinite(taaBlend) ? std::clamp(taaBlend, 0.03f, 0.3f) : 0.1f;
     aoRadius = std::isfinite(aoRadius) ? std::clamp(aoRadius, 0.15f, 1.5f) : 0.45f;
     cameraRes = std::clamp(cameraRes, 0, 2);
@@ -614,7 +614,7 @@ void Settings::save() const {
                {"eq", {eq[0], eq[1], eq[2], eq[3], eq[4]}}, {"vsync", vsync}, {"mouseSpeed", mouseSpeed},
                {"unknownSources", unknownSources}, {"penWalls", penWalls}, {"editUnit", editUnit}, {"editStep", editStep}, {"editSides", editSides}, {"browser", browser}, {"hostStreams", hostStreams}, {"avatarProtection", avatarProtection}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
                {"gamma", gamma}, {"shadows", shadows}, {"shadowDistance", shadowDistance}, {"softShadows", softShadows}, {"lighting", lighting},
-               {"reflections", reflections}, {"globalIllumination", globalIllumination}, {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
+               {"reflections", reflections}, {"globalIllumination", globalIllumination}, {"foveation", foveation}, {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
                {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrTurnsSmoothly", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"taaBlend", taaBlend}, {"aoRadius", aoRadius}, {"cameraRes", cameraRes}, {"renderScale", renderScale}, {"vrScale", vrScale}, {"vrMirror", vrMirror}, {"keepSmooth", keepSmooth}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
                {"controls", [&] {
                     json c = json::object();

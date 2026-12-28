@@ -134,6 +134,7 @@ struct Settings {
     int renderScale = 100;        // % of the window's size the world is drawn at (DLSS has its own)
     int vrScale = 100;            // % of the size the headset asks for, each eye
     bool keepSmooth = true;       // (common/ease: drawn plainer by itself when the graphics card or its memory runs short)
+    int foveation = 2;            // VR: the lenses' edges shaded coarsely: 0 off, 1 low, 2 medium, 3 high
     int vrMirror = 0;             // VR: what the computer's window shows: 0 nothing, 1 the left eye, 2 the right
     int antialias = 7;            // (DLSS quality: where it can't run, TAA takes its place)
     float sharpen = 0.2f;

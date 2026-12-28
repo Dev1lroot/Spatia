@@ -20,6 +20,7 @@ bool staticLevel(const WorldEntities& ents, const Files& files, Model&& full, Mo
     shown.sky = full.sky;
     shown.spawns = full.spawns;
     shown.water = full.water;
+    shown.mirrors = full.mirrors;
     std::set<forma::Id> partInstances;
     for (const forma::AnimEntity& e : ents.entities)
         for (const forma::AnimPart& ap : e.parts) partInstances.insert(ap.instance);

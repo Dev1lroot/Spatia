@@ -44,6 +44,7 @@ public:
     }
     // the ground under (x, z), the highest no higher than `fromY` (+ a step); -inf if nothing
     float groundAt(float x, float z, float fromY) const;
+    const std::vector<ModelMirror>& mirrors() const { return mirrors_; }
     // the body of water p is in (the level's func_water: swum in, seen through its shader), nullptr where there is none
     const ModelWater* waterAt(V3 p) const {
         for (const ModelWater& w : water_)
@@ -110,6 +111,7 @@ private:
     int nx_ = 0, nz_ = 0;
     V3 spawn_{0, 0, 2};
     std::vector<ModelSpawn> spawns_;   // (Forma's spawn points, on the ground)
+    std::vector<ModelMirror> mirrors_;   // (its own mirrors: Forma's func_mirror)
     std::vector<ModelWater> water_;    // (its bodies of water)
     bool asProp_ = false;
     // the moving parts

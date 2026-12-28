@@ -30,6 +30,8 @@ namespace fs = std::filesystem;
 
 namespace spatia {
 
+constexpr uint32_t LEVEL_MIRROR = 0xF0000000u;   // (the level's own mirrors' ids, levelMirrors: no screen's)
+
 namespace {
 constexpr float WALK = 3.0f, RUN = 6.0f, GRAVITY = 18.0f, JUMP = 5.5f, REACH = 3.0f, HAND_REACH = 0.25f, BODY_RADIUS = 0.25f;
 constexpr double POSE_RATE = 1.0 / 30, PROP_RATE = 1.0 / 20;
@@ -2134,6 +2136,14 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
     }
     if (shadow) firstPerson = false;   // (our head casts its shadow too)
     else gpuMark("level");
+    if (!shadow && !mirrorPass)   // the level's own mirrors: their glass alone (none drawn for it, too far off: its face as it is)
+        for (const Screen& sc : levelMirrors()) {
+            auto it = mirrorRT_.find(uint64_t(sc.id) * 4 + uint64_t(eye_));
+            const mat4 base = transformMat(sc.xf);
+            const vec3 c = base.transformPoint({0, 0, 0}), n = base.transformPoint({0, 0, 1}) - c;
+            if (it == mirrorRT_.end() || it->second.at != now || dot(view.eye - c, n) <= 0) continue;
+            renderer_.mirror(it->second.tex, base * mat4::scale(vec3(sc.w, sc.h, 1)), {}, it->second.rect, &world_.mirrors()[sc.id - LEVEL_MIRROR].shape);
+        }
     // the screens: mirrors show what their reflected view drew; browsers their page
     for (const Screen& sc : (shadow ? std::vector<Screen>() : allScreens())) {
         if (sc.kind == ScreenKind::Mirror && mirrorPass) continue;   // (mirrors aren't seen in mirrors: it would cover its own glass)
@@ -2333,7 +2343,8 @@ void App::renderMirrors(const View& view, PostFx* fx) {
     struct Seen { const Screen* sc; float x0, y0, x1, y1; vec3 n, c; };
     std::vector<Seen> seen;
     const mat4 vp = view.proj * view.view;
-    const std::vector<Screen> screens = allScreens();
+    std::vector<Screen> screens = allScreens();
+    for (Screen& m : levelMirrors()) screens.push_back(std::move(m));
     for (const Screen& sc : screens) {
         if (sc.kind != ScreenKind::Mirror) continue;
         const mat4 xf = transformMat(sc.xf);
@@ -2529,6 +2540,25 @@ bool App::pageAt(const Screen& sc, vec3 o, vec3 d, float& u, float& vv, float* a
     u = at.x / sc.w + 0.5f, vv = 0.5f - at.y / sc.h;
     if (along) *along = t;
     return u >= 0 && u <= 1 && vv >= 0 && vv <= 1;
+}
+
+std::vector<Screen> App::levelMirrors() const {
+    std::vector<Screen> out;
+    for (const ModelMirror& m : world_.mirrors()) {
+        Screen s;
+        s.id = LEVEL_MIRROR + uint32_t(out.size());
+        s.kind = ScreenKind::Mirror;
+        mat4 R;
+        for (int c = 0; c < 3; ++c) {
+            const V3& a = c == 0 ? m.right : c == 1 ? m.up : m.normal;
+            R(0, c) = a.x, R(1, c) = a.y, R(2, c) = a.z;
+        }
+        s.xf.rot = quatFromMat(R);
+        s.xf.pos = {m.at.x + m.normal.x * 0.002f, m.at.y + m.normal.y * 0.002f, m.at.z + m.normal.z * 0.002f};   // (before its own face)
+        s.w = m.w, s.h = m.h;
+        out.push_back(s);
+    }
+    return out;
 }
 
 std::vector<Screen> App::allScreens() const {
@@ -2847,7 +2877,7 @@ void App::frame(double dt) {
     levelRenderer_.beginFrame();
     levelRenderer_.occlusionAfter = drawn_.ambientOcclusion;   // (the post-processing's, over the whole frame)
     levelRenderer_.quality = {drawn_.shadows, drawn_.shadowDistance, drawn_.antialias, drawn_.softShadows, drawn_.reflections,
-                              drawn_.globalIllumination};
+                              drawn_.globalIllumination, drawn_.foveation};
     GpuTimes::get().frame(now);
 #ifdef SPATIA_VULKAN
     if (static const bool said = std::getenv("SPATIA_GPU_MEM") != nullptr; said) {   // (dev aid: what is in the GPU's memory, every 3 s)
@@ -2886,7 +2916,7 @@ void App::frame(double dt) {
                     view.view = rigidInverse(eyeWorld);
                     view.proj = VR::projection(eye.fov, 0.05f, 500);
                     view.eye = eyeWorld.transformPoint({0, 0, 0});
-                    view.width = eye.width, view.height = eye.height;
+                    view.width = eye.width, view.height = eye.height, view.lens = true;
                     eye_ = e;
                     int pw = 0, ph = 0;
                     // (the effects: into a picture first; each eye has its own, DLSS's history too)

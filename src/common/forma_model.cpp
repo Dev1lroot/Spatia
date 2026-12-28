@@ -58,6 +58,10 @@ struct M4 {   // column-major
             }
         return r;
     }
+    bool mirrored() const {
+        return at(0, 0) * (at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)) - at(0, 1) * (at(1, 0) * at(2, 2) - at(1, 2) * at(2, 0)) +
+                   at(0, 2) * (at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0)) < 0;
+    }
     D3 point(const D3& p) const {
         return {at(0, 0) * p.x + at(0, 1) * p.y + at(0, 2) * p.z + at(0, 3), at(1, 0) * p.x + at(1, 1) * p.y + at(1, 2) * p.z + at(1, 3),
                 at(2, 0) * p.x + at(2, 1) * p.y + at(2, 2) * p.z + at(2, 3)};
@@ -338,6 +342,64 @@ void triangulate(const MeshData& m, const Face& f, std::vector<int>& out) {
     }
 }
 
+// A func_mirror's glass: its largest flat face, and any other nearly as large (a pane's back), where they stand.
+void addMirrors(const MeshData& m, const M4& xf, Model& out) {
+    struct Glass { const Face* f; V3 n; float area; };
+    std::vector<Glass> faces;
+    auto sub = [](const V3& a, const V3& b) { return V3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    auto dot3 = [](const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto cross3 = [](const V3& a, const V3& b) { return V3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; };
+    auto place = [&](int v) { return v3(toSpatia(xf.point(m.verts[size_t(v)]))); };
+    float most = 0;
+    for (const Face& f : m.faces) {
+        if (f.hidden || f.outer.size() < 3 || std::any_of(f.outer.begin(), f.outer.end(), [&](int v) { return v < 0 || v >= int(m.verts.size()); })) continue;
+        V3 n{0, 0, 0};   // (twice its area along its normal: counter-clockwise from the side it faces)
+        const V3 o = place(f.outer[0]);
+        for (size_t i = 1; i + 1 < f.outer.size(); ++i) {
+            const V3 c = cross3(sub(place(f.outer[i]), o), sub(place(f.outer[i + 1]), o));
+            n = {n.x + c.x, n.y + c.y, n.z + c.z};
+        }
+        const float len = std::sqrt(dot3(n, n));
+        if (!(len > 1e-4f) || !std::isfinite(len)) continue;
+        const float way = xf.mirrored() ? -1.0f : 1.0f;   // (a mirroring transform winds it the other way)
+        n = {n.x / len * way, n.y / len * way, n.z / len * way};
+        if (std::any_of(f.outer.begin(), f.outer.end(), [&](int v) { return std::fabs(dot3(sub(place(v), o), n)) > 0.01f; })) continue;   // (not flat)
+        faces.push_back({&f, n, len / 2});
+        most = std::max(most, len / 2);
+    }
+    for (const Glass& g : faces) {
+        if (g.area < most * 0.9f || out.mirrors.size() >= MAX_LEVEL_MIRRORS) continue;
+        ModelMirror r;
+        r.normal = g.n;
+        r.right = std::fabs(g.n.y) > 0.99f ? V3{1, 0, 0} : cross3({0, 1, 0}, g.n);   // (upright; lying down: along x)
+        const float along = dot3(r.right, g.n);
+        r.right = {r.right.x - g.n.x * along, r.right.y - g.n.y * along, r.right.z - g.n.z * along};
+        const float l = std::sqrt(dot3(r.right, r.right));
+        r.right = {r.right.x / l, r.right.y / l, r.right.z / l};
+        r.up = cross3(g.n, r.right);
+        const V3 o = place(g.f->outer[0]);
+        float x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        for (int v : g.f->outer) {
+            const V3 d = sub(place(v), o);
+            const float x = dot3(d, r.right), y = dot3(d, r.up);
+            x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+        }
+        r.w = x1 - x0, r.h = y1 - y0;
+        if (!(r.w > 0.01f) || !(r.h > 0.01f)) continue;
+        const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        r.at = {o.x + r.right.x * cx + r.up.x * cy, o.y + r.right.y * cx + r.up.y * cy, o.z + r.right.z * cx + r.up.z * cy};
+        std::vector<int> t;
+        triangulate(m, *g.f, t);
+        for (int v : t) {
+            if (v < 0 || v >= int(m.verts.size()) || r.shape.size() >= 30000) continue;
+            const V3 d = sub(place(v), r.at);
+            r.shape.push_back({dot3(d, r.right) / r.w, dot3(d, r.up) / r.h, 0});
+        }
+        r.shape.resize(r.shape.size() / 3 * 3);
+        if (!r.shape.empty()) out.mirrors.push_back(std::move(r));
+    }
+}
+
 // Forma's texture coordinates run up from the picture's bottom row; Spatia's pictures are uploaded top row first
 // (as glTF and FBX have them): a Forma model's v is turned over as its vertices are made (not in uvOf, whose
 // numbers Forma's surface generator needs as Forma has them).
@@ -569,6 +631,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         bool hidden = false, collides = true, doubleSided = false;
         bool water = false;   // (func_water: plain geometry, walked into, swum in)
         std::string waterShader, name;   // (its look from inside; its targetname)
+        bool mirror = false;  // (func_mirror: its largest flat face reflects)
         bool detail = false;  // (func_detail: drawn only while big enough on screen)
     };
     std::vector<Inst> insts;
@@ -587,6 +650,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     in.waterShader = text(e, "shader").substr(0, 64 * 1024), in.name = text(e, "targetname").substr(0, 64);
                 }
                 if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_detail") in.detail = true;
+                if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_mirror") in.mirror = true;
             }
             if (in.def < 0 || in.def >= int(defs.size())) in.def = -1;
             if (in.parent < 0 || in.parent >= int(defs.size())) in.parent = -1;
@@ -764,6 +828,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         if (top < 0) top = inst;
         placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f, both});
         if (in.detail) placed.back().reach = detailReach(defs[size_t(in.def)], xf);
+        if (in.mirror) addMirrors(defs[size_t(in.def)], xf, out);
         if (in.water && out.water.size() < 64) {   // (the volume: its faces' triangles, where they are)
             const MeshData& wm = defs[size_t(in.def)];
             ModelWater w;

@@ -288,3 +288,12 @@ entry), for whatever the host or a player puts on it. All open in Forma like any
 has a room with a door that slides aside when the red button is pressed, a lift going up and down by itself, two
 pillars placed by `world.json`, and a world script that talks about it. Its `.forma` opens in Forma like any other.
 The same tool writes the button box's model (`assets/props/buttonbox/buttonbox.forma`).
+
+## A world's own mirrors
+
+In Forma, set a component's class to `func_mirror` (Entity Properties): its largest flat face reflects the world, and so
+does any other nearly as large (a pane's back). Any outline does; a level has at most 16, and the 3 that look biggest
+are drawn at once. It has no window round it and nobody can move or close it. A `"kind": "mirror"` in world.json's
+`screens` is still a mirror in a window, as players put up. Forma's Game Mode
+and the games made with it reflect too; its modelling views show the material you gave it, so give it a shiny one:
+Spatia shows that too where the mirror is too far off to be drawn.

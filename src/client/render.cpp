@@ -1432,7 +1432,7 @@ void Renderer::box(const mat4& xf, const float color[4], float emission) {
     cube_->model.materials.clear();
 }
 
-void Renderer::mirror(GLuint tex, const mat4& xf, Round rd, const float* rect) {
+void Renderer::mirror(GLuint tex, const mat4& xf, Round rd, const float* rect, const std::vector<V3>* shape) {
     if (shadowPass_) return;
     glUseProgram(mirrorProg_);
     glUniform4f(glGetUniformLocation(mirrorProg_, "uRect"), rect ? rect[0] : -1, rect ? rect[1] : -1, rect ? rect[2] : 1, rect ? rect[3] : 1);
@@ -1443,22 +1443,34 @@ void Renderer::mirror(GLuint tex, const mat4& xf, Round rd, const float* rect) {
     glUniform1f(glGetUniformLocation(mirrorProg_, "uLive"), tex ? 1.0f : 0.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex ? tex : white_);
-    glBindVertexArray(quadVao_);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (shape) {
+        static_assert(sizeof(V3) == sizeof(vec3));
+        overlayBuffer();
+        glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(shape->size() * sizeof(V3)), shape->data(), GL_STREAM_DRAW);
+        glBindVertexArray(overlayVao_);
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(shape->size() / 3 * 3));
+    } else {
+        glBindVertexArray(quadVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+    glBindVertexArray(0);
+}
+
+void Renderer::overlayBuffer() {
+    if (overlayVao_) return;
+    glGenVertexArrays(1, &overlayVao_);
+    glGenBuffers(1, &overlayVbo_);
+    glBindVertexArray(overlayVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), nullptr);
     glBindVertexArray(0);
 }
 
 void Renderer::overlay(const std::vector<vec3>& tris, const float color[4], bool light) {
     if (shadowPass_ || !overlayProg_ || tris.size() < 3) return;
-    if (!overlayVao_) {
-        glGenVertexArrays(1, &overlayVao_);
-        glGenBuffers(1, &overlayVbo_);
-        glBindVertexArray(overlayVao_);
-        glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), nullptr);
-        glBindVertexArray(0);
-    }
+    overlayBuffer();
     glBindBuffer(GL_ARRAY_BUFFER, overlayVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(tris.size() * sizeof(vec3)), tris.data(), GL_STREAM_DRAW);
     glUseProgram(overlayProg_);

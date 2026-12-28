@@ -39,6 +39,7 @@ void World::flat() {
     solid_ = Grid();
     parts_.clear();
     water_.clear();
+    mirrors_.clear();
     ents_ = WorldEntities();
     formaOk_ = false;
     ++formaRev_, ++shapeRev_, ++levelId_;
@@ -101,6 +102,7 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
     else if (!loadModel(bytes, full, error)) return false;
     const std::vector<ModelSpawn> spawnPoints = full.spawns;   // (full is taken apart below)
     water_ = full.water;
+    mirrors_ = full.mirrors;
     // the level itself: the archive's, or the .forma as it is
     Files files;
     std::string levelName;

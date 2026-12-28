@@ -55,6 +55,15 @@ class Room:
         self.instances.append({"component": len(self.components) - 1, "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *at, 1],
                                "entity": {"classname": "func_door", "targetname": name, "startState": "", "script": script}})
 
+    # a box of its own that is something to the game (a func_mirror)
+    def entity(self, name, classname, mat, a, b):
+        p = Room()
+        p.mats = self.mats
+        p.box(mat, a, b)
+        self.components.append({"name": name, "uid": "room-" + name.lower(), "nextCurve": 0, "vertices": p.verts, "edges": p.edges, "faces": p.faces})
+        self.instances.append({"component": len(self.components) - 1, "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                               "entity": {"classname": classname, "targetname": name}})
+
     # a box by the middle of its floor, its size, and where its floor is
     def at(self, mat, x, y, z, w, d, h):
         self.box(mat, (x - w / 2, y - d / 2, z), (x + w / 2, y + d / 2, z + h))
@@ -306,6 +315,7 @@ def home(folder):
     r.material("Closet Inside", (0.52, 0.37, 0.24), 0.7)
     r.material("Door", (0.20, 0.34, 0.42), 0.5)
     r.material("Brass", (0.80, 0.60, 0.28), 0.3, 0.8)
+    r.material("Glass", (0.86, 0.90, 0.92), 0.05, 1)
     r.material("Steel", (0.32, 0.35, 0.38), 0.4, 0.8)
     r.material("Rug", (0.66, 0.34, 0.25), 1)
     r.material("Rug Border", (0.86, 0.76, 0.60), 1)
@@ -392,6 +402,7 @@ def home(folder):
     for a, b in [((my - mw / 2 - f, mz0 - f), (my + mw / 2 + f, mz0)), ((my - mw / 2 - f, mz1), (my + mw / 2 + f, mz1 + f)),
                  ((my - mw / 2 - f, mz0), (my - mw / 2, mz1)), ((my + mw / 2, mz0), (my + mw / 2 + f, mz1))]:
         r.box("Brass", (x0, a[0], a[1]), (x0 + 0.045, b[0], b[1]))
+    r.entity("Mirror", "func_mirror", "Glass", (x0, my - mw / 2, mz0), (x0 + 0.03, my + mw / 2, mz1))
     # the bed, in the south east corner, a table and a lamp by it
     bx0, by1 = 0.95, y0 + 1.5
     r.box("Walnut", (bx0, y0 + 0.05, 0.12), (x1 - 0.05, by1, 0.32))
@@ -446,8 +457,7 @@ def home(folder):
     r.spawn(1.0, -0.55, 0, x0, 0.75)
     r.write(folder, {"name": "Home", "author": "Dev1lroot",
                      "description": "Your own room. The closet has your avatars, the door leads out to the worlds. What you put in it stays.",
-                     "menus": {"Closet": "avatars", "Door": "play"},
-                     "screens": [{"kind": "mirror", "position": [round(x0 + 0.03, 3), my, (mz0 + mz1) / 2], "turn": 90, "width": mw, "height": mz1 - mz0, "locked": True}]},
+                     "menus": {"Closet": "avatars", "Door": "play"}},
             {"sky": True, "sun": True, "shadows": True, "sunAltitude": 34, "sunAzimuth": 105, "sunIntensity": 1, "ambientOcclusion": True},
             {"eye": [2.4, -2.2, 1.7], "target": [-2, 1, 1]})
 

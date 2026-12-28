@@ -236,6 +236,9 @@ thumbnail.png         a picture of it for file managers' previews: as Forma's vi
   world looks from inside it (none: Strata's underwater look; Spatia/docs/water.md); `waterColor`, `[r, g, b]` 0..1,
   the water's colour seen from inside (none: its material's), the shader's `uWaterColor`; `visibility`, how far one
   sees through it in metres (default 16), the shader's `uVisibility`.
+  `func_mirror` is a mirror: its component's largest flat face reflects the world (and any other at least nine tenths
+  as large: a pane's back), whatever its outline; at most 16 a level (Spatia, Forma's Game Mode and
+  the games made with it; Forma's modelling views draw the material it has). It has no script and doesn't move.
   `func_detail` is detail (the Surface Painter plants its trees, bushes, rocks and crystals so): drawn only as near as
   its size makes worth it (Spatia: some 55 metres a metre of its height), fading out before; it is still walked on
   and into where it collides, has no script and doesn't move.

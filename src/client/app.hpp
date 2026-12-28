@@ -185,6 +185,7 @@ public:
     void placeScreen(ScreenKind kind, bool forAll);
     void updateScreen(const Screen& sc);        // (moved, resized: told to the host if it is everyone's)
     void removeScreen(const Screen& sc);
+    std::vector<Screen> levelMirrors() const;   // the level's own (func_mirror), as screens to reflect in; no windows
     std::vector<Screen> allScreens() const;     // everyone's and our own
     std::vector<Screen> localScreens;
     uint32_t addressFor = 0;                    // (the "address" window's screen)

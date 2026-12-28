@@ -37,6 +37,7 @@ struct Handles {
     uint32_t queueFamily = 0, queueIndex = 0;
     void* queue = nullptr;                     // (the one the GL calls' work goes to: index queueIndex)
     bool wideLines = false, anisotropy = false, blockCompression = false;   // (the device's features, as they were turned on)
+    bool shadingRate = false;                  // (VK_KHR_fragment_shading_rate, its attachment)
 };
 Handles handles();
 // a texture (GL name) copied into an image not ours (a VR swapchain's, VkImage), left ready to be shown
