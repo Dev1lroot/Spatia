@@ -224,6 +224,40 @@ void main() {   // (DLSS: how many pixels back each was last frame: the camera's
 }
 )";
 
+// the depth as it is, then over each mirror's glass the depth of what is seen in it
+const char* SEEN_FS = R"(
+in vec2 vUV; out vec4 frag;
+uniform sampler2D uDepth;
+void main() { frag = vec4(texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r, 0.0, 0.0, 1.0); }
+)";
+const char* SEEN_MIRROR_VS = R"(#version 330 core
+layout(location = 0) in vec3 aPos;
+uniform mat4 uViewProj, uQuad;
+out vec4 vClip;
+void main() {
+    vec2 p = vec2((gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4) ? 0.5 : -0.5, (gl_VertexID == 2 || gl_VertexID == 4 || gl_VertexID == 5) ? 0.5 : -0.5);
+    vClip = uViewProj * uQuad * vec4(p, 0.0, 1.0);
+    gl_Position = vClip;
+}
+)";
+const char* SEEN_MIRROR_FS = R"(#version 330 core
+in vec4 vClip;
+uniform sampler2D uDepth, uMirror;
+uniform mat4 uToView;
+uniform vec4 uRect;
+uniform vec2 uZ;   // the eye's projection: m10, m14
+out vec4 frag;
+void main() {
+    if (texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r < gl_FragCoord.z - 2e-5) discard;   // (something stands before the glass)
+    vec2 at = vClip.xy / vClip.w;
+    vec2 uv = vec2(uRect.z - at.x, at.y - uRect.y) / (uRect.zw - uRect.xy);
+    float d = texture(uMirror, uv).r;
+    vec4 v = uToView * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    float z = v.z / v.w;
+    frag = vec4(d > 0.99999 || z > -0.01 ? 1.0 : clamp((uZ.x * z + uZ.y) / -z * 0.5 + 0.5, 0.0, 1.0), 0.0, 0.0, 1.0);
+}
+)";
+
 // ---- under water (a level's func_water, the eye inside it) ----
 // What every underwater shader is given (a func_water's own too: docs/water.md), put before its source unless that
 // starts with its own #version
@@ -329,6 +363,14 @@ GLuint program(const char* fs, bool viewPos, const char* head = "") {
         return 0;
     }
 }
+GLuint mirrorProgram() {
+    try {
+        return gl::compileProgram(SEEN_MIRROR_VS, SEEN_MIRROR_FS);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "post-processing (mirrors): %s\n", e.what());
+        return 0;
+    }
+}
 // a func_water's own shader: given UNDER_HEAD first, unless it brings its own #version (then all of it is its own)
 GLuint underProgram(const std::string& own) {
     if (own.find("#version") != std::string::npos) {
@@ -356,10 +398,10 @@ PostFx::~PostFx() {
         t = Tex();
     };
     if (!ready_) return;
-    drop(ao_), drop(aoSmooth_), drop(mid_), drop(hist_[0]), drop(hist_[1]), drop(motionTex_), drop(dlssOut_);
+    drop(ao_), drop(aoSmooth_), drop(mid_), drop(hist_[0]), drop(hist_[1]), drop(motionTex_), drop(dlssOut_), drop(seen_);
     for (Tex& t : bloom_) drop(t);
     if (sceneFbo_) glDeleteFramebuffers(1, &sceneFbo_), glDeleteTextures(1, &sceneColor_), glDeleteTextures(1, &sceneDepth_);
-    for (GLuint p : {ssao_, aoBlur_, bright_, down_, up_, composite_, fxaa_, taa_, sharpen_, motion_, under_})
+    for (GLuint p : {ssao_, aoBlur_, bright_, down_, up_, composite_, fxaa_, taa_, sharpen_, motion_, under_, seenCopy_, seenMirror_})
         if (p) glDeleteProgram(p);
     for (const auto& [src, p] : ownUnder_)
         if (p) glDeleteProgram(p);
@@ -372,6 +414,7 @@ bool PostFx::init() {
     ssao_ = program(SSAO_FS, true), aoBlur_ = program(AO_BLUR_FS, true), bright_ = program(BRIGHT_FS, false), down_ = program(DOWN_FS, false);
     up_ = program(UP_FS, false), composite_ = program(COMPOSITE_FS, false), fxaa_ = program(FXAA_FS, false);
     taa_ = program(TAA_FS, false), sharpen_ = program(SHARPEN_FS, false), motion_ = program(MOTION_FS, false);
+    seenCopy_ = program(SEEN_FS, false), seenMirror_ = mirrorProgram();
     under_ = program(UNDER_DEFAULT_FS, true, UNDER_HEAD);
     if (!ssao_ || !aoBlur_ || !bright_ || !down_ || !up_ || !composite_ || !fxaa_ || !taa_ || !sharpen_ || !motion_ || !under_) return failed_ = true, false;
     glGenVertexArrays(1, &vao_);
@@ -415,15 +458,42 @@ void PostFx::fitF(Tex& t, int w, int h, GLenum format) {
     if (t.fbo && t.w == w && t.h == h) return;
     if (!t.fbo) glGenFramebuffers(1, &t.fbo), glGenTextures(1, &t.tex);
     glBindTexture(GL_TEXTURE_2D, t.tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GLint(format), w, h, 0, format == GL_RG16F ? GL_RG : GL_RGBA, GL_HALF_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GLint(format), w, h, 0, format == GL_R32F ? GL_RED : format == GL_RG16F ? GL_RG : GL_RGBA, format == GL_R32F ? GL_FLOAT : GL_HALF_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, format == GL_R32F ? GL_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, format == GL_R32F ? GL_NEAREST : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
     t.w = w, t.h = h;
     histValid_ = dlssValid_ = false;
+}
+
+void PostFx::bind() {
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+    glViewport(0, 0, sw_, sh_);
+}
+
+GLuint PostFx::seenDepth(const View& v) {
+    if (mirrors.empty() || !seenCopy_ || !seenMirror_) return sceneDepth_;
+    fitF(seen_, sw_, sh_, GL_R32F);
+    glUseProgram(seenCopy_);
+    tex(seenCopy_, "uDepth", 0, sceneDepth_);
+    pass(seenCopy_, &seen_, sw_, sh_);
+    glUseProgram(seenMirror_);
+    tex(seenMirror_, "uDepth", 0, sceneDepth_);
+    const mat4 vp = v.proj * v.view;
+    glUniformMatrix4fv(glGetUniformLocation(seenMirror_, "uViewProj"), 1, GL_FALSE, vp.m);
+    uni(seenMirror_, "uZ", v.proj.m[10], v.proj.m[14]);
+    for (const Mirror& m : mirrors) {
+        tex(seenMirror_, "uMirror", 1, m.depth);
+        glUniformMatrix4fv(glGetUniformLocation(seenMirror_, "uQuad"), 1, GL_FALSE, m.quad.m);
+        glUniformMatrix4fv(glGetUniformLocation(seenMirror_, "uToView"), 1, GL_FALSE, m.toView.m);
+        glUniform4f(glGetUniformLocation(seenMirror_, "uRect"), m.rect[0], m.rect[1], m.rect[2], m.rect[3]);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    return seen_.tex;
 }
 
 void PostFx::jitter(View& v) {
@@ -509,13 +579,15 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
     const mat4 invView = rigidInv(view.view);
     if (length(view.eye - prevEye_) > 16) histValid_ = dlssValid_ = false;   // (a jump across the world: nothing to take from before)
     // DLSS: the scene upscaled (and smoothed) to w x h, from its depth and how far each pixel moved
+    const GLuint moved = jittered_ ? seenDepth(view) : sceneDepth_;   // (where what is seen moves by)
+    mirrors.clear();
     GLuint scene = sceneColor_;
     bool upscaled = false;
 #ifdef SPATIA_VULKAN
     if (dlssOn_ && jittered_) {
         fitF(motionTex_, sw_, sh_, GL_RG16F);
         glUseProgram(motion_);
-        tex(motion_, "uDepth", 0, sceneDepth_);
+        tex(motion_, "uDepth", 0, moved);
         glUniform4f(glGetUniformLocation(motion_, "uProj"), proj_.m[0], proj_.m[5], proj_.m[10], proj_.m[14]);
         uni(motion_, "uSkew", proj_(0, 2), proj_(1, 2));
         glUniformMatrix4fv(glGetUniformLocation(motion_, "uInvView"), 1, GL_FALSE, invView.m);
@@ -593,7 +665,7 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
             glUseProgram(taa_);
             tex(taa_, "uCur", 0, mid_.tex);
             tex(taa_, "uHist", 1, hist_[prev].tex);
-            tex(taa_, "uDepth", 2, sceneDepth_);
+            tex(taa_, "uDepth", 2, moved);
             glUniform4f(glGetUniformLocation(taa_, "uProj"), P[0], P[1], P[2], P[3]);
             uni(taa_, "uSkew", proj(0, 2), proj(1, 2));
             glUniformMatrix4fv(glGetUniformLocation(taa_, "uInvView"), 1, GL_FALSE, invView.m);

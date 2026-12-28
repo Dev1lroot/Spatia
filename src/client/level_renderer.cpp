@@ -82,7 +82,7 @@ struct LevelRenderer::Impl {
     };
     std::vector<Picture> pictures;
     size_t used = 0;
-    uint64_t revision = ~0ull, shapeRevision = ~0ull, levelId = ~0ull;
+    uint64_t revision = ~0ull, shapeRevision = ~0ull, levelId = ~0ull, drawnId = ~0ull;   // (drawnId: the level last drawn)
 
     void free(Picture& p) {
         if (p.glColor) glDeleteTextures(1, &p.glColor);
@@ -183,7 +183,7 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
     forma::ModelState* level = world.formaLevelState();
     if (!d_->scene || !level || view.flipped || view.width <= 0 || view.height <= 0) return false;
     Impl& d = *d_;
-    if (d.used >= 8) return false;   // (a frame's views: the desktop's, two eyes, a camera, mirrors)
+    if (d.used >= 12) return false;   // (a frame's views: the desktop's, two eyes, a camera, mirrors)
     if (d.pictures.size() <= d.used) d.pictures.resize(d.used + 1);
     Impl::Picture& p = d.pictures[d.used];
     if (!d.make(p, view.width, view.height)) return false;
@@ -221,11 +221,14 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
     forma::Camera cam;
     cam.setViewport(view.width, view.height);
     cam.setMatrices(toForma(view.view) * formaToSpatiaAxes(), toForma(view.proj), std::fabs(zn), std::fabs(zf));
+    if (view.cut) cam.cutBefore({view.plane[0], -view.plane[2], view.plane[1]}, view.plane[3]);   // (Y up to Z up)
     int sw = 0, sh = 0;
     if (!d.dev->beginFrame(sw, sh)) return false;
     // (the level lent to our document while it is drawn: moved, not copied, and given back)
     std::swap(d.doc.state, *level);
-    d.scene->setSameMoment(std::exchange(sameMoment, false));
+    // (a mirror's view: with the shadows and the light the level was last drawn with)
+    d.scene->setSameMoment(std::exchange(sameMoment, false) || (view.cut && d.drawnId == world.formaLevelId()));
+    d.drawnId = world.formaLevelId();
     d.scene->render(d.doc, cam, forma::Preview(), 1.0, {p.color, p.depth});
     std::swap(d.doc.state, *level);
     d.dev->endFrame();

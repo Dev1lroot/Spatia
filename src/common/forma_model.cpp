@@ -566,7 +566,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     struct Inst {
         int def = -1, parent = -1;
         M4 xf;
-        bool hidden = false, collides = true;
+        bool hidden = false, collides = true, doubleSided = false;
         bool water = false;   // (func_water: plain geometry, walked into, swum in)
         std::string waterShader, name;   // (its look from inside; its targetname)
         bool detail = false;  // (func_detail: drawn only while big enough on screen)
@@ -580,7 +580,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 in.def = integer(ij, "component", -1);
                 in.parent = integer(ij, "parent", -1);
                 in.xf = mat(at(ij, "transform"));
-                in.hidden = flag(ij, "hidden");
+                in.hidden = flag(ij, "hidden"), in.doubleSided = flag(ij, "doubleSided");
                 in.collides = !(ij.contains("collision") && ij.at("collision").is_boolean() && !ij.at("collision").get<bool>());
                 if (const json& e = at(ij, "entity"); e.is_object() && text(e, "classname") == "func_water") {
                     in.water = true, in.collides = false;
@@ -704,6 +704,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         bool solid = true;                                                             // (it and all it is in collide)
         int root = -1, inst = -1;                                                      // (its top-level instance, and its own: the bake's charts' keys)
         float reach = 0;                                                                 // (func_detail: how far it is drawn, by its size; 0 always)
+        bool both = false;                                                               // (seen from behind too: it or what it is in is flagged so)
     };
     std::vector<Placed> placed;
     // the baked shadows (Forma's Bake Shadows): each page's picture, and each face's chart, by (top-level instance,
@@ -741,11 +742,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         for (size_t i = 0; i < cs->size() && i < defs.size(); ++i) defNames[i] = text((*cs)[i], "name").substr(0, 64);
     size_t expanded = 0;
     std::vector<int> bindingOf = instBone;   // (an instance inside a rigged component: bound to that copy's bones)
-    std::function<bool(int, const M4&, int, int, int, bool, int)> place = [&](int inst, const M4& outer, int bone, int part, int depth, bool solid, int top) {
+    std::function<bool(int, const M4&, int, int, int, bool, int, bool)> place = [&](int inst, const M4& outer, int bone, int part, int depth, bool solid, int top, bool both) {
         if (depth > 16 || ++expanded > lim.maxInstances) return error = "components nested too deep or too many", false;
         const Inst& in = insts[size_t(inst)];
         if (in.hidden || in.def < 0) return true;
-        solid = solid && in.collides;
+        solid = solid && in.collides, both = both || in.doubleSided;
         const M4 xf = outer * in.xf;
         const int b = bindingOf[size_t(inst)] >= 0 ? bindingOf[size_t(inst)] : bone;
         if (part < 0) {   // (a top-level part: by its component's name)
@@ -761,7 +762,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
             offset = addRig(rig, xf, b);
         }
         if (top < 0) top = inst;
-        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f});
+        placed.push_back({&defs[size_t(in.def)], xf, b, part, offset >= 0 ? &rig.weights : nullptr, std::max(offset, 0), solid, top, inst, 0.0f, both});
         if (in.detail) placed.back().reach = detailReach(defs[size_t(in.def)], xf);
         if (in.water && out.water.size() < 64) {   // (the volume: its faces' triangles, where they are)
             const MeshData& wm = defs[size_t(in.def)];
@@ -797,12 +798,12 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
         }
         for (int k : kids[size_t(in.def)]) {
             bindingOf[size_t(k)] = offset >= 0 && rig.instBone[size_t(k)] >= 0 ? offset + rig.instBone[size_t(k)] : -1;
-            if (!place(k, xf, b, part, depth + 1, solid, top)) return false;
+            if (!place(k, xf, b, part, depth + 1, solid, top, both)) return false;
         }
         return true;
     };
     for (size_t i = 0; i < insts.size(); ++i)
-        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true, -1)) return false;
+        if (insts[i].def >= 0 && insts[i].parent < 0 && !place(int(i), M4(), -1, -1, 0, true, -1, false)) return false;
 
     // what the materials' surfaces make (Forma's SurfaceGen: relief, layers, strewn things), once a mesh, in its own
     // coordinates: the same triangles Forma makes, wherever the file is opened (here and on the server, which walks
@@ -906,8 +907,8 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
 
     // triangles, batched by material; the box
     // (material, part, solid, a painted layer, lightmap page, reach, mask page, the mask's colour)
-    std::map<std::tuple<int, int, bool, bool, int, int, int, bool>, size_t> batchOf;
-    std::map<std::tuple<int, int, bool, bool, int, int, int, bool>, size_t> shellOf;   // (the same, for layers over surfaces)
+    std::map<std::tuple<int, int, bool, bool, int, int, int, bool, bool>, size_t> batchOf;
+    std::map<std::tuple<int, int, bool, bool, int, int, int, bool, bool>, size_t> shellOf;   // (the same, for layers over surfaces)
     bool any = false;
     D3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
     size_t tris = 0;
@@ -965,11 +966,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                     const forma::Color white(1, 1, 1);
                     for (int s = 0; s < (twoSided ? 2 : 1); ++s) {
                         const Side& sd = s == 0 ? f.front : f.back;
-                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.reach), -1, false}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({sd.material, p.part, p.solid, false, page, int(p.reach), -1, false, p.both}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
-                            nb.material = sd.material, nb.part = p.part, nb.solid = p.solid, nb.lightmap = page, nb.farCut = p.reach;
+                            nb.material = sd.material, nb.part = p.part, nb.solid = p.solid, nb.lightmap = page, nb.farCut = p.reach, nb.doubleSided = p.both;
                         }
                         ModelBatch& batch = out.batches[it->second];
                         const ModelMaterial* mat = sd.material >= 0 ? &out.materials[size_t(sd.material)] : nullptr;
@@ -984,11 +985,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                         Side ls = f.front;
                         ls.uv = false, ls.material = L;
                         const ModelMaterial* mat = &out.materials[size_t(L)];
-                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.reach), -1, false}, out.batches.size());
+                        auto [it, fresh] = batchOf.try_emplace({L, p.part, p.solid, true, page, int(p.reach), -1, false, p.both}, out.batches.size());
                         if (fresh) {
                             out.batches.emplace_back();
                             ModelBatch& nb = out.batches.back();
-                            nb.material = L, nb.part = p.part, nb.solid = p.solid, nb.layer = true, nb.lightmap = page, nb.farCut = p.reach;
+                            nb.material = L, nb.part = p.part, nb.solid = p.solid, nb.layer = true, nb.lightmap = page, nb.farCut = p.reach, nb.doubleSided = p.both;
                         }
                         ModelBatch& batch = out.batches[it->second];
                         for (const auto& tr : tl) {
@@ -1056,11 +1057,11 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 return mv;
             };
             auto batchFor = [&](int material, bool layer, int maskPage = -1, bool colour = false) -> ModelBatch& {
-                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.reach), maskPage, colour}, out.batches.size());
+                auto [it, fresh] = batchOf.try_emplace({material, p.part, p.solid, layer, page, int(p.reach), maskPage, colour, p.both}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();
-                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.reach;
+                    nb.material = material, nb.part = p.part, nb.solid = p.solid, nb.layer = layer, nb.lightmap = page, nb.farCut = p.reach, nb.doubleSided = p.both;
                     nb.maskPage = maskPage, nb.maskColour = colour;
                 }
                 return out.batches[it->second];
@@ -1130,7 +1131,7 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
                 auto& keyed = shell ? shellOf : batchOf;
                 // (detail: grass and layers seen to kGrassReach, strewn things to kThingsReach)
                 const float reach = pc.kind == forma::SurfacePiece::Things && !pc.cards ? kThingsReach : kGrassReach;
-                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(reach), -1, false}, out.batches.size());
+                auto [it, fresh] = keyed.try_emplace({pc.material, p.part, solid, false, page, int(reach), -1, false, p.both}, out.batches.size());
                 if (fresh) {
                     out.batches.emplace_back();
                     ModelBatch& nb = out.batches.back();

@@ -42,6 +42,7 @@ struct ModelMaterial {
     float opacity = 1;
     float emission[4] = {0, 0, 0, 0};
     bool blend = false, cutout = false;   // see-through (blended), or holes by its texture's alpha
+    bool doubleSided = false;             // seen from behind too (avatar.json's; most are not: ModelBatch::doubleSided)
     bool foliage = false;                 // (Forma's) shaded as facing up from either side: baked grass, lit as its ground
     bool surfaceOnly = false;             // (Forma's) only what its surface makes: never drawn over a face as paint
     bool pbr = false;                     // (Forma's advanced(): maps, a surface, cut-outs or PBR asked for) shaded physically
@@ -83,6 +84,7 @@ struct ModelBatch {
     int part = -1;                     // into Model::parts (-1: the model itself)
     bool solid = true;                 // walked on and into (a Forma component's "collision" off: only seen)
     bool layer = false;                // a painted layer (Forma's Material Brush): drawn over what is under it, by each vertex's paint
+    bool doubleSided = false;          // its faces seen from behind too (a Forma component's flag), else only their fronts
     bool shell = false;                // layers over a surface (Forma's grass): only seen, cast no shadow
     // detail (Forma's func_detail, what a surface strews): drawn only this near the eye, metres, thinning out before
     // it (by its size: what is small on screen is not drawn); 0 always drawn

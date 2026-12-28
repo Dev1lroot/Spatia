@@ -1,4 +1,6 @@
+#include <unordered_map>
 #include "render/BlockCompress.h"
+#include "common/model_lod.hpp"
 #ifdef SPATIA_VULKAN
 #include "engine/vk/vkgl.hpp"
 #endif
@@ -378,6 +380,7 @@ in vec4 vClip;
 in vec2 vUv;
 uniform sampler2D uTex;
 uniform float uLive;
+uniform vec4 uRect;    // the part of the view the picture is of (-1 .. 1), its left and right swapped
 uniform vec4 uRound;   // (rounded corners: its size w, h, the radius, which corners: 1 bottom-left 2 bottom-right 4 top-left 8 top-right)
 bool cutAway(vec2 uv) {
     if (uRound.z <= 0.0) return false;
@@ -393,7 +396,8 @@ out vec4 fragColor;
 void main() {
     if (cutAway(vUv)) discard;
     // what the reflected view saw at this very place on the screen (a point on the mirror is its own reflection)
-    vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
+    vec2 at = vClip.xy / vClip.w;
+    vec2 uv = vec2(uRect.z - at.x, at.y - uRect.y) / (uRect.zw - uRect.xy);
     vec3 c = uLive > 0.5 ? texture(uTex, uv).rgb * 0.96 + vec3(0.01, 0.015, 0.02) : vec3(0.55, 0.6, 0.65);
     // its frame
     vec2 e = min(vUv, 1.0 - vUv);
@@ -504,7 +508,22 @@ GLuint tryProgram(const std::string& vs, const std::string& fs, std::string* log
     }
 }
 
-void setMat(GLuint p, const char* name, const mat4& m) { glUniformMatrix4fv(glGetUniformLocation(p, name), 1, GL_FALSE, m.m); }
+// where a program's uniforms are, asked once: a draw sets some fifty (names: literals, told apart by where they are;
+// UNIFORM takes no other)
+std::unordered_map<GLuint, std::unordered_map<const char*, GLint>>& uniformsKept() {
+    static std::unordered_map<GLuint, std::unordered_map<const char*, GLint>> kept;
+    return kept;
+}
+GLint uniformAt(GLuint p, const char* literal) {
+    static GLuint last = 0;
+    static std::unordered_map<const char*, GLint>* of = nullptr;
+    if (!of || last != p || uniformsKept().empty()) of = &uniformsKept()[p], last = p;   // (a map's values stay where they are)
+    const auto [it, fresh] = of->try_emplace(literal, -1);
+    if (fresh) it->second = glGetUniformLocation(p, literal);
+    return it->second;
+}
+#define UNIFORM(p, name) uniformAt(p, "" name)
+void setMat(GLuint p, const char* name, const mat4& m) { glUniformMatrix4fv(uniformAt(p, name), 1, GL_FALSE, m.m); }
 
 mat4 inverse(const mat4& a) {   // (general 4x4: the sky's ray from a view-projection)
     const float* m = a.m;
@@ -692,6 +711,7 @@ GLuint Renderer::shadowProgram(const std::string& surface) {
     if (shadowProgs_.size() > 32) {   // (too many kept: all go, made again as they are drawn)
         for (auto& [k, q] : shadowProgs_)
             if (q) glDeleteProgram(q);
+        uniformsKept().clear();
         shadowProgs_.clear();
     }
     shadowProgs_[surface] = p;
@@ -719,6 +739,7 @@ GLuint Renderer::program(const std::string& surface) {
         for (auto i = programs_.begin(); i != programs_.end(); ++i)
             if (!i->first.empty()) {
                 glDeleteProgram(i->second);
+                uniformsKept().clear();
                 programs_.erase(i);
                 break;
             }
@@ -727,6 +748,7 @@ GLuint Renderer::program(const std::string& surface) {
 }
 
 std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> sharing) {
+    faceOutward(m);   // (only fronts are drawn)
     auto g = std::make_shared<GpuModel>();
     if (sharing && sharing->textures.size() == m.materials.size()) {   // (its textures: the other's)
         g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->lightmaps = sharing->lightmaps, g->ownsTextures = false;
@@ -809,7 +831,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, surf));
         glEnableVertexAttribArray(8);
         glVertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(ModelVertex, tint));
-        gb.layer = b.layer, gb.lightmap = b.lightmap, gb.shell = b.shell, gb.farCut = b.farCut;
+        gb.layer = b.layer, gb.lightmap = b.lightmap, gb.shell = b.shell, gb.doubleSided = b.doubleSided, gb.farCut = b.farCut;
         if (b.maskPage >= 0 && b.maskVerts.size() == b.verts.size()) {   // (a Material Brush layer: its mask data beside)
             gb.maskPage = b.maskPage, gb.maskColour = b.maskColour;
             glGenBuffers(1, &gb.maskVbo);
@@ -994,9 +1016,28 @@ void Renderer::bindShadow(GLuint prog, int unit) {
     glUniform1f(glGetUniformLocation(prog, "uShadowOn"), shadowReady_ ? 1.0f : 0.0f);
 }
 
+mat4 View::cutProj() const {   // (Lengyel's oblique near plane: Animus' Camera::cutBefore, in Spatia's matrices)
+    const mat4 inv = inverse(proj * view);
+    float c[4] = {}, d = 0;
+    for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 4; ++k) c[i] += plane[k] * inv(k, i);
+    const float far[4] = {c[0] < 0 ? -1.0f : 1.0f, c[1] < 0 ? -1.0f : 1.0f, 1, 1};
+    for (int i = 0; i < 4; ++i) d += c[i] * far[i];
+    if (std::fabs(d) < 1e-9f) return proj;
+    mat4 out = proj;
+    for (int k = 0; k < 4; ++k) {
+        float row = 0;
+        for (int i = 0; i < 4; ++i) row += c[i] * proj(i, k);
+        out(2, k) = 2 / d * row - proj(3, k);
+    }
+    return out;
+}
+
 void Renderer::beginScene(const View& v, float time) {
     if (shadowPass_) return;   // (drawing into the sun's shadow map: its view kept)
     v_ = v;
+    raysProj_ = v.proj;
+    if (v.cut) v_.proj = v.cutProj();
     time_ = time;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
@@ -1009,7 +1050,7 @@ void Renderer::sky() {
     if (shadowPass_) return;
     glDepthMask(GL_FALSE);
     glUseProgram(skyProg_);
-    setMat(skyProg_, "uInvViewProj", inverse(v_.proj * v_.view));
+    setMat(skyProg_, "uInvViewProj", inverse(raysProj_ * v_.view));
     setShading(skyProg_);
     glUniform1f(glGetUniformLocation(skyProg_, "uExposure"), look.exposure);
     glUniform1f(glGetUniformLocation(skyProg_, "uGamma"), look.gamma);
@@ -1127,6 +1168,8 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             if (outside[k] == 8) return false;
         return true;
     };
+    const float* X = xf.m;   // (placed mirrored: its triangles run the other way round)
+    const bool turned = X[0] * (X[5] * X[10] - X[9] * X[6]) - X[4] * (X[1] * X[10] - X[9] * X[2]) + X[8] * (X[1] * X[6] - X[5] * X[2]) < 0;
     for (int pass = 0; pass < 3; ++pass) {   // the opaque, then the painted layers over them, then the see-through
         for (const GpuModel::Batch& b : g.batches) {
             if (st.parts && b.part >= 0 && (size_t(b.part) >= st.parts->size() || !(*st.parts)[size_t(b.part)])) continue;
@@ -1142,11 +1185,11 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUseProgram(p);
             setMat(p, "uViewProj", vp);
             setMat(p, "uModel", xf);
-            glUniform1f(glGetUniformLocation(p, "uSkinned"), skinned ? 1.0f : 0.0f);
-            glUniform4f(glGetUniformLocation(p, "uClip"), clip_[0], clip_[1], clip_[2], clipOn_ ? clip_[3] : 1.0f);
+            glUniform1f(UNIFORM(p, "uSkinned"), skinned ? 1.0f : 0.0f);
+            glUniform4f(UNIFORM(p, "uClip"), clip_[0], clip_[1], clip_[2], clipOn_ ? clip_[3] : 1.0f);
             glActiveTexture(GL_TEXTURE2);
             glBindTexture(GL_TEXTURE_2D, skinned ? boneTex_ : white_);
-            glUniform1i(glGetUniformLocation(p, "uBoneTex"), 2);
+            glUniform1i(UNIFORM(p, "uBoneTex"), 2);
             // the morphs that weigh most, of those that move this batch
             float rows[MAX_MORPHS_DRAWN] = {}, ws[MAX_MORPHS_DRAWN] = {};
             int nm = 0;
@@ -1160,29 +1203,29 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                     rows[nm] = float(row), ws[nm] = w, ++nm;
                 }
             }
-            glUniform1f(glGetUniformLocation(p, "uMorphCount"), float(nm));
-            glUniform1f(glGetUniformLocation(p, "uMorphWidth"), float(std::max(1, b.morphWidth)));
-            glUniform1fv(glGetUniformLocation(p, "uMorphRow"), MAX_MORPHS_DRAWN, rows);
-            glUniform1fv(glGetUniformLocation(p, "uMorphW"), MAX_MORPHS_DRAWN, ws);
+            glUniform1f(UNIFORM(p, "uMorphCount"), float(nm));
+            glUniform1f(UNIFORM(p, "uMorphWidth"), float(std::max(1, b.morphWidth)));
+            glUniform1fv(UNIFORM(p, "uMorphRow"), MAX_MORPHS_DRAWN, rows);
+            glUniform1fv(UNIFORM(p, "uMorphW"), MAX_MORPHS_DRAWN, ws);
             glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_2D, b.morphTex ? b.morphTex : white_);
-            glUniform1i(glGetUniformLocation(p, "uMorphTex"), 3);
+            glUniform1i(UNIFORM(p, "uMorphTex"), 3);
             const float* c = m ? m->color : nullptr;
-            glUniform4f(glGetUniformLocation(p, "uColor"), c ? c[0] : 0.9f, c ? c[1] : 0.9f, c ? c[2] : 0.9f, a);
-            glUniform4f(glGetUniformLocation(p, "uEmission"), m ? m->emission[0] : 0, m ? m->emission[1] : 0, m ? m->emission[2] : 0, 0);
-            glUniform1f(glGetUniformLocation(p, "uCutout"), m && m->cutout ? 1.0f : 0.0f);
-            if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uCover"), cover ? 1.0f : 0.0f);
-            if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uFoliage"), m && m->foliage ? 1.0f : 0.0f);
-            if (!shadowPass_) glUniform1i(glGetUniformLocation(p, "uMatte"), m && m->foliage ? 1 : 0);   // (Animus' shading: no shine)
+            glUniform4f(UNIFORM(p, "uColor"), c ? c[0] : 0.9f, c ? c[1] : 0.9f, c ? c[2] : 0.9f, a);
+            glUniform4f(UNIFORM(p, "uEmission"), m ? m->emission[0] : 0, m ? m->emission[1] : 0, m ? m->emission[2] : 0, 0);
+            glUniform1f(UNIFORM(p, "uCutout"), m && m->cutout ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1f(UNIFORM(p, "uCover"), cover ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1f(UNIFORM(p, "uFoliage"), m && m->foliage ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1i(UNIFORM(p, "uMatte"), m && m->foliage ? 1 : 0);   // (Animus' shading: no shine)
             if (!shadowPass_) {
-                glUniform1f(glGetUniformLocation(p, "uBaseMix"), m ? m->baseStrength : -1.0f);   // Forma's surface (as Forma's renderer sets it): tiles varied, strands a tile, relief
+                glUniform1f(UNIFORM(p, "uBaseMix"), m ? m->baseStrength : -1.0f);   // Forma's surface (as Forma's renderer sets it): tiles varied, strands a tile, relief
                 const forma::SurfaceSpec none;
                 const forma::SurfaceSpec& sp = m ? m->surface : none;
                 const double tile = m ? std::max(1e-6, (double(m->texWorld[0]) + double(m->texWorld[1])) * 0.5) : 1.0;
-                glUniform4f(glGetUniformLocation(p, "uVary"), sp.vary ? 1.0f : 0.0f, float(sp.varySeed % 9973u) * 0.6180339f + 0.37f, float(sp.varyTint),
+                glUniform4f(UNIFORM(p, "uVary"), sp.vary ? 1.0f : 0.0f, float(sp.varySeed % 9973u) * 0.6180339f + 0.37f, float(sp.varyTint),
                             float(sp.varyScale / tile));
-                glUniform1f(glGetUniformLocation(p, "uLayerDensity"), float(std::max(1.0, std::round(sp.layerDensity * tile))));
-                glUniform1f(glGetUniformLocation(p, "uRelief"), sp.hasRelief() ? 1.0f : 0.0f);
+                glUniform1f(UNIFORM(p, "uLayerDensity"), float(std::max(1.0, std::round(sp.layerDensity * tile))));
+                glUniform1f(UNIFORM(p, "uRelief"), sp.hasRelief() ? 1.0f : 0.0f);
             }
             GLuint tex = b.material >= 0 && b.material < int(g.textures.size()) ? g.textures[size_t(b.material)] : 0;
             if (st.textures && b.material >= 0 && size_t(b.material) < st.textures->size()) {   // (swapped by the avatar's menu)
@@ -1198,51 +1241,51 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                     if (et) tex = et;
                 }
             }
-            glUniform1f(glGetUniformLocation(p, "uHue"),
+            glUniform1f(UNIFORM(p, "uHue"),
                         st.hues && b.material >= 0 && size_t(b.material) < st.hues->size() ? (*st.hues)[size_t(b.material)] : 0.0f);
             const GLuint em = b.material >= 0 && b.material < int(g.emissionMaps.size()) ? g.emissionMaps[size_t(b.material)] : 0;
-            glUniform1f(glGetUniformLocation(p, "uHasTex"), tex ? 1.0f : 0.0f);
-            glUniform1f(glGetUniformLocation(p, "uHasEmission"), em ? 1.0f : 0.0f);
+            glUniform1f(UNIFORM(p, "uHasTex"), tex ? 1.0f : 0.0f);
+            glUniform1f(UNIFORM(p, "uHasEmission"), em ? 1.0f : 0.0f);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, tex ? tex : white_);
-            glUniform1i(glGetUniformLocation(p, "_BaseMap"), 0);
+            glUniform1i(UNIFORM(p, "_BaseMap"), 0);
             glActiveTexture(GL_TEXTURE4);
             glBindTexture(GL_TEXTURE_2D, em ? em : white_);
-            glUniform1i(glGetUniformLocation(p, "uEmissionTex"), 4);
+            glUniform1i(UNIFORM(p, "uEmissionTex"), 4);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, white_);
-            for (const char* name : {"_HeightMap", "_OpacityMap"}) glUniform1i(glGetUniformLocation(p, name), 1);
-            glUniform1i(glGetUniformLocation(p, "_EmissionMap"), 4);   // (the material's emission map, or white)
+            for (const char* name : {"_HeightMap", "_OpacityMap"}) glUniform1i(uniformAt(p, name), 1);
+            glUniform1i(UNIFORM(p, "_EmissionMap"), 4);   // (the material's emission map, or white)
             {   // its PBR maps (Forma's): units 6 .. 9, white where there is none
                 const std::array<GLuint, 4> pm = b.material >= 0 && b.material < int(g.pbrMaps.size()) ? g.pbrMaps[size_t(b.material)] : std::array<GLuint, 4>{};
                 const char* names[4] = {"_NormalMap", "_RoughnessMap", "_MetallicMap", "_OcclusionMap"};
                 for (int k = 0; k < 4; ++k) {
                     glActiveTexture(GLenum(GL_TEXTURE6 + k));
                     glBindTexture(GL_TEXTURE_2D, pm[size_t(k)] ? pm[size_t(k)] : white_);
-                    glUniform1i(glGetUniformLocation(p, names[k]), 6 + k);
+                    glUniform1i(uniformAt(p, names[k]), 6 + k);
                 }
                 const GLuint lmTex = b.lightmap >= 0 && b.lightmap < int(g.lightmaps.size()) ? g.lightmaps[size_t(b.lightmap)] : 0;
                 glActiveTexture(GL_TEXTURE10);
                 glBindTexture(GL_TEXTURE_2D, lmTex ? lmTex : white_);
-                glUniform1i(glGetUniformLocation(p, "uLightmap"), 10);
-                glUniform1f(glGetUniformLocation(p, "uHasLightmap"), lmTex ? 1.0f : 0.0f);
+                glUniform1i(UNIFORM(p, "uLightmap"), 10);
+                glUniform1f(UNIFORM(p, "uHasLightmap"), lmTex ? 1.0f : 0.0f);
                 // a Material Brush layer: its mask page and the index, on units 11 and 12
                 const bool masked = b.maskPage >= 0 && b.maskPage < int(g.maskCover.size()) && g.maskIndex &&
                                     (b.maskColour ? g.maskColor : g.maskCover)[size_t(b.maskPage)];
                 glActiveTexture(GL_TEXTURE11);
                 glBindTexture(GL_TEXTURE_2D, masked ? (b.maskColour ? g.maskColor : g.maskCover)[size_t(b.maskPage)] : white_);
-                glUniform1i(glGetUniformLocation(p, "uMaskOne"), masked && !b.maskColour && g.maskOne[size_t(b.maskPage)] ? 1 : 0);
-                glUniform1i(glGetUniformLocation(p, "uMaskTex"), 11);
+                glUniform1i(UNIFORM(p, "uMaskOne"), masked && !b.maskColour && g.maskOne[size_t(b.maskPage)] ? 1 : 0);
+                glUniform1i(UNIFORM(p, "uMaskTex"), 11);
                 glActiveTexture(GL_TEXTURE12);
                 glBindTexture(GL_TEXTURE_2D, masked ? g.maskIndex : white_);
-                glUniform1i(glGetUniformLocation(p, "uMaskIndex"), 12);
-                glUniform1i(glGetUniformLocation(p, "uMask"), masked ? 1 : 0);
-                glUniform1f(glGetUniformLocation(p, "uMaskColour"), masked && b.maskColour ? 1.0f : 0.0f);
-                glUniform4f(glGetUniformLocation(p, "uHasMaps"), pm[0] ? 1.0f : 0.0f, pm[1] ? 1.0f : 0.0f, pm[2] ? 1.0f : 0.0f, pm[3] ? 1.0f : 0.0f);
-                glUniform4f(glGetUniformLocation(p, "uPbr"), m ? m->metallic : 0.0f, m ? m->roughness : 0.7f, m ? m->normalStrength : 1.0f,
+                glUniform1i(UNIFORM(p, "uMaskIndex"), 12);
+                glUniform1i(UNIFORM(p, "uMask"), masked ? 1 : 0);
+                glUniform1f(UNIFORM(p, "uMaskColour"), masked && b.maskColour ? 1.0f : 0.0f);
+                glUniform4f(UNIFORM(p, "uHasMaps"), pm[0] ? 1.0f : 0.0f, pm[1] ? 1.0f : 0.0f, pm[2] ? 1.0f : 0.0f, pm[3] ? 1.0f : 0.0f);
+                glUniform4f(UNIFORM(p, "uPbr"), m ? m->metallic : 0.0f, m ? m->roughness : 0.7f, m ? m->normalStrength : 1.0f,
                             m ? m->occlusionStrength : 1.0f);
             }
-            glUniform1f(glGetUniformLocation(p, "_Time"), time_);
+            glUniform1f(UNIFORM(p, "_Time"), time_);
             if (st.shaders && m && m->shaderOn) {   // its own shader's sliders and colours: as set in Forma, else their default()
                 auto props = shaderProps_.find(m->shader);
                 if (props == shaderProps_.end()) props = shaderProps_.emplace(m->shader, forma::parseShaderProps(m->shader)).first;
@@ -1259,19 +1302,19 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                     }
                 }
             }
-            glUniform3f(glGetUniformLocation(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
+            glUniform3f(UNIFORM(p, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
             if (!shadowPass_) setShading(p);
-            glUniform1f(glGetUniformLocation(p, "uAlpha"), st.alpha);
-            glUniform1f(glGetUniformLocation(p, "uFarCut"), b.farCut);
-            glUniform1f(glGetUniformLocation(p, "uFlipFacing"), v_.flipped ? 1.0f : 0.0f);
+            glUniform1f(UNIFORM(p, "uAlpha"), st.alpha);
+            glUniform1f(UNIFORM(p, "uFarCut"), b.farCut);
+            glUniform1f(UNIFORM(p, "uFlipFacing"), v_.flipped ? 1.0f : 0.0f);
             if (!shadowPass_) {
                 bindShadow(p, 5);
-                glUniform1f(glGetUniformLocation(p, "uExposure"), look.exposure);
-                glUniform1f(glGetUniformLocation(p, "uGamma"), look.gamma);
+                glUniform1f(UNIFORM(p, "uExposure"), look.exposure);
+                glUniform1f(UNIFORM(p, "uGamma"), look.gamma);
                 // Forma's look: plain unless the material asks for more (simple lighting: plain everything)
-                glUniform1f(glGetUniformLocation(p, "uPlain"), m && m->pbr && look.full ? 0.0f : 1.0f);
-                glUniform1f(glGetUniformLocation(p, "uFog"), look.fog ? 1.0f : 0.0f);
-                glUniform1f(glGetUniformLocation(p, "uSoft"), look.soft ? 1.0f : 0.0f);
+                glUniform1f(UNIFORM(p, "uPlain"), m && m->pbr && look.full ? 0.0f : 1.0f);
+                glUniform1f(UNIFORM(p, "uFog"), look.fog ? 1.0f : 0.0f);
+                glUniform1f(UNIFORM(p, "uSoft"), look.soft ? 1.0f : 0.0f);
             }
             const bool blended = clear || b.layer;   // (a layer lies exactly on its surface: the depth test is LEQUAL)
             if (blended) {
@@ -1279,11 +1322,17 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 glDepthMask(GL_FALSE);
             }
+            // its fronts only, unless it is made to be seen from behind too (holes, see-through and thin things are)
+            const bool both = shadowPass_ || b.doubleSided || b.shell || clear || (m && (m->doubleSided || m->cutout || m->foliage));
+            if (both) glDisable(GL_CULL_FACE);
+            else glEnable(GL_CULL_FACE), glCullFace(GL_BACK), glFrontFace(v_.flipped != turned ? GL_CW : GL_CCW);
             glBindVertexArray(b.vao);
             glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
             if (blended) glDisable(GL_BLEND), glDepthMask(GL_TRUE);
         }
     }
+    glDisable(GL_CULL_FACE);
+    glFrontFace(GL_CCW);
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
 }
@@ -1298,9 +1347,10 @@ void Renderer::box(const mat4& xf, const float color[4], float emission) {
     cube_->model.materials.clear();
 }
 
-void Renderer::mirror(GLuint tex, const mat4& xf, Round rd) {
+void Renderer::mirror(GLuint tex, const mat4& xf, Round rd, const float* rect) {
     if (shadowPass_) return;
     glUseProgram(mirrorProg_);
+    glUniform4f(glGetUniformLocation(mirrorProg_, "uRect"), rect ? rect[0] : -1, rect ? rect[1] : -1, rect ? rect[2] : 1, rect ? rect[3] : 1);
     glUniform4f(glGetUniformLocation(mirrorProg_, "uRound"), rd.w, rd.h, rd.r, float(rd.corners));
     setMat(mirrorProg_, "uViewProj", v_.proj * v_.view);
     setMat(mirrorProg_, "uModel", xf);

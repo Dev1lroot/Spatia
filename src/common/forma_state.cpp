@@ -229,6 +229,7 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
             for (int i = 0; i < 16; ++i) in.xf.m[i] = num(t[size_t(i)], in.xf.m[i]);
         in.hidden = at(ij, "hidden").is_boolean() && at(ij, "hidden").get<bool>();
         in.collides = !(at(ij, "collision").is_boolean() && !at(ij, "collision").get<bool>());
+        in.doubleSided = at(ij, "doubleSided").is_boolean() && at(ij, "doubleSided").get<bool>();
         const json& e = at(ij, "entity");
         if (e.is_object()) {
             in.entity.classname = str(at(e, "classname"));
@@ -335,7 +336,7 @@ std::vector<Material> drawMaterials(const std::vector<ModelMaterial>& in) {
     return out;
 }
 
-size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool solid, const std::function<const BakeChart*(Id face)>& chartOf) {
+size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool solid, const std::function<const BakeChart*(Id face)>& chartOf, bool doubleSided) {
     // its faces as Forma draws them (Animus' render/MeshDraw), turned Y up and put in batches by material
     const std::vector<Material> mats = drawMaterials(out.materials);
     MeshDrawSource src;
@@ -351,7 +352,7 @@ size_t appendFormaMesh(const Mesh& m, const Mat4& xf, int part, Model& out, bool
         if (fresh) {
             out.batches.emplace_back();
             ModelBatch& nb = out.batches.back();
-            nb.material = mat, nb.part = part, nb.solid = solid, nb.layer = layer, nb.lightmap = page;
+            nb.material = mat, nb.part = part, nb.solid = solid, nb.layer = layer, nb.lightmap = page, nb.doubleSided = doubleSided;
             nb.maskPage = maskPage, nb.maskColour = colour;
         }
         return out.batches[it->second];

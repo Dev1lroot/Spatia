@@ -37,19 +37,19 @@ bool staticLevel(const WorldEntities& ents, const Files& files, Model&& full, Mo
         };
     };
     appendFormaMesh(st.mesh, forma::Mat4(), -1, shown, true, chartsOf(forma::kNone, forma::kNone));
-    std::function<void(forma::Id, const forma::Mat4&, int, bool, forma::Id)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth, bool solid,
-                                                                                          forma::Id root) {
+    std::function<void(forma::Id, const forma::Mat4&, int, bool, forma::Id, bool)> place = [&](forma::Id inst, const forma::Mat4& outer, int depth, bool solid,
+                                                                                          forma::Id root, bool both) {
         const forma::Instance& in = st.instances[size_t(inst)];
         if (depth > 16 || !in.alive || in.hidden || partInstances.count(inst) || in.def < 0) return;
         const forma::Mat4 xf = outer * in.xf;
-        solid = solid && in.collides;
+        solid = solid && in.collides, both = both || in.doubleSided;
         if (root == forma::kNone) root = inst;
-        appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown, solid, chartsOf(root, inst));
+        appendFormaMesh(st.defs[size_t(in.def)].mesh, xf, -1, shown, solid, chartsOf(root, inst), both);
         for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-            if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1, solid, root);
+            if (st.instances[size_t(k)].parent == in.def) place(k, xf, depth + 1, solid, root, both);
     };
     for (forma::Id k = 0; k < forma::Id(st.instances.size()); ++k)
-        if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0, true, forma::kNone);
+        if (st.instances[size_t(k)].parent == forma::kNone) place(k, forma::Mat4(), 0, true, forma::kNone, false);
     if (files.count("world.json") && !placeWorldObjects(files, shown, error)) return false;
     return true;
 }

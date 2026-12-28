@@ -251,11 +251,15 @@ private:
     void castShadows(const View& v);   // the sun's shadow map for this frame (whatever the page shows)
     DrawState avatarState(const Avatar& a, const std::vector<mat4>* bones, const std::vector<float>* morphs) const;
     double paramsSavedAt_ = 0;
-    void renderMirrors(const View& v);
+    void renderMirrors(const View& v, PostFx* fx = nullptr);
     GLuint browserTexture(const Screen& sc);          // each mirror in sight: the view reflected in it, into its picture
     struct Target {
         GLuint fbo = 0, tex = 0, depth = 0;
         int w = 0, h = 0;
+        // (a mirror's: the part of the view it is of, its clip space back to the eye's view space, when last drawn)
+        float rect[4] = {-1, -1, 1, 1};
+        mat4 toView;
+        double at = -1;
     };
     std::map<uint64_t, Target> mirrorRT_;       // by mirror and eye (id * 4 + eye: 0, 1 VR's eyes, 2 a camera's lens)
     int eye_ = 0;

@@ -1478,6 +1478,43 @@ static void testRayPick() {
 }
 
 
+// one-sided unless flagged (Forma's Properties > Flags), and every triangle the way its normals say
+static void testSides() {
+    using json = nlohmann::json;
+    auto side = [](bool flag, bool mirrored) {
+        const json quad = json::parse(R"({"name": "Flag", "uid": "f", "vertices": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+            "faces": [{"outer": [0, 1, 2, 3], "normal": [0, 0, 1]}]})");
+        json in = {{"component", 0}};
+        in["transform"] = json::array({mirrored ? -1 : 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+        if (flag) in["doubleSided"] = true;
+        json j = {{"format", "Forma"}, {"version", 1}};
+        for (const char* k : {"vertices", "faces", "materials"}) j[k] = json::array();
+        j["components"] = json::array({quad}), j["instances"] = json::array({in});
+        const std::string text = j.dump();
+        Model m;
+        std::string error;
+        CHECK(loadModel(std::vector<uint8_t>(text.begin(), text.end()), m, error));
+        return m;
+    };
+    for (const bool mirrored : {false, true})
+        for (const bool flag : {false, true}) {
+            Model m = side(flag, mirrored);
+            CHECK(!m.batches.empty());
+            if (m.batches.empty()) continue;
+            for (const ModelBatch& b : m.batches) CHECK(b.doubleSided == flag);
+            faceOutward(m);
+            CHECK(faceOutward(m) == 0);   // (right after once)
+            for (ModelBatch& b : m.batches)
+                for (size_t t = 0; t + 2 < b.indices.size(); t += 3) {
+                    const float *p = b.verts[b.indices[t]].pos, *q = b.verts[b.indices[t + 1]].pos, *r = b.verts[b.indices[t + 2]].pos;
+                    CHECK(((q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2])) * b.verts[b.indices[t]].normal[1] > 0);
+                }
+            std::swap(m.batches[0].indices[1], m.batches[0].indices[2]);
+            CHECK(faceOutward(m) == 1);
+        }
+    std::printf("[ ok ] one-sided unless flagged\n");
+}
+
 static void testCollisionAndSpawns() {
     // a level from Forma: a component that doesn't collide (only seen: nothing stands on it), one that does; a spawn
     // point (where players come in, facing its target)
@@ -3353,6 +3390,7 @@ int main(int argc, char** argv) {
         T(testEase),
         T(testGameRules),
         T(testXrRuntimes),
+        T(testSides),
         T(testMagnet),
         T(testAvatarSeal),
         T(testAvatarStream),

@@ -32,7 +32,7 @@ void chunkModel(Model& m, float cell) {
             auto [it, fresh] = chunkOf.try_emplace(key, out.size());
             if (fresh) {
                 ModelBatch nb;
-                nb.material = b.material, nb.part = b.part, nb.solid = b.solid, nb.layer = b.layer, nb.shell = b.shell;
+                nb.material = b.material, nb.part = b.part, nb.solid = b.solid, nb.layer = b.layer, nb.shell = b.shell, nb.doubleSided = b.doubleSided;
                 nb.lightmap = b.lightmap, nb.farCut = b.farCut, nb.maskPage = b.maskPage, nb.maskColour = b.maskColour;
                 out.push_back(std::move(nb));
                 remap.emplace_back();
@@ -51,6 +51,23 @@ void chunkModel(Model& m, float cell) {
         }
     }
     m.batches = std::move(out);
+}
+
+size_t faceOutward(Model& m) {
+    size_t turned = 0;
+    for (ModelBatch& b : m.batches)
+        for (size_t t = 0; t + 2 < b.indices.size(); t += 3) {
+            const uint32_t i[3] = {b.indices[t], b.indices[t + 1], b.indices[t + 2]};
+            if (i[0] >= b.verts.size() || i[1] >= b.verts.size() || i[2] >= b.verts.size()) continue;
+            const ModelVertex *p = &b.verts[i[0]], *q = &b.verts[i[1]], *r = &b.verts[i[2]];
+            float e[3], f[3], n[3];
+            for (int k = 0; k < 3; ++k) e[k] = q->pos[k] - p->pos[k], f[k] = r->pos[k] - p->pos[k], n[k] = p->normal[k] + q->normal[k] + r->normal[k];
+            const float c[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+            const float d = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+            const float l = std::sqrt((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]));
+            if (d < -0.1f * l) std::swap(b.indices[t + 1], b.indices[t + 2]), ++turned;   // (nearly edge-on: smoothing's doing, left)
+        }
+    return turned;
 }
 
 } // namespace spatia

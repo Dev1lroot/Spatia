@@ -1125,6 +1125,7 @@ void applyAvatarJson(const std::string& text, const std::map<std::string, std::v
                     for (size_t i = 0; i < std::min<size_t>(4, v["color"].size()); ++i)
                         if (v["color"][i].is_number()) mt.color[i] = v["color"][i].get<float>();
                 if (v.contains("cutout")) mt.cutout = v["cutout"].is_boolean() && v["cutout"].get<bool>();
+                if (v.contains("doubleSided")) mt.doubleSided = v["doubleSided"].is_boolean() && v["doubleSided"].get<bool>();
                 if (v.contains("blend")) mt.blend = v["blend"].is_boolean() && v["blend"].get<bool>();
             }
         }

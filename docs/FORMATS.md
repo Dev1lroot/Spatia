@@ -30,13 +30,15 @@ script, and always read:
                  "front": { "material": 0, "uv": {...}, "axis": [...] }, "back": {...} }, ...],
   "paint":    [[vertex, material, weight], [vertex, material, weight, scale], ...],
   "components": [{ "name": "...", "uid": "...", "vertices": ..., "edges": ..., "faces": ..., "states": [...] }],
-  "instances":  [{ "component": 0, "parent": -1, "transform": [16 numbers], "hidden": false, "collision": false }] }
+  "instances":  [{ "component": 0, "parent": -1, "transform": [16 numbers], "hidden": false, "collision": false, "doubleSided": true }] }
 ```
 
 - A face's `material` is a number: the scene's material of that number (a `.forma` alone has none: drawn white).
 - `paint`: materials painted over the surface with the Material Brush, by vertex; surfaces (`surfaceOnly` materials)
   painted with the Surface Painter, at a density (`weight`) and a size (`scale`, times their own: 1 when left out).
 - `collision: false`: a component only seen, walked through.
+- `doubleSided: true`: a component whose faces are seen from behind too, and all inside it (Properties > Flags). Left out:
+  only from their fronts.
 - `baked: true`: a component Forma's Bake Materials made or remade (relief, strewn things, grass layers as faces). In
   a `.scena` its geometry is a `.forma` of its own (`"file": "parts/03-Landscape.forma"`): the body keeps its `name`,
   `uid`, `baked` and `file`; the part file holds the rest (`vertices`, `edges`, `faces`, `paint` ...). Readers put it

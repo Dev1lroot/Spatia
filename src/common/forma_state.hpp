@@ -25,7 +25,7 @@ forma::Material readFormaMaterial(const nlohmann::json& material);
 // (solid: walked on and into; chartOf: a face's baked-shadow chart, if the level is baked. Its faces as Forma shows
 // them: smoothed across soft and smooth edges, textured as Forma lays them, their painted layers over them)
 size_t appendFormaMesh(const forma::Mesh& mesh, const forma::Mat4& xf, int part, Model& out, bool solid = true,
-                       const std::function<const forma::BakeChart*(forma::Id face)>& chartOf = {});
+                       const std::function<const forma::BakeChart*(forma::Id face)>& chartOf = {}, bool doubleSided = false);
 // Forma's coordinates (Z up) to Spatia's (Y up), for a matrix: C * m (C: (x, y, z) -> (x, z, -y))
 void formaToSpatia(const forma::Mat4& m, float out[16]);
 

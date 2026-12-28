@@ -28,6 +28,7 @@ struct GpuModel {
         bool layer = false;           // a painted layer: drawn over the surface under it (ModelBatch::layer)
         bool shell = false;           // a layer over a surface (Forma's grass): casts no shadow (ModelBatch::shell)
         float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // its box in the model (what moves: its bones' reach unknown, never left out)
+        bool doubleSided = false;     // seen from behind too (ModelBatch::doubleSided)
         bool still = false;           // nothing in it moves: left out when its box is out of view
         float farCut = 0;             // detail: drawn only this near the eye, fading out before it (ModelBatch::farCut)
         int lightmap = -1;            // its baked shadows' page (GpuModel::lightmaps)
@@ -70,6 +71,10 @@ struct View {
     vec3 eye;
     int width = 0, height = 0;
     bool flipped = false;   // its triangles' winding turned round (a mirror's view, a view drawn upside down): faces' sides swap
+    // a mirror's: nothing nearer than its glass (n . p + d >= 0, the eye on the other side), the near plane laid on it
+    bool cut = false;
+    float plane[4] = {0, 0, 0, 0};
+    mat4 cutProj() const;   // (its projection so)
 };
 
 // rounded corners for a quad: its size (w x h, as drawn), the radius (the same units), which corners (1 bottom-left,
@@ -120,8 +125,9 @@ public:
         float normal[3] = {0, 0, 0};   // (painted on a wall: the way out of it, which it faces; none: it faces the eye)
     };
     void strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot = 0);   // (slots 2, 3: walls')
-    // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
-    void mirror(GLuint tex, const mat4& xf, Round rd = {});
+    // a mirror on a unit quad: tex is what its reflected view drew, left and right swapped, of this part of this view
+    // (rect: x0, y0, x1, y1 of its -1 .. 1)
+    void mirror(GLuint tex, const mat4& xf, Round rd = {}, const float* rect = nullptr);
     const View& view() const { return v_; }
     void setLights(const std::vector<ModelLight>& lights, const ModelSky& sky = {});   // (a level's: and its sun and sky)
     void addLights(const std::vector<ModelLight>& lights);   // (after the level's: avatars' own, this frame)
@@ -149,6 +155,7 @@ private:
     int boneTexRows_ = 0;
     float clip_[4] = {0, 0, 0, 0};
     bool clipOn_ = false;
+    mat4 raysProj_;   // (the view's projection as its pixels' rays go: not cut at a mirror's glass)
     GLuint overlayProg_ = 0, overlayVao_ = 0, overlayVbo_ = 0;
     GLuint strokeProg_ = 0, strokeVao_[4] = {}, strokeVbo_[4] = {}, strokeEbo_[4] = {};
     uint32_t strokeRev_[4] = {~0u, ~0u, ~0u, ~0u};

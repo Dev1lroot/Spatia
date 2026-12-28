@@ -8,5 +8,8 @@ namespace spatia {
 
 // cell: metres a chunk across (detail: half that, it is cut off nearer). Batches smaller than a chunk stay as they are.
 void chunkModel(Model& m, float cell = 32);
+// Each triangle's corners in the order its normals say (counter-clockwise from its front): a part placed mirrored, or a
+// file that didn't care, has them the other way round, and would be seen only from behind. Returns those turned.
+size_t faceOutward(Model& m);
 
 } // namespace spatia

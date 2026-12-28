@@ -1418,8 +1418,11 @@ void App::updateWorld(double dt) {
     }
     if (mirrorOnJoin_ && session.state() == Session::State::Joined && !loading.on) {   // (dev aid: a mirror before us, then turned to face it)
         placeScreen(ScreenKind::Mirror, false);
-        if (!localScreens.empty() && !std::getenv("SPATIA_SHOT_CLOSE")) localScreens.back().xf.pos.z -= 1.2f;   // (far enough to see all of us)
-        if (!localScreens.empty() && std::getenv("SPATIA_SHOT_CLOSE")) localScreens.back().xf.pos.z += 0.9f;
+        if (!localScreens.empty()) {   // (far enough to see all of us, or close)
+            Transform& at = localScreens.back().xf;
+            const vec3 away = qrot(at.rot, {0, 0, std::getenv("SPATIA_SHOT_CLOSE") ? float(std::atof(std::getenv("SPATIA_SHOT_CLOSE"))) : -1.0f});
+            at.pos.x += away.x, at.pos.y += away.y, at.pos.z += away.z;
+        }
         if (!localScreens.empty() && std::getenv("SPATIA_SHOT_BACK")) {   // (and another beside it, turned away: its back)
             Screen b = localScreens.back();
             placeScreen(ScreenKind::Mirror, false);
@@ -1961,7 +1964,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         const Renderer::Round glass{sc.w, sc.h, R, fr.below ? 4 | 8 : 1 | 2};   // (the corners away from the bar)
         if (sc.kind == ScreenKind::Mirror) {
             auto it = mirrorRT_.find(uint64_t(sc.id) * 4 + uint64_t(eye_));
-            renderer_.mirror(it != mirrorRT_.end() ? it->second.tex : 0, m, glass);
+            renderer_.mirror(it != mirrorRT_.end() && it->second.at == now ? it->second.tex : 0, m, glass, it != mirrorRT_.end() ? it->second.rect : nullptr);
         } else {
             renderer_.panel(browserTexture(sc), m, 1, glass);
         }
@@ -2135,52 +2138,116 @@ void App::drawPointers() {
     }
 }
 
-void App::renderMirrors(const View& view) {
-    for (const Screen& sc : allScreens()) {
+void App::renderMirrors(const View& view, PostFx* fx) {
+    if (fx) fx->mirrors.clear();
+    // those in view and before us, the biggest on screen first
+    struct Seen { const Screen* sc; float x0, y0, x1, y1; vec3 n, c; };
+    std::vector<Seen> seen;
+    const mat4 vp = view.proj * view.view;
+    const std::vector<Screen> screens = allScreens();
+    for (const Screen& sc : screens) {
         if (sc.kind != ScreenKind::Mirror) continue;
         const mat4 xf = transformMat(sc.xf);
         const vec3 c = xf.transformPoint({0, 0, 0}), n = normalize(xf.transformPoint({0, 0, 1}) - c);
-        const vec3 toEye = view.eye - c;
-        if (dot(toEye, n) <= 0.01f || length(toEye) > 25) continue;   // (behind it, or far)
-        // the view reflected in its plane (n . x = d)
-        const float d = dot(n, c);
-        mat4 R;
+        if (dot(view.eye - c, n) <= 0.01f || length(view.eye - c) > 25) continue;   // (behind it, or far)
+        // its glass on the screen: its corners, cut where it goes behind the eye
+        float clip[4][4];
+        const float q[4][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        for (int k = 0; k < 4; ++k) {
+            const vec3 p = xf.transformPoint({q[k][0] * sc.w, q[k][1] * sc.h, 0});
+            for (int r = 0; r < 4; ++r) clip[k][r] = vp(r, 0) * p.x + vp(r, 1) * p.y + vp(r, 2) * p.z + vp(r, 3);
+        }
+        Seen s{&sc, 1, 1, -1, -1, n, c};
+        auto add = [&](float x, float y, float w) {
+            s.x0 = std::min(s.x0, x / w), s.x1 = std::max(s.x1, x / w), s.y0 = std::min(s.y0, y / w), s.y1 = std::max(s.y1, y / w);
+        };
+        constexpr float W = 0.02f;
+        for (int k = 0; k < 4; ++k) {
+            const float *a = clip[k], *b = clip[(k + 1) % 4];
+            if (a[3] >= W) add(a[0], a[1], a[3]);
+            if ((a[3] >= W) != (b[3] >= W)) {
+                const float t = (W - a[3]) / (b[3] - a[3]);
+                add(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, W);
+            }
+        }
+        s.x0 = std::max(s.x0, -1.0f), s.y0 = std::max(s.y0, -1.0f), s.x1 = std::min(s.x1, 1.0f), s.y1 = std::min(s.y1, 1.0f);
+        if ((s.x1 - s.x0) * float(view.width) > 2 && (s.y1 - s.y0) * float(view.height) > 2) seen.push_back(s);
+    }
+    std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) { return (a.x1 - a.x0) * (a.y1 - a.y0) > (b.x1 - b.x0) * (b.y1 - b.y0); });
+    if (seen.size() > 3) seen.resize(3);
+    for (const Seen& s : seen) {
+        const Screen& sc = *s.sc;
+        const vec3 n = s.n;
+        const float d = dot(n, s.c);
+        mat4 R;   // the view reflected in its plane (n . x = d)
         R(0, 0) = 1 - 2 * n.x * n.x, R(0, 1) = -2 * n.x * n.y, R(0, 2) = -2 * n.x * n.z, R(0, 3) = 2 * d * n.x;
         R(1, 0) = -2 * n.y * n.x, R(1, 1) = 1 - 2 * n.y * n.y, R(1, 2) = -2 * n.y * n.z, R(1, 3) = 2 * d * n.y;
         R(2, 0) = -2 * n.z * n.x, R(2, 1) = -2 * n.z * n.y, R(2, 2) = 1 - 2 * n.z * n.z, R(2, 3) = 2 * d * n.z;
-        View mv = view;
-        mv.view = view.view * R;
-        mv.flipped = !view.flipped;
-        mv.eye = R.transformPoint(view.eye);
-        // its picture: as big as the view, at most 1600 wide
-        const float k = std::min(1.0f, 1600.0f / float(std::max(1, view.width))) * (drawn_.mirrorQuality == 0 ? 0.25f : drawn_.mirrorQuality == 1 ? 0.5f : 1.0f);
-        const int w = std::max(16, int(float(view.width) * k)), h = std::max(16, int(float(view.height) * k));
+        // its picture: the glass's part of the view, pixel for pixel (or fewer: Settings), kept a size while it does
+        const float k = drawn_.mirrorQuality == 0 ? 0.5f : drawn_.mirrorQuality == 1 ? 0.75f : 1.0f;
+        const float vw = float(view.width), vh = float(view.height);
+        const int px = int(std::floor((s.x0 * 0.5f + 0.5f) * vw)), py = int(std::floor((s.y0 * 0.5f + 0.5f) * vh));
+        const int nw = int(std::ceil((s.x1 * 0.5f + 0.5f) * vw)) - px, nh = int(std::ceil((s.y1 * 0.5f + 0.5f) * vh)) - py;
+        const int needW = std::max(16, int(std::ceil(float(nw) * k))), needH = std::max(16, int(std::ceil(float(nh) * k)));
         Target& t = mirrorRT_[uint64_t(sc.id) * 4 + uint64_t(eye_)];
-        if (t.w != w || t.h != h) {
-            if (!t.fbo) glGenFramebuffers(1, &t.fbo), glGenTextures(1, &t.tex), glGenRenderbuffers(1, &t.depth);
-            glBindTexture(GL_TEXTURE_2D, t.tex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glBindRenderbuffer(GL_RENDERBUFFER, t.depth);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        auto fits = [](int have, int need) { return have >= need && have <= need * 5 / 4 + 160; };
+        if (!fits(t.w, needW) || !fits(t.h, needH)) {
+            const int w = (needW + 127) / 64 * 64, h = (needH + 127) / 64 * 64;
+            if (!t.fbo) glGenFramebuffers(1, &t.fbo), glGenTextures(1, &t.tex), glGenTextures(1, &t.depth);
+            for (const bool depth : {false, true}) {
+                glBindTexture(GL_TEXTURE_2D, depth ? t.depth : t.tex);
+                glTexImage2D(GL_TEXTURE_2D, 0, depth ? GL_DEPTH_COMPONENT32F : GL_RGBA8, w, h, 0, depth ? GL_DEPTH_COMPONENT : GL_RGBA,
+                             depth ? GL_FLOAT : GL_UNSIGNED_BYTE, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, depth ? GL_NEAREST : GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, depth ? GL_NEAREST : GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depth);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t.depth, 0);
             t.w = w, t.h = h;
         }
+        t.at = now;
+        const float rx1 = float(px) + float(t.w) / k, ry1 = float(py) + float(t.h) / k;
+        t.rect[0] = float(px) / vw * 2 - 1, t.rect[1] = float(py) / vh * 2 - 1, t.rect[2] = rx1 / vw * 2 - 1, t.rect[3] = ry1 / vh * 2 - 1;
+        // the reflected view, left and right swapped (a view like any other then: every renderer draws it as it is), its
+        // projection the glass's part of this one's
+        mat4 swap, part;
+        swap(0, 0) = -1;
+        const float X0 = -t.rect[2], X1 = -t.rect[0];
+        part(0, 0) = 2 / (X1 - X0), part(0, 3) = -(X0 + X1) / (X1 - X0);
+        part(1, 1) = 2 / (t.rect[3] - t.rect[1]), part(1, 3) = -(t.rect[3] + t.rect[1]) / (t.rect[3] - t.rect[1]);
+        View mv = view;
+        mv.view = swap * view.view * R;
+        mv.proj = part * swap * view.proj * swap;
+        mv.eye = R.transformPoint(view.eye);
+        mv.width = t.w, mv.height = t.h;
+        mv.cut = true;   // (only what is before the glass)
+        mv.plane[0] = n.x, mv.plane[1] = n.y, mv.plane[2] = n.z, mv.plane[3] = -d + 0.002f;
+        t.toView = inverseMat(mv.cutProj());
         glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
-        glViewport(0, 0, w, h);
+        glViewport(0, 0, t.w, t.h);
         glClearColor(0.6f, 0.7f, 0.85f, 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        mv.width = w, mv.height = h;
-        const float plane[4] = {n.x, n.y, n.z, -d + 0.002f};   // (only what is before the glass)
-        renderer_.setClip(plane);
         drawScene(mv, false, true);
-        renderer_.setClip(nullptr);
+        if (fx) {
+            PostFx::Mirror m;
+            m.depth = t.depth, m.toView = t.toView;
+            m.quad = transformMat(sc.xf) * mat4::scale(vec3(sc.w, sc.h, 1));
+            std::copy(t.rect, t.rect + 4, m.rect);
+            fx->mirrors.push_back(m);
+        }
     }
+    for (auto it = mirrorRT_.begin(); it != mirrorRT_.end();) {   // (not looked at for a while: its pictures given back)
+        if (now - it->second.at < 5) {
+            ++it;
+            continue;
+        }
+        glDeleteFramebuffers(1, &it->second.fbo), glDeleteTextures(1, &it->second.tex), glDeleteTextures(1, &it->second.depth);
+        it = mirrorRT_.erase(it);
+    }
+    gpuMark("mirrors");
 }
 
 GLuint App::browserTexture(const Screen& sc) {
@@ -2630,7 +2697,6 @@ void App::frame(double dt) {
                     view.eye = eyeWorld.transformPoint({0, 0, 0});
                     view.width = eye.width, view.height = eye.height;
                     eye_ = e;
-                    renderMirrors(view);
                     int pw = 0, ph = 0;
                     // (the effects: into a picture first; each eye has its own, DLSS's history too)
                     waterView(post_[e], view.eye);
@@ -2638,6 +2704,9 @@ void App::frame(double dt) {
                     if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo), glViewport(0, 0, eye.width, eye.height);
                     View drawn = view;
                     if (fx) drawn.width = pw, drawn.height = ph, post_[e].jitter(drawn);
+                    renderMirrors(drawn, fx ? &post_[e] : nullptr);
+                    if (fx) post_[e].bind();
+                    else glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo), glViewport(0, 0, eye.width, eye.height);
                     levelRenderer_.sameMoment = e == 1;
                     drawScene(drawn, true);
                     levelRenderer_.sameMoment = false;
@@ -2701,7 +2770,7 @@ void App::frame(double dt) {
         castShadows(view);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fw, fh);
-        if (screen == Page::World) eye_ = 0, lastView_ = view, renderMirrors(view);
+        if (screen == Page::World) eye_ = 0, lastView_ = view;
         // the effects (AO, bloom, anti-aliasing): the world drawn into a picture first, then through them
         int pw = 0, ph = 0;
         waterView(post_[0], view.eye);
@@ -2709,6 +2778,9 @@ void App::frame(double dt) {
         if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
         if (fx) view.width = pw, view.height = ph, post_[0].jitter(view);
         if (screen == Page::World) {
+            renderMirrors(view, fx ? &post_[0] : nullptr);
+            if (fx) post_[0].bind();
+            else glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
             drawScene(view, true);
         }
         else if (screen == Page::Characters) {

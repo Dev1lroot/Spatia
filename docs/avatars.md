@@ -18,7 +18,7 @@ How to make an `.avatar` (and check it): [packaging.md](packaging.md).
 {
   "scale": 0.19,                                   // as Unity's import scale
   "rotate": [0, 0, 0],
-  "materials": { "Body": { "texture": "body.png", "emission": "glow.png", "cutout": false } },
+  "materials": { "Body": { "texture": "body.png", "emission": "glow.png", "cutout": false, "doubleSided": false } },
   "visemes": { "aa": "vrc.v_aa", "oh": "vrc.v_oh" },   // (found by name when left out)
   "blink": "vrc.blink",
   "bones": { "Bip001 Head": "Head" },                // humanoid names for bones not named so

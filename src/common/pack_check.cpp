@@ -100,7 +100,7 @@ bool checkModel(const Files& f, const json& j, const std::string& J, const std::
                 r.errors.push_back(w + ": must be an object");
                 continue;
             }
-            keys(v, w, {"texture", "emission", "color", "cutout", "blend"}, r);
+            keys(v, w, {"texture", "emission", "color", "cutout", "blend", "doubleSided"}, r);
             for (const char* t : {"texture", "emission"})
                 if (want(v, t, &json::is_string, "a file name", w, r)) checkPicture(f, v[t].get<std::string>(), w, r, used);
             if (v.contains("color") && !(v["color"].is_array() && v["color"].size() >= 3)) r.errors.push_back(w + ": \"color\" must be [r, g, b] or [r, g, b, a]");

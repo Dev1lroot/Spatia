@@ -1087,7 +1087,7 @@ void App::buildWindows() {
             pick("Texture filtering", {"Mipmaps", "2x anisotropic", "4x anisotropic", "8x anisotropic", "16x anisotropic"}, a,
                  "Pictures seen at an angle, far off: sharper with more");
             settings.anisotropy = an[size_t(a)];
-            pick("Mirror quality", {"Low (a quarter)", "Medium (half)", "Full"}, settings.mirrorQuality, "How sharp mirrors are: each mirror draws the world again");
+            pick("Mirror quality", {"Low (half)", "Medium", "Full"}, settings.mirrorQuality, "How sharp mirrors are: each mirror draws the world again");
             pick("Camera resolution", {"1280 x 720", "1920 x 1080", "2560 x 1440"}, settings.cameraRes,
                  "The camera prop's photos and videos (drawn with the same effects as your view)");
         }
