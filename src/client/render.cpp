@@ -9,7 +9,11 @@
 #include "core/Document.h"
 #include <iostream>
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <string_view>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 
 namespace spatia {
@@ -555,14 +559,19 @@ mat4 inverse(const mat4& a) {   // (general 4x4: the sky's ray from a view-proje
 } // namespace
 
 namespace {
-int texMax = 8192, texAniso = 8;
-}
-void setTextureQuality(int maxSize, int anisotropy) { texMax = std::max(64, maxSize), texAniso = std::clamp(anisotropy, 1, 16); }
+std::atomic<int> texMax{8192}, texAniso{8};
 
-GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat) {
+struct Picture {   // as the graphics card takes it: its blocks, else its pixels
+    int w = 0, h = 0;
     Image img;
-    if (!decodePng(file, img) || img.w <= 0) return 0;
-    while ((img.w > texMax || img.h > texMax) && img.w > 1 && img.h > 1) {   // (halved, each pixel the four it was)
+    std::vector<std::vector<uint8_t>> blocks;
+};
+Picture decodePicture(const std::vector<uint8_t>& file, int threads) {
+    Picture p;
+    Image img;
+    if (!decodePng(file, img) || img.w <= 0) return p;
+    const int most = texMax;
+    while ((img.w > most || img.h > most) && img.w > 1 && img.h > 1) {   // (halved, each pixel the four it was)
         Image h;
         h.w = img.w / 2, h.h = img.h / 2;
         h.rgba.resize(size_t(h.w) * size_t(h.h) * 4);
@@ -575,22 +584,76 @@ GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat) {
                 }
         img = std::move(h);
     }
+    p.w = img.w, p.h = img.h;
+#ifdef SPATIA_VULKAN
+    static const bool plain = std::getenv("SPATIA_PLAIN_TEXTURES") != nullptr;   // (dev aid: to compare)
+    if (!plain && vkgl::blockPictures() && img.w >= 64 && img.h >= 64) p.blocks = animus::compressPicture(img.rgba.data(), img.w, img.h, true, threads).levels;
+#else
+    (void)threads;
+#endif
+    if (p.blocks.empty()) p.img = std::move(img);
+    return p;
+}
+
+std::mutex aheadLock;
+std::vector<std::weak_ptr<PicturesAhead>> aheads;
+uint64_t pictureKey(const std::vector<uint8_t>& f) { return std::hash<std::string_view>()({reinterpret_cast<const char*>(f.data()), f.size()}) ^ (uint64_t(f.size()) << 40); }
+} // namespace
+struct PicturesAhead {
+    int max = 0;
+    std::unordered_map<uint64_t, Picture> pictures;
+};
+void setTextureQuality(int maxSize, int anisotropy) { texMax = std::max(64, maxSize), texAniso = std::clamp(anisotropy, 1, 16); }
+
+std::shared_ptr<PicturesAhead> decodeAhead(const Model& m) {
+    auto a = std::make_shared<PicturesAhead>();
+    a->max = texMax;
+    auto one = [&](const std::vector<uint8_t>& f) {
+        if (f.empty()) return;
+        const uint64_t k = pictureKey(f);
+        if (!a->pictures.count(k)) a->pictures[k] = decodePicture(f, 2);
+    };
+    for (const ModelMaterial& mt : m.materials) one(mt.texture), one(mt.emissionMap), one(mt.normalMap), one(mt.roughnessMap), one(mt.metallicMap), one(mt.occlusionMap);
+    for (const std::vector<uint8_t>& lm : m.lightmaps) one(lm);
+    std::lock_guard<std::mutex> l(aheadLock);
+    std::erase_if(aheads, [](const auto& w) { return w.expired(); });
+    aheads.push_back(a);
+    return a;
+}
+
+GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat) {
+    std::shared_ptr<PicturesAhead> from;
+    const Picture* pic = nullptr;
+    Picture now;
+    {
+        std::lock_guard<std::mutex> l(aheadLock);
+        const uint64_t k = aheads.empty() ? 0 : pictureKey(file);
+        for (const auto& w : aheads)
+            if (auto a = w.lock(); a && !pic && a->max == texMax)
+                if (auto it = a->pictures.find(k); it != a->pictures.end()) pic = &it->second, from = a;
+    }
+    if (!pic) now = decodePicture(file, 0), pic = &now;
+    if (pic->w <= 0) return 0;
     GLuint t = 0;
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     bool small = false;
 #ifdef SPATIA_VULKAN
-    static const bool plain = std::getenv("SPATIA_PLAIN_TEXTURES") != nullptr;   // (dev aid: to compare)
-    if (!plain && vkgl::blockPictures() && img.w >= 64 && img.h >= 64) small = vkgl::blockPicture(t, img.w, img.h, animus::compressPicture(img.rgba.data(), img.w, img.h).levels);
+    if (!pic->blocks.empty()) small = vkgl::blockPicture(t, pic->w, pic->h, pic->blocks);
+    if (!small && pic->img.rgba.empty()) {   // (no room for it as blocks: plain, then)
+        static thread_local Image again;
+        if (!decodePng(file, again)) again = Image();
+        now.img = std::move(again), now.w = now.img.w, now.h = now.img.h, now.blocks.clear(), pic = &now;
+    }
 #endif
-    if (!small) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.w, img.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+    if (!small && pic->w > 0) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, pic->w, pic->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic->img.rgba.data());
         glGenerateMipmap(GL_TEXTURE_2D);
     }
     if (texAniso > 1) {
         float most = 1;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &most);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, std::min(float(texAniso), most));
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, std::min(float(texAniso.load()), most));
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -747,8 +810,36 @@ GLuint Renderer::program(const std::string& surface) {
     return programs_[surface] = p;
 }
 
+namespace {
+constexpr int MORPH_WIDTH = 4096;   // (vertices a row)
+uint16_t halfOf(float f) {   // (offsets in metres: to a thousandth of themselves; the tiniest are none)
+    if (!(std::fabs(f) >= 6.2e-5f)) return 0;
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    const uint32_t sign = (u >> 16) & 0x8000;
+    u = (u & 0x7fffffff) + 0x1000;   // (rounded)
+    if (u >= 0x47800000) return uint16_t(sign | 0x7bff);
+    return uint16_t(sign | ((u - 0x38000000) >> 13));
+}
+} // namespace
+
+void packMorphs(Model& m) {
+    for (ModelBatch& b : m.batches) {
+        if (b.morphs.empty() || b.verts.empty() || !b.morphTexels.empty()) continue;
+        const size_t nv = b.verts.size(), w = std::min(nv, size_t(MORPH_WIDTH)), each = (nv + w - 1) / w * w * 4;
+        b.morphTexels.assign(each * b.morphs.size(), 0);
+        for (size_t k = 0; k < b.morphs.size(); ++k) {
+            const float* d = b.morphs[k].delta.data();
+            uint16_t* to = b.morphTexels.data() + k * each;
+            for (size_t v = 0; v < nv; ++v)
+                for (int c = 0; c < 3; ++c) to[v * 4 + size_t(c)] = halfOf(d[v * 3 + size_t(c)]);
+        }
+    }
+}
+
 std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> sharing) {
     faceOutward(m);   // (only fronts are drawn)
+    packMorphs(m);
     auto g = std::make_shared<GpuModel>();
     if (sharing && sharing->textures.size() == m.materials.size()) {   // (its textures: the other's)
         g->textures = sharing->textures, g->emissionMaps = sharing->emissionMaps, g->pbrMaps = sharing->pbrMaps, g->lightmaps = sharing->lightmaps, g->ownsTextures = false;
@@ -853,20 +944,13 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         // its morphs' offsets: one texture, a block of rows each
         if (!b.morphs.empty()) {
             const int nv = int(b.verts.size());
-            gb.morphWidth = std::min(nv, 4096);
+            gb.morphWidth = std::min(nv, MORPH_WIDTH);
             const int rowsEach = (nv + gb.morphWidth - 1) / gb.morphWidth;
             gb.morphRows = rowsEach * int(b.morphs.size());
-            std::vector<float> px(size_t(gb.morphWidth) * size_t(gb.morphRows) * 4, 0.0f);
-            for (size_t k = 0; k < b.morphs.size(); ++k) {
-                gb.morphRow[b.morphs[k].morph] = int(k) * rowsEach;
-                for (int v = 0; v < nv; ++v) {
-                    const size_t at = (size_t(k) * size_t(rowsEach) * size_t(gb.morphWidth) + size_t(v)) * 4;
-                    std::copy(&b.morphs[k].delta[size_t(v) * 3], &b.morphs[k].delta[size_t(v) * 3] + 3, &px[at]);
-                }
-            }
+            for (size_t k = 0; k < b.morphs.size(); ++k) gb.morphRow[b.morphs[k].morph] = int(k) * rowsEach;
             glGenTextures(1, &gb.morphTex);
             glBindTexture(GL_TEXTURE_2D, gb.morphTex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, gb.morphWidth, gb.morphRows, 0, GL_RGBA, GL_FLOAT, px.data());
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, gb.morphWidth, gb.morphRows, 0, GL_RGBA, GL_HALF_FLOAT, b.morphTexels.data());
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
@@ -875,6 +959,7 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
         std::vector<std::array<float, 6>>().swap(b.maskVerts);
         std::vector<uint32_t>().swap(b.indices);
         b.morphs.clear();
+        std::vector<uint16_t>().swap(b.morphTexels);
     }
     m.batches.clear();
     for (ModelMaterial& mt : m.materials) dropPictures(mt);
@@ -1363,7 +1448,7 @@ void Renderer::mirror(GLuint tex, const mat4& xf, Round rd, const float* rect) {
     glBindVertexArray(0);
 }
 
-void Renderer::overlay(const std::vector<vec3>& tris, const float color[4]) {
+void Renderer::overlay(const std::vector<vec3>& tris, const float color[4], bool light) {
     if (shadowPass_ || !overlayProg_ || tris.size() < 3) return;
     if (!overlayVao_) {
         glGenVertexArrays(1, &overlayVao_);
@@ -1379,10 +1464,10 @@ void Renderer::overlay(const std::vector<vec3>& tris, const float color[4]) {
     glUseProgram(overlayProg_);
     setMat(overlayProg_, "uViewProj", v_.proj * v_.view);
     glUniform4f(glGetUniformLocation(overlayProg_, "uColor"), color[0], color[1], color[2], color[3]);
-    glDisable(GL_DEPTH_TEST);
+    if (!light) glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, light ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(overlayVao_);
     glDrawArrays(GL_TRIANGLES, 0, GLsizei(tris.size() / 3 * 3));
     glBindVertexArray(0);

@@ -33,7 +33,7 @@ void App::cancelLoading() {
 
 void App::updateLoading() {
     Loading L;
-    const std::string ours = startingSingle_ ? "Starting singleplayer" : "Creating the instance";
+    const std::string ours = startingHome_ || home_ ? "Going home" : startingSingle_ ? "Starting singleplayer" : "Creating the instance";
     // our own instance's host, starting
     if (hostStarting_.valid()) {
         if (hostStarting_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
@@ -48,10 +48,14 @@ void App::updateLoading() {
             status = "can't host: " + err;
             startingHost_.reset();
             loading = {};
-            goHome();
+            const bool wasHome = startingHome_;
+            startingHome_ = false;
+            if (wasHome) toStart();
+            else goHome();
             return;
         }
         host = std::move(startingHost_);
+        home_ = startingHome_, startingHome_ = false, homeDir_ = home_ ? startingKeep_ : "", homeScreensRead_ = false;
         host->log = [this](const std::string& s) {
             std::cout << "[host] " << s << "\n";
             chatLog.push_back("* " + s);

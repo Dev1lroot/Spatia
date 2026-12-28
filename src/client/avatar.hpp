@@ -74,6 +74,9 @@ public:
     std::vector<uint8_t> params() const;
     void setParams(const std::vector<uint8_t>& b);
     void setToggle(size_t i, bool on);          // (one of a group: the others off)
+    // where the index finger of a hand (0 left, 1 right) ends, as posed (bones()), and the way it points; false: this
+    // avatar has no such finger
+    bool fingertip(const std::vector<mat4>& bones, int side, vec3& tip, vec3& dir) const;
     bool humanoidBody() const { return hb[H_UPPER_ARM_L] >= 0 && hb[H_LOWER_ARM_L] >= 0 && hb[H_HAND_L] >= 0; }
     AvatarConfig config;                        // (its toggles and sliders as now set)
     std::shared_ptr<AvatarScript> script;       // its own scripts (avatar.json), if it has any

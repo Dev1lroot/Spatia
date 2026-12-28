@@ -55,6 +55,12 @@ public:
     size_t spawnCount() const { return spawns_.empty() ? 1 : spawns_.size(); }
     const std::vector<ModelSpawn>& spawnPoints() const { return spawns_; }   // (the level's, if it has them and no "spawn" overrides them)
     std::string name;
+    // the window an entity opens for whoever presses it (world.json "menus", by its targetname): "" none
+    std::string menuOf(int entity) const {
+        if (entity < 0 || entity >= int(ents_.entities.size())) return "";
+        auto it = menus_.find(ents_.entities[size_t(entity)].props.targetname);
+        return it == menus_.end() ? "" : it->second;
+    }
     // the entities: posed as the host says (a mesh that changed shape drawn again)
     void pose(Renderer& r, int entity, const EntityPose& p);
     // the entity a ray meets first within reach (-1: none), by the triangles it is drawn with (not its box); usable:
@@ -108,6 +114,7 @@ private:
     bool asProp_ = false;
     // the moving parts
     WorldEntities ents_;
+    std::map<std::string, std::string> menus_;
     bool formaOk_ = false;   // (ents_.state is the level: read from a Forma file)
     uint64_t formaRev_ = 0, shapeRev_ = 0, levelId_ = 0;
     ModelSky sky_;

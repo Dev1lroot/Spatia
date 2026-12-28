@@ -29,7 +29,7 @@ const App::PropTraits& App::propTraits(const std::string& hash) {
     std::vector<uint8_t> forma;
     std::vector<std::pair<std::string, std::string>> scripts;
     PropTraits t;
-    if (readProp(bytes, cfg, forma, scripts)) t = {cfg.grab, cfg.magnet, cfg.wand};
+    if (readProp(bytes, cfg, forma, scripts)) t = {cfg.grab, cfg.magnet, cfg.wand, cfg.mop};
     return propTraits_[hash] = t;
 }
 
@@ -42,11 +42,12 @@ int App::magnetHand() {
 
 // a tool in that hand with a beam of its own (its hand's laser gives way to it, but over a window)
 bool App::ownBeam(int hand) {
+    if (hand == 1 && editorPoints()) return true;
     if (!held_[hand]) return false;
     auto it = session.props.find(held_[hand]);
     if (it == session.props.end()) return false;
     const PropTraits& t = propTraits(it->second.hash);
-    return t.magnet || t.wand;
+    return t.magnet || t.wand || t.mop;
 }
 
 // where a magnet pulls from and to: VR its poles, along it; the desktop the eye, and where it looks

@@ -40,7 +40,6 @@ namespace spatia {
 namespace {
 constexpr float PI = 3.14159265f;
 constexpr float EDIT_REACH = 3;          // (metres each way from our feet: 6 m across)
-constexpr float PEN_TIP = 0.07f;         // (VR: the select pen's tip, ahead of the hand)
 constexpr float ERASE_VR = 0.02f, ERASE_ANGLE = 0.014f;   // (the eraser takes the edge this near the tip; aside of the ray)
 constexpr size_t MAX_SHAPE_TRIS = 60000; // (a model with more: not edited)
 constexpr size_t MERGE_TRIS = 6000;      // (a model of triangles with no more: its flat faces made whole)
@@ -437,8 +436,8 @@ void App::updateEditor(double) {
         const Pose p = localPose();
         if (inVr() && vr_) {
             P.vr = true;
-            P.o = vrRayO_[1], P.d = vrRayD_[1];
-            P.tip = v(p.handPos[1]) + qrot(p.handRot[1], {0, 0, -1}) * PEN_TIP;
+            editorFinger(P.o, P.d);
+            P.tip = P.o + P.d * FINGER_BEAM;
             const bool onUi = vrLaserAt_[1] == Laser::Ui;
             P.down = vr_->hands[1].trigger && !holdingWith(1) && (E.downWas || !onUi) && !isOpen("emotions");
         } else {
@@ -670,7 +669,7 @@ void App::updateEditor(double) {
     case EditTool::PushPull: {
         if (P.press && !E.pushProp) {
             const Hit h = P.vr ? [&] {   // (VR: the face the tip is on, else what the ray meets)
-                Hit near = pointAt(P.tip + qrot(localPose().handRot[1], {0, 0, 1}) * 0.03f, qrot(localPose().handRot[1], {0, 0, -1}), 0.08f);
+                Hit near = pointAt(P.tip - P.d * 0.03f, P.d, 0.08f);
                 return near.id ? near : pointAt(P.o, P.d, 12);
             }()
                                  : pointAt(P.o, P.d, 12);
@@ -1114,6 +1113,17 @@ void App::editSave() {
 }
 
 // ---- drawn: what may be edited (its edges, faint), what is selected (lit), the tool's handles and lines ----
+bool App::editorPoints() const { return editorOn && ed_ && ed_->tool != EditTool::None && inVr() && !held_[1]; }
+
+void App::editorFinger(vec3& tip, vec3& dir) {
+    const Pose p = localPose();
+    const mat4 hand = transformMat({p.handPos[1], p.handRot[1], 1});
+    dir = qrot(p.handRot[1], {0, 0, -1});
+    if (!fingerKnown_) return void(tip = v(p.handPos[1]) + dir * 0.05f);
+    tip = hand.transformPoint(fingerAt_);
+    if (!vr_->hands[1].fingersTracked) dir = normalize(hand.transformPoint(fingerAt_ + fingerDir_) - tip);   // (a tracked finger bends as it pinches: the hand's way)
+}
+
 void App::drawEditor() {
     if (!editorOn || !ed_ || cameraPass_) return;
     EditorState& E = *ed_;
@@ -1139,12 +1149,20 @@ void App::drawEditor() {
     renderer_.overlay(litFaces, faceC);
     renderer_.overlay(faint, faintC);
     renderer_.overlay(lit, litC);
-    // VR: the pen in hand (a select pen's tip, a drawing pen's point)
+    // VR: the beam out of the index finger, a point at its end (what draws)
     if (inVr() && E.tool != EditTool::None) {
-        const Pose p = localPose();
-        const vec3 tip = v(p.handPos[1]) + qrot(p.handRot[1], {0, 0, -1}) * PEN_TIP;
-        const float c[4] = {0.25f, 0.55f, 1, 1};
-        renderer_.box(mat4::translate(tip) * mat4::scale(0.012f), c, 0.6f);
+        vec3 o, d;
+        editorFinger(o, d);
+        const vec3 z = d;
+        vec3 x = cross(std::fabs(z.y) > 0.9f ? vec3(1, 0, 0) : vec3(0, 1, 0), z);
+        x = normalize(x);
+        const vec3 y = cross(z, x), mid = o + d * (FINGER_BEAM / 2);
+        mat4 m;
+        m.m[0] = x.x, m.m[1] = x.y, m.m[2] = x.z, m.m[4] = y.x, m.m[5] = y.y, m.m[6] = y.z, m.m[8] = z.x, m.m[9] = z.y, m.m[10] = z.z;
+        m.m[12] = mid.x, m.m[13] = mid.y, m.m[14] = mid.z;
+        const float c[4] = {0.25f, 0.55f, 1, 1}, tipC[4] = {0.75f, 0.9f, 1, 1};
+        renderer_.box(m * mat4::scale(vec3(0.0025f, 0.0025f, FINGER_BEAM)), c, 0.9f);
+        renderer_.box(mat4::translate(o + d * FINGER_BEAM) * mat4::scale(0.007f), tipC, 0.9f);
     }
     // Scale: the selection's box, its corners as handles
     if (E.tool == EditTool::Scale && !E.sel.empty()) {

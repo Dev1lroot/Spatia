@@ -6,6 +6,8 @@
 #include <cstring>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -165,6 +167,7 @@ std::string freeId(const std::string& name) {
 } // namespace
 
 std::string Character::file() const { return charsDir() + "/" + id + ".character"; }
+std::string Character::homeDir() const { return dataDir() + "/homes/" + uuid; }   // (by its signature: a renamed one's too)
 std::string Character::dir() const { return charsDir() + "/.open/" + id; }
 std::string Character::avatarPath() const {
     std::error_code ec;
@@ -443,6 +446,7 @@ bool remove(const Character& c) {
     std::error_code ec;
     if (c.id.empty() || c.id.find('/') != std::string::npos || c.id.find("..") != std::string::npos) return false;
     fs::remove_all(c.dir(), ec);
+    if (c.uuid.size() == 36 && c.uuid.find_first_not_of("0123456789abcdef-") == std::string::npos) fs::remove_all(c.homeDir(), ec);
     return fs::remove(c.file(), ec);
 }
 
@@ -631,11 +635,16 @@ bool has(const std::string& hash) {
 }
 std::string put(const std::vector<uint8_t>& bytes) {
     const std::string h = sha256Hex(bytes);
-    if (!has(h)) {
-        ensureDir(cacheDir() + "/assets");
-        writeFileBytes(path(h), bytes);
-    }
+    putAs(h, bytes);
     return h;
+}
+void putAs(const std::string& h, const std::vector<uint8_t>& bytes) {
+    if (has(h)) return;
+    ensureDir(cacheDir() + "/assets");
+    static std::atomic<unsigned> n{0};   // (whole when it has its name: read on other threads, by other games)
+    const std::string part = path(h) + "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id()) % 100000) + "-" + std::to_string(n++) + ".part";
+    std::error_code ec;
+    if (!writeFileBytes(part, bytes) || !replaceFile(part, path(h))) fs::remove(part, ec);
 }
 bool get(const std::string& hash, std::vector<uint8_t>& out) {
     if (!validHash(hash) || !readFileBytes(path(hash), out)) return false;

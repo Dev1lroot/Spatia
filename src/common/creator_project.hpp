@@ -59,6 +59,10 @@ struct Project {
     bool setIcon(const std::string& list, const std::string& name, const std::string& diskPath, std::string& error);
     std::string iconOf(const std::string& list, const std::string& name) const;   // ("" none)
 
+    // its picture for the menus (the manifest's "preview"): a PNG or JPEG from disk (4 MB at most); "" taken off
+    bool setPreview(const std::string& diskPath, std::string& error);
+    std::string previewFile() const;               // ("" none: the game draws one)
+
     std::vector<uint8_t> bytes() const { return writeZip(files); }   // (unsigned)
     PackReport check() const { return checkPackage(bytes()); }
     // written to `to` (else path), signed with characterFile's key if one is given; the check of what was written

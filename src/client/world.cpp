@@ -2,6 +2,7 @@
 #include "common/model_lod.hpp"
 #include "client/avatar.hpp"
 #include "common/archive.hpp"
+#include "common/pack_check.hpp"
 #include "common/forma_state.hpp"
 #include "common/level_shape.hpp"
 #include <nlohmann/json.hpp>
@@ -29,6 +30,7 @@ mat4 placed(const forma::Mat4& xf) {   // a Forma placement, for a mesh already 
 } // namespace
 
 void World::flat() {
+    menus_.clear();
     gpu_.reset();
     pending_ = Model();
     loaded_ = false;
@@ -109,6 +111,10 @@ bool World::level(Renderer& r, const std::vector<uint8_t>& bytes, std::string& e
         if (auto w = files.find("world.json"); w != files.end()) wj = nlohmann::json::parse(w->second.begin(), w->second.end(), nullptr, false);
     }
     if (wj.is_object() && wj.contains("name") && wj["name"].is_string()) name = wj["name"].get<std::string>();
+    if (wj.is_object() && wj.contains("menus") && wj["menus"].is_object())
+        for (const auto& [part, menu] : wj["menus"].items())
+            if (menu.is_string() && menus_.size() < 64 && std::find(worldMenus().begin(), worldMenus().end(), menu.get<std::string>()) != worldMenus().end())
+                menus_[part] = menu.get<std::string>();
     std::string eerr;
     Model shown;
     const bool formaRead = ents_.load(levelForma, eerr, !asProp);   // (a level's materials whole: Animus draws it)

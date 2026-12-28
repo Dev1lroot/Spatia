@@ -1,7 +1,7 @@
 // spatia: the game.
 //   --vr                 in a headset (OpenXR: SteamVR, Monado ...); --vr-sim: VR's drawing without one
 //   --opengl             OpenGL instead of Vulkan
-//   --no-intro           straight to the characters
+//   --no-intro           straight to who is playing
 //   --character NAME     as this character (made if there is none of that name)
 //   --avatar FILE        (with --character) give it this avatar: .forma, .fbx, .obj, .gltf, .glb or a package
 //   --single [--level F] a singleplayer game (the flat world, or the level F.forma)

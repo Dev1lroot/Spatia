@@ -97,6 +97,7 @@ struct ModelBatch {
     std::vector<ModelVertex> verts;
     std::vector<uint32_t> indices;     // three a triangle
     std::vector<ModelMorphDelta> morphs;
+    std::vector<uint16_t> morphTexels; // (made ready for the graphics card: the renderer's packMorphs)
     // (a mask layer's) by vertex: its texel from its tiles' box (2), the box's run of the index: first, across,
     // down (3), and its material's slot + 4 x the slots of those up to it, as bits (1) (core/PaintMask.h)
     std::vector<std::array<float, 6>> maskVerts;

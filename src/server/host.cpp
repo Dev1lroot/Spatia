@@ -197,6 +197,7 @@ bool Host::setLevel(const std::string& path, std::string& error) {
 }
 
 void Host::stop() {
+    keepTick(0, true);
     for (auto& p : peers_)
         if (p->conn && p->conn->isOpen()) {
             Writer w;
@@ -319,6 +320,7 @@ void Host::leave(Peer& p) {
 void Host::tick(double now) {
     if (!running()) return;
     accept(now);
+    keepTick(now);
     std::vector<Packet> in;
     for (size_t i = 0; i < peers_.size(); ++i) {
         Peer& p = *peers_[i];
@@ -761,6 +763,7 @@ void Host::onAuth(Peer& p, Reader& r, double now) {
         sendWorldPoses(&p, all);
     }
     sizeAvatar(p, true);   // (their height, to them and everyone)
+    if (!adminUuid_.empty() && p.uuid == adminUuid_) bringKept(p);
     if (log) log(p.name + " joined from " + p.address + " (" + p.uuid + ")");
 }
 
@@ -885,8 +888,22 @@ void Host::onStrokeErase(Peer& p, Reader& r) {
     const uint16_t n = r.u16();
     if (!r.ok || n > 4096) return;
     auto pr = props_.find(pen);
-    if (pr == props_.end() || !pr->second.cfg.pen || pr->second.holder != p.id || !abilitiesOf(p.uuid).interact) return;
+    if (pr == props_.end() || pr->second.holder != p.id || !abilitiesOf(p.uuid).interact) return;
     std::vector<uint32_t> gone;
+    if (pr->second.cfg.mop) {   // a mop: their own lines, whatever pen drew them (the admin: anyone's), within its reach
+        const V3 at = p.pose.headPos;
+        for (int i = 0; i < n && r.ok && !all; ++i) {
+            const uint32_t id = r.u32();
+            auto it = strokes_.find(id);
+            if (!r.ok || it == strokes_.end() || (it->second.author != p.id && p.uuid != adminUuid_)) continue;
+            for (const V3& q : it->second.pts) {
+                const float dx = q.x - at.x, dy = q.y - at.y, dz = q.z - at.z;
+                if (dx * dx + dy * dy + dz * dz < (MOP_REACH + 3) * (MOP_REACH + 3)) { gone.push_back(id); break; }
+            }
+        }
+        return eraseStrokes(gone);
+    }
+    if (!pr->second.cfg.pen) return;
     if (all) {   // every stroke drawn with this pen (the admin's: every stroke there is)
         for (const auto& [id, s] : strokes_)
             if (s.pen == pen || p.uuid == adminUuid_) gone.push_back(id);

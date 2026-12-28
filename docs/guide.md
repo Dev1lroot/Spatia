@@ -6,28 +6,31 @@ content see [avatars.md](avatars.md) and [packaging.md](packaging.md).
 ## How it goes
 
 1. **Intro.** The Dev1lroot Software logo glitches up out of the dark, as in Strata.
-2. **The main menu.** What to do is at the left (**Create a world**, **Load a world**, **Join someone**, **Settings**,
-   **Quit**); beside it your characters stand in a circle, and the one in front is who you play as. Left and Right (or
-   the arrow keys; VR: the right stick) turn it, and so does a click on a name along the bottom; the last one you played
-   as is in front when the game starts. Under the one in front, **Avatar** changes how it looks and **Edit** its name.
-   One place in the circle is always **New Character**: **Import** (a `.character` file) or **Create new** (a nickname,
-   then an avatar from the avatar browser). A character has:
+2. **Who is playing.** A black screen with one window: choose a user from the list (the last one is chosen already) and
+   **Go in**, or make a **New user** (a name is enough) or bring one in from a `.character` file. **This user** renames,
+   exports or deletes the chosen one. A user (a character) has:
    - a **name**;
-   - an **avatar**: any rigged model, as an `.avatar` (none: the default avatar);
+   - an **avatar**: any rigged model, as an `.avatar` (none: the robot, which everyone starts as);
    - a **signature**: an Ed25519 key made with the character that is never sent to any host (Strata's identity). A
      player is their signature, so the same name with another key is another player, and bans hold whatever name
      they come back under.
 
    Each character is one file, `~/.local/share/spatia/characters/<name>.character`: a zip of its manifest
    (`character.json`: its name and settings), its key, its avatar and a seal (the key's signature over the rest, so
-   a changed file is refused on import). **Edit > Export character** copies it out, to keep it or play it on another
+   a changed file is refused on import). **This user > Export** copies it out, to keep it or play it on another
    machine; it holds the key, so **never give it to anyone**: whoever has it can be you on every host. Characters kept as folders before are made into
    files the first time the game starts (the folders go to `characters/.old/`).
-3. **The avatar browser** is a grid of turning 3D previews: the default avatar, the character's own, and your
+3. **Home.** You come in at home: a room of your own, on your computer alone. What you point at and press (E; VR: the
+   trigger) opens things: the **closet** your avatars, the **door** Host and Play; the **mirror** shows you. Models,
+   mirrors, browsers and pens' lines you put there are there the next time. **Menu > World > Change** makes another
+   world your home (each keeps its own things), and **Open it** (also at the door) lets others visit, on your network or by
+   your address: what they place isn't kept. It is all in `~/.local/share/spatia/homes/`, and goes when you delete the user.
+4. **The avatar browser** is a grid of pictures: the robot, your user's own avatar, and your
    avatars (`~/.local/share/spatia/avatars/`) with those the game comes with. It has a search bar and **Import**
    (an `.avatar`, checked; or any model, packed into one), and for the one chosen **Delete** and **Export**.
-4. **Playing.**
-   - **Create a world**: its name, port and password, then a world from the world browser (a grid of previews: the
+   Pictures of avatars and worlds are the maker's own, or drawn once and kept (`cache/previews/`).
+5. **Playing.** At the door, or Menu > Play. Leaving a world brings you home.
+   - **Create a world**: its name, port and password, then a world from the world browser (a grid of pictures: the
      flat world, your `.world`s, the game's), then **Start Instance**. It is kept for Load Instance.
    - **Load a world**: an instance made before, started again as it was left (its limits and world too).
    - **Join someone** by address and port, or pick one from the LAN list.
@@ -52,6 +55,10 @@ An avatar can be any rigged model. Spatia recognises its bones by their usual na
 `assets/avatars/sample/` is a small sample: a Forma model, `avatar.json` and a script. The build packs every folder
 in `assets/avatars` into an `.avatar`. See [docs/avatars.md](avatars.md).
 
+While someone's avatar is still coming they stand there as the robot, in a light that winds about them; the ring at
+their feet fills as it downloads. When it is ready the light goes up and out and they are themselves. Yours does the
+same in a mirror. Avatars and models are read behind the game, so nobody's coming in stops the picture.
+
 ## Packages: .avatar, .prop and .world
 
 Avatars, props and worlds travel as zip packages:
@@ -73,7 +80,7 @@ world. `assets/worlds/test` is a test world; see [docs/packaging.md](packaging.m
 Esc (VR: the left lower button) opens the menu: **Avatar** (change it from the avatar browser, or its settings),
 **Players** (who is here: mute, block; for the one hosting, what each may do, kick and ban), **World** (about it;
 Placed: your models, mirrors and browsers; for its admin, World settings and Change the world), **Settings**,
-**Chat**, **Quit**. Placing things is in the quick panel (Q): Place.
+**Play** (Host and Play), **Chat**, and **Home** (at home: **Leave**, to choose who plays). Placing things is in the quick panel (Q): Place.
 
 **The quick panel** (Q; VR: the right lower button) is a ring over the view with four ways: **Emote** (up), **Toggle**
 (right), **Pose** (down; P opens it there) and **Place** (left). Emote, Toggle and Pose open a ring of
@@ -88,11 +95,14 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 **Place** in the quick panel is a ring of its own: **Tools** (up), **Models** (right), **Editor** (down) and
 **Primitives** (left).
 
-- **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera, the **Phys Wand** or the **Magnet**, put up before you.
+- **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera, the **Phys Wand**, the **Magnet** or the **Mop**, put up before you.
   Holding the wand, its window floats beside you: a mass, **Gravity** (it falls, rolls, bounces and is knocked
   about), **Collision** (without gravity: fixed, solid; the others land on it and players walk against it),
   **Friction** and **Bounce**. Point the wand at a model (desktop: look at it) and pull the trigger (click) to give
   it those. Only where the host lets you (off by default), and only to what you could move.
+  Holding the **Mop**, point it (up to 6 m) at a model, mirror, browser or painted line: it shows red if you may take it
+  away, and the trigger (a click) does. Held down it wipes lines. You take away your own things; the host, anyone's.
+  What came with the world stays.
   Holding the **Magnet**, point it at something out of reach (a pen on the floor, up to 15 m off; near enough will do) and
   hold the trigger (click): it flies to you and hangs before the magnet. The right stick (the wheel) moves it farther
   or nearer; let go and it drops, or flies on as you swung it; your other hand can take it off the magnet. It takes
@@ -107,8 +117,9 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 - **Editor** switches the editor on and off (only where the host lets you: off by default). While it is
   on, its window floats beside you (VR: low on the left, following when you turn well away; the desktop: hold Alt
   to use it with the mouse). It edits only your own props within 3 m of you (a square 6 m across), never the
-  world: their edges show faintly, and what is selected is lit blue. Its tools:
-  - **Select**: VR, a pen in your right hand; touch a shape with its tip (or point at it) and pull the trigger to
+  world: their edges show faintly, and what is selected is lit blue. In VR every tool is your right index finger, with a
+  10 cm beam out of it: the beam's end is what draws, so your hand is never in the way. Its tools:
+  - **Select**: touch a shape with the beam's end (or point at it) and pull the trigger to
     select it, again to deselect it (the desktop: click what you look at). Click Select again to put it away.
   - **Scale** (with something selected): a box round the selection; take a corner and move it, let go to scale
     the selection along each axis. Click Scale again to leave it.
@@ -371,6 +382,6 @@ and the hips bob; on the desktop the arms swing too.
 | a held camera | click: a photo; hold: record; right click: turn it round | the holding hand's trigger: a photo; hold: record |
 | a held phys wand | click: give what you look at the window's physics | trigger: give what it points at the window's physics |
 | a held magnet | hold the click: what you look at comes; the wheel: farther, nearer | hold the trigger: what it points at comes; the stick: farther, nearer |
+| a held mop | click: take away what you look at, if it is yours (the host: anyone's); held: wipe lines | trigger: the same, where the mop points |
 | a held 3D pen | click: draw (on the wall you look at, within reach); hold right: rub out (3 quick: all); click the palette: a colour; drag its bar: move it | trigger: draw (its back on a line: rub out; 3 quick: all); the tip on the palette: a colour; a ray on its bar, trigger held: move it |
 | level the view (lying down, reclining) | | hold the right thumbstick pressed 1 s (the left one: put it back) |
-| the main menu's characters | Left / Right | right stick |

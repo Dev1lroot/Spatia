@@ -13,6 +13,7 @@
 // won't load, a script with an error (each script is compiled and run a few steps) is an error; what is odd but
 // works (a key not known, a file put in but never used) a warning.
 #include "common/archive.hpp"
+#include "engine/image.hpp"
 #include <string>
 #include <vector>
 
@@ -38,5 +39,10 @@ PackReport buildProp(const std::string& source, std::vector<uint8_t>& out);
 // a file a model names (a texture), found on disk near the model: beside it, in a textures folder, a little way up
 // ("" not found)
 std::string findBeside(const std::string& name, const std::string& modelPath);
+// a package's own picture for the menus (its manifest's "preview": a PNG or JPEG in it); false: it has none
+constexpr size_t MAX_PREVIEW_BYTES = 4u << 20;
+bool packagePicture(const std::vector<uint8_t>& bytes, Image& out);
+// what a world's parts may open for whoever presses them (world.json "menus": an entity's targetname -> one of these)
+const std::vector<std::string>& worldMenus();
 
 } // namespace spatia

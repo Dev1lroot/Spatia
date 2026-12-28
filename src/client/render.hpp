@@ -113,7 +113,7 @@ public:
     void board(const mat4& xf, const float color[4], Round rd = {});
     // triangles (three points each, in the world) in one flat colour, see-through, over everything drawn (no depth
     // test): a poser's bones and its handles
-    void overlay(const std::vector<vec3>& tris, const float color[4]);
+    void overlay(const std::vector<vec3>& tris, const float color[4], bool light = false);   // (light: added to what is there, behind what is before it)
     // pens' lines: flat ribbons turned to face the eye (made so in the vertex shader: 2 vertices a point, 2 triangles
     // a piece), round dots at their ends; unlit, the colour chosen as it is. A vertex: its point on the line, the
     // line's way there (0: a dot, square to the eye), its corner (across -1 .. 1, along: a dot's -1 .. 1, else 0), half
@@ -180,6 +180,11 @@ private:
     void bindShadow(GLuint prog, int unit);
 };
 
+// a model's pictures decoded (and made into blocks, where the graphics card reads them) ahead, on any thread: while
+// what this gives back is held, textureFromBytes takes them from it, and has only to hand them to the graphics card
+struct PicturesAhead;
+void packMorphs(Model& m);   // its morphs' offsets as the graphics card takes them (upload does it if it wasn't done): on any thread
+std::shared_ptr<PicturesAhead> decodeAhead(const Model& m);
 GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat = true);   // (0: not a picture)
 // textures made from now on: at most this big (halved till they fit), filtered at an angle this much (1 .. 16)
 void setTextureQuality(int maxSize, int anisotropy);

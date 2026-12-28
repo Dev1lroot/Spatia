@@ -1,0 +1,25 @@
+{
+  "name": "Home",
+  "author": "Dev1lroot",
+  "description": "Your own room. The closet has your avatars, the door leads out to the worlds. What you put in it stays.",
+  "menus": {
+    "Closet": "avatars",
+    "Door": "play"
+  },
+  "screens": [
+    {
+      "kind": "mirror",
+      "position": [
+        -3.17,
+        -0.95,
+        1.12
+      ],
+      "turn": 90,
+      "width": 1.15,
+      "height": 2.0,
+      "locked": true
+    }
+  ],
+  "preview": "preview.jpg",
+  "level": "world.scena"
+}

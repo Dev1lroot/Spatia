@@ -89,6 +89,7 @@ void Session::tick(double now) {
         state_ = State::Closed;
         return;
     }
+    pollDownloads();
     pollSealed();
     // our models, a piece at a time
     while (!uploads_.empty() && conn_->queuedBytes() < SEND_WINDOW) {
@@ -328,6 +329,7 @@ void Session::handle(const Packet& pk, double now) {
         auto it = downloads_.find(h);
         if (!r.ok || it == downloads_.end()) break;
         Download& d = it->second;
+        if (d.checking.valid()) break;
         if (offset != d.data.size() || total > (128u << 20) || offset + data.size() > total) {
             downloads_.erase(it);
             break;
@@ -335,15 +337,15 @@ void Session::handle(const Packet& pk, double now) {
         d.total = total;
         d.data.insert(d.data.end(), data.begin(), data.end());
         if (d.data.size() < total) break;
-        std::vector<uint8_t> bytes = std::move(d.data);
-        downloads_.erase(it);
-        if (sha256Hex(bytes) != h) break;   // (not what it was named: never kept)
-        if (seal::isSealed(bytes)) {   // (a protected avatar: never on the disk, not even sealed)
-            openSealed(h, bytes);
-            break;
-        }
-        assets::put(bytes);
-        if (onAsset) onAsset(h);
+        d.checking = std::async(std::launch::async, [h, bytes = std::move(d.data)]() mutable {
+            Download::Checked c;
+            if (sha256Hex(bytes) != h) return c;   // (not what it was named: never kept)
+            c.ok = true, c.sealed = seal::isSealed(bytes);
+            if (c.sealed) c.bytes = std::move(bytes);   // (a protected avatar: never on the disk, not even sealed)
+            else assets::putAs(h, bytes);
+            return c;
+        });
+        d.data.clear();
         break;
     }
     case Msg::AssetMissing: {
@@ -911,6 +913,18 @@ void Session::worldTouch(int entity, bool on) {
     conn_->send(Msg::WorldTouch, w);
 }
 
+void Session::pollDownloads() {
+    for (auto it = downloads_.begin(); it != downloads_.end();) {
+        std::future<Download::Checked>& f = it->second.checking;
+        if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++it; continue; }
+        const std::string h = it->first;
+        const Download::Checked c = f.get();
+        it = downloads_.erase(it);
+        if (c.sealed) openSealed(h, c.bytes);
+        else if (c.ok && onAsset) onAsset(h);
+    }
+}
+
 bool Session::want(const std::string& hash) {
     if (hash.empty() || assets::has(hash)) return true;
     if (!assets::validHash(hash) || missing_.count(hash) || !conn_) return false;
@@ -928,6 +942,7 @@ float Session::progress(const std::string& hash) const {
     if (hash.empty() || assets::has(hash)) return 1;
     auto it = downloads_.find(hash);
     if (it == downloads_.end() || it->second.total == 0) return 0;
+    if (it->second.checking.valid()) return 0.99f;
     return float(it->second.data.size()) / float(it->second.total);
 }
 

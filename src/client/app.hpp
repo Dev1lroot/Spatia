@@ -2,11 +2,10 @@
 // The game: the window (Vulkan underneath, or OpenGL), the Dev1lroot Software intro, the characters, hosting or
 // joining, and being in the world, on the desktop or in a headset.
 //
-//   intro -> the characters: a circle of them (Left / Right turn it), each standing in its avatar with its name over
-//     it, Play and Edit under it; one place in the circle is always "New Character" (Import Character, or Create new
-//     Character: a nickname, then an avatar from the avatar browser's grid)
-//   Play -> Create Instance (a name, a port, a password, then a world from the world browser) | Load Instance |
-//     Join Instance | Settings | Quit
+//   intro -> the start: black, one window: who is playing (chosen, made, brought in from a .character)
+//   -> home: that player's own world, on their computer (App::goHome): a room with a mirror, a closet (pressed: the
+//     avatars) and a door (pressed: Host and Play: create an instance, load one, join someone, open the home to
+//     others). What they put in it stays
 //   in the world: Esc (desktop) or the left controller's lower button (VR) opens the menu: Avatar (change it, its
 //     settings), Place (props, models, mirrors, browsers, photos, the camera), World (about it; the admin's settings,
 //     another world, kick and ban), Settings, Chat, Quit. Q (VR: the right lower button) the quick panel: a ring,
@@ -125,15 +124,24 @@ public:
     std::string status;                   // the menu's message line
     double now = 0;
 
-    enum class Page { Characters, World };   // (the main menu: the characters' circle, what to do beside it)
-    Page screen = Page::Characters;
+    enum class Page { Start, World };   // (the start: black, who is playing; then always in a world: home, or another)
+    Page screen = Page::Start;
     Window& window(const std::string& id, const std::string& title, float w, float h);   // made the first time
     void openWindow(const std::string& id);
     void closeWindow(const std::string& id);
     void closeAll();
     bool isOpen(const std::string& id) const;
     void selectCharacter(const Character& c);   // who we play as
-    void goHome(const std::string& characterId = "");   // the main menu, its circle turned to this one ("": ours, the last)
+    void toStart(const std::string& characterId = "");   // the start screen, this one chosen ("": ours, the last)
+    // home: each character's own world, on this computer alone (or opened to others: open), changed as they like: what
+    // they put in it is there the next time (Host::keepIn). Which world it is: ours (assets/worlds/home.world), or one
+    // they chose
+    void goHome(bool open = false);
+    bool atHome() const { return home_ && screen == Page::World; }
+    bool homeOpen() const { return home_ && !singleplayer_; }
+    std::string homeWorld() const;
+    void setHomeWorld(const std::string& path);
+    void pressEntity(int entity);               // (a world's part pressed: the host told, the window it opens opened)
     void loadMyAvatar();                        // me's avatar read again (and, in the world, offered to the host)
     bool changeWorld(const std::string& path);
     // the world's game rules (common/game_rules) shown to its host, to confirm or correct: then `then` with what they
@@ -146,26 +154,20 @@ public:
     } rulesAsked_;  // (the host's: the world everyone is in)
     void saveInstance();                        // what this instance is now (its limits, its world), kept
     std::string instanceId;                     // (the instance we host, as it is kept)
-    // the circle: where it is turned to (counting on past its ends), and where it shows now (on its way there)
-    int ringPos = 0;
-    float ringShown = 0;
-    int ringIndex() const;
-    // how wide the main menu's left side is, of a window (or VR's panel) this wide: the circle is in the middle of the rest
-    static float menuSide(float w) { return std::clamp(w * 0.27f, 250.0f, 360.0f); }
-    float nameAt() const { return nameAt_; }   // (how far down the screen the front one's head is: its name over it)                      // the character in front (chars.size(): "New Character")
-    void spin(int by);
+    std::string startPick;                      // (the start screen's: the character chosen, by id)
     // a file chosen: the system's dialog where there is one, else the game's own browser
     void chooseFile(const std::string& title, const std::string& dir, std::vector<std::string> kinds, std::function<void(const std::string&)> done);
     void chooseSave(const std::string& title, const std::string& dir, const std::string& name, std::vector<std::string> kinds,
                     std::function<void(const std::string&)> done);
     bool dialogOpen() const { return dialog_.busy(); }
-    // previews (previews.cpp): a model file's picture (0 while it is read, or if it can't be); turning: drawn each frame
-    GLuint preview(const std::string& path, bool turning = false);
-    std::string previewError(const std::string& path);
-    Avatar* previewAvatar(const std::string& path);   // ("" the default avatar) null while it comes
-    bool startHost(const HostConfig& hc, bool singleplayer);
+    // previews (previews.cpp): a file's picture, its own or drawn once and kept (0 while it comes, or if it can't be);
+    // world: seen from its spawn point. "" the default avatar
+    GLuint preview(const std::string& path, bool world = false);
+    std::string previewError(const std::string& path, bool world = false);
+    bool startHost(const HostConfig& hc, bool singleplayer, const std::string& keepIn = "");   // (keepIn: our home, kept there)
+    void disconnect();                          // (out of the world we are in, to nowhere yet)
     bool join(const std::string& host, uint16_t port, const std::string& password);
-    void leave(const std::string& why = "");
+    void leave(const std::string& why = "");    // (home; from there, or with no one chosen, the start screen)
     void placeProp(const std::string& path, float scale);
     void placePropBytes(const std::vector<uint8_t>& bytes, float scale, const std::string& what);   // (a prop made here: a photo, the camera)
     // a photo to place (Place > Photo: its window, ours alone): the picture chosen, shown before it goes up for everyone
@@ -222,23 +224,26 @@ public:
     uint32_t pointedProp = 0;             // (the desktop's: the prop looked at)
 
 private:
+    struct PreviewRead {
+        std::string error;
+        Image picture;                 // (kept from before, or the package's own)
+        std::shared_ptr<Model> model;  // (else: to be drawn)
+        std::vector<uint8_t> bytes;
+    };
     struct Preview {
         std::string path;
-        std::future<std::pair<std::string, std::shared_ptr<Model>>> loading;
-        std::shared_ptr<GpuModel> gpu;
-        Avatar avatar;
-        bool rigged = false, drawn = false, wanted = false, needed = false, turning = false;
-        GLuint fbo = 0, tex = 0, depth = 0;
+        bool world = false, wanted = false;
+        std::future<PreviewRead> loading;
+        GLuint tex = 0;
         double usedAt = 0;
         std::string error;
     };
     std::map<std::string, std::unique_ptr<Preview>> previews_;
-    Preview* previewEntry(const std::string& path);
-    void updatePreviews();     // (each frame, before the windows: those asked for drawn)
-    void drawPreview(Preview& p);
+    std::map<std::string, std::pair<std::string, double>> previewKeys_;
+    Preview* previewEntry(const std::string& path, bool world);
+    void updatePreviews();     // (each frame, before the windows: those asked for read, or drawn once)
+    void drawPreview(Preview& p, const std::string& key, PreviewRead& got);
     void dropPreviews();
-    void drawCharacters(const View& v);   // the circle
-    float nameAt_ = 0.12f;
     FileDialog dialog_;
     std::function<void(const std::string&)> dialogDone_;
     bool initWindow();
@@ -289,7 +294,7 @@ private:
     // the phys wand (prop.json "wand": true; client/wand.cpp): held, what it points at given the physics in its window
     bool isWand(const std::string& hash);
     // the Magnet (prop.json "magnet": true; client/magnet.cpp): held, what it points at comes to it
-    struct PropTraits { bool grab = true, magnet = false, wand = false; };
+    struct PropTraits { bool grab = true, magnet = false, wand = false, mop = false; };
     const PropTraits& propTraits(const std::string& hash);
     int magnetHand();                     // (the hand holding one, -1 none)
     bool ownBeam(int hand);               // (a tool in it with a beam of its own)
@@ -298,6 +303,21 @@ private:
     void updateMagnet(double dt);
     void drawMagnet();
     void dropMagnet();
+    // the Mop (prop.json "mop": true; client/mop.cpp): held, it takes away what we placed (the host: anyone's)
+    int mopHand();
+    void mopRay(int hand, vec3& o, vec3& d);
+    void updateMop();
+    void drawMop();
+    struct MopAim {
+        vec3 o, d;
+        float t = 0;
+        uint32_t prop = 0, screen = 0;
+        bool ours = false;
+        std::vector<uint32_t> lines;
+    } mopAim_;
+    std::string placing_, placedOf_;   // (the line "placing ...", and the model it waits for)
+    bool mopWas_ = false, mopShot_ = false;
+    double mopSentAt_ = 0;
     std::map<std::string, PropTraits> propTraits_;
     uint32_t magnetProp_ = 0, magnetAim_ = 0;   // (what it holds; what it would take)
     float magnetDist_ = 0, magnetKeep_ = 0, magnetPulled_ = 0;
@@ -505,6 +525,13 @@ public:
     void editUnion(), editSplit(), editUndo(), editRedo(), editSave();
     std::string editHint() const;   // (what the tool in hand does: under its buttons)
     std::shared_ptr<EditorState> ed_;
+    // VR: the editor's tool is the right index finger, and a beam FINGER_BEAM long out of it: its end draws, so the hand
+    // is never in the way. (Where the avatar has no such finger: the hand.) Kept in the hand's own frame, as last posed
+    static constexpr float FINGER_BEAM = 0.10f;
+    bool editorPoints() const;
+    void editorFinger(vec3& tip, vec3& dir);
+    vec3 fingerAt_, fingerDir_;
+    bool fingerKnown_ = false;
     // (an edit: each prop replaced by its new shape, in its own frame, an empty one only taken away; a new shape put
     // up where xf says; the selected shapes in the first one's frame)
     void editReplace(const std::vector<std::pair<uint32_t, forma::Mesh>>& made, const std::string& what);
@@ -603,7 +630,41 @@ private:
     Avatar defaultAvatar_, myAvatar_;
     // avatars' heights: each model kept as made, and a copy scaled to each height it is shown at (shared by all who
     // are shown at that height)
-    std::map<std::string, Model> madeModels_;                     // by hash ("" the default, "me" mine)
+    // models read behind the game (their pictures decoded too), so that nobody's coming in or placing something stops
+    // the picture: by hash ("me": ours). A small one is read at once
+    struct ModelRead {
+        Model model;
+        std::string error;
+        std::shared_ptr<PicturesAhead> pictures;
+    };
+    std::map<std::string, std::future<ModelRead>> reading_;
+    std::vector<std::future<ModelRead>> unwanted_;   // (no longer asked for: let finish)
+    static ModelRead readModel(const std::vector<uint8_t>& bytes);
+    enum class Read { No, Coming, Here };
+    Read readBehind(const std::string& key, const std::function<bool(std::vector<uint8_t>&)>& bytes, ModelRead& out);   // (bytes: called on the thread)
+    void dropReading(const std::string& key);
+    // a copy at a height, made behind the game too
+    std::map<std::string, std::future<Model>> scaling_;
+    std::vector<std::future<Model>> unscaled_;       // (no longer asked for: let finish)
+    void dropScaling(const std::function<bool(const std::string&)>& which);
+    bool mineShown() const { return !myReading_ && myShownKey_ == (madeModels_.count("me") ? "me" : ""); }
+    std::string myShownKey_ = "?";                   // (which of madeModels_ my avatar is a copy of now)
+    // while a player's avatar comes they stand here as the robot, in a light that turns about them (client/aura.cpp)
+    struct Aura {
+        double since = 0, doneAt = -1;               // (doneAt: theirs is here; the light goes up and out)
+        float progress = 0;
+    };
+    std::map<uint32_t, Aura> auras_;                 // (by their id; 0: mine, seen in mirrors)
+    void setAura(uint32_t id, bool coming, float progress);
+    void drawAura(uint32_t id, const V3& feet, float tall);
+    std::map<uint32_t, std::string> shownKeys_;      // (each player's, by their id)
+    void takeMyAvatar();
+    void wearMine(ModelRead* got);
+    bool myReading_ = false;                         // (mine is being read: what I wore is shown till then)
+    std::string myAvatarOf_;                         // (whose, by id)
+    double uploadedAt_ = -1;                         // (one model a frame to the graphics card)
+    std::map<std::string, std::shared_ptr<PicturesAhead>> madePictures_;   // (madeModels_' until they are on the graphics card)
+    std::map<std::string, std::shared_ptr<const Model>> madeModels_;                     // by hash ("" the default, "me" mine)
     std::map<std::string, std::shared_ptr<GpuModel>> scaledModels_;
     std::shared_ptr<GpuModel> avatarAt(const std::string& key, float cm);   // (nullptr: not here yet)
     float madeCm(const std::string& key) const;
@@ -671,6 +732,13 @@ private:
     const GpuModel* iconsOf_ = nullptr;   // (the model they are of: another, and they are made again)
     // whether the windows open let the game go on (only the quick panel: the desktop's keys walk on)
     bool quickOnly() const;
+    bool home_ = false, startingHome_ = false;
+    std::string homeDir_, startingKeep_, homeScreens_;   // (where home's things are; our own screens in it as last kept)
+    bool homeScreensRead_ = false;
+    double homeKeptAt_ = 0;
+    void keepLocalScreens();
+    void bringLocalScreens();
+    void addLocalScreen(Screen s);
     bool singleplayer_ = false, openMenuOnJoin_ = false, mirrorOnJoin_ = false, browserShot_ = false, pressed_ = false, picked_ = false;
     friend struct Callbacks;
 };

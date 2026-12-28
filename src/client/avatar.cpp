@@ -349,6 +349,20 @@ V3 Avatar::posedEye(const std::vector<mat4>& bs) const {
     return {e.x, e.y, e.z};
 }
 
+bool Avatar::fingertip(const std::vector<mat4>& bs, int side, vec3& tip, vec3& dir) const {
+    int joint[3], n = 0;   // (those it has, from the knuckle out)
+    for (int seg = 0; seg < 3; ++seg)
+        if (const int b = hb[fingerBone(side, 1, seg)]; b >= 0 && size_t(b) < bs.size() && size_t(b) < rest_.size()) joint[n++] = b;
+    if (n < 2) return false;
+    auto at = [&](int b) { return bs[size_t(b)].transformPoint(rest_[size_t(b)].transformPoint({0, 0, 0})); };
+    const vec3 a = at(joint[n - 2]), b = at(joint[n - 1]), ab = b - a;
+    const float len = length(ab);
+    if (!(len > 1e-4f) || !std::isfinite(len)) return false;
+    dir = ab * (1 / len);
+    tip = b + ab * (n == 3 ? 0.9f : 0.6f);   // (its last bone has no end of its own: about as long as the one before)
+    return true;
+}
+
 std::vector<mat4> Avatar::bones(const Pose& p, float dt) const {
     std::vector<mat4> out;
     if (!gpu) return out;

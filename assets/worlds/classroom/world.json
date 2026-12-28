@@ -44,9 +44,10 @@
       "turn": 90
     }
   ],
-  "level": "world.scena",
   "rules": {
     "pens": true,
     "note": "The blackboard is for the class: everyone needs a Paint Brush."
-  }
+  },
+  "preview": "preview.jpg",
+  "level": "world.scena"
 }

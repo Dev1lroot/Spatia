@@ -3212,6 +3212,184 @@ static void testMagnet() {
     fs::remove_all(dir, ec);
 }
 
+// a player's home: what they place, draw and put up in it there again the next time; a guest's things not
+static void testKeep() {
+    const std::string dir = (fs::temp_directory_path() / ("spatia-keep-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    const std::string home = a->homeDir() + "/own";
+    const std::vector<uint8_t> thing = boxForma(0.1, 0.1, 0.1), theirs = boxForma(0.12, 0.1, 0.1);
+    auto idOf = [](Session& s, const std::vector<uint8_t>& bytes) {
+        const std::string h = sha256Hex(bytes);
+        for (const auto& [id, pr] : s.props)
+            if (pr.hash == h) return id;
+        return 0u;
+    };
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    // each time: the player in, and what they do there
+    auto visit = [&](const std::function<void(Host&, Session&)>& f) {
+        Host host;
+        host.keepIn(home);
+        CHECK(host.start(cfg, err, "127.0.0.1"));
+        Session sa;
+        CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err));
+        host.setAdmin(a->uuid);
+        CHECK(pump(host, {&sa}, [&] { return sa.state() == Session::State::Joined; }));
+        f(host, sa);
+        host.stop();
+    };
+    visit([&](Host& host, Session& sa) {
+        Session sb;
+        CHECK(sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+        CHECK(pump(host, {&sa, &sb}, [&] { return sb.state() == Session::State::Joined; }));
+        Transform at;
+        at.pos = {1, 0.5f, -2}, at.scale = 1.5f;
+        sa.placeProp(thing, at);
+        sb.placeProp(theirs, at);
+        Transform penAt;
+        penAt.pos = {0, 1.2f, -0.4f};
+        sa.placeProp(penProp(), penAt);
+        uint32_t pen = 0;
+        CHECK(pump(host, {&sa, &sb}, [&] { return idOf(sa, thing) && idOf(sa, theirs) && (pen = idOf(sa, penProp())); }));
+        sa.moveProp(pen, penAt, 2);
+        CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[pen].holder == sa.myId; }));
+        sa.drawStroke(pen, 1, 0xff0000ffu, 0.01f, {{0, 1.2f, -0.5f}, {0.1f, 1.2f, -0.5f}});
+        Screen sc;
+        sc.kind = ScreenKind::Browser, sc.xf.pos = {2, 1, 0}, sc.w = 1.6f, sc.h = 0.9f, sc.url = "https://example.org/", sc.shared = true;
+        sa.placeScreen(sc);
+        CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 1 && sb.screens.size() == 1; }));
+        sa.moveProp(pen, penAt, 0);
+        CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[pen].holder == 0; }));
+    });
+    CHECK(fs::exists(home + "/things.json") && fs::exists(home + "/models/" + sha256Hex(thing)) && !fs::exists(home + "/models/" + sha256Hex(theirs)));
+    std::error_code ec;
+    fs::remove(assets::path(sha256Hex(thing)), ec);   // (the shared cache may be emptied: home has its own copy)
+    visit([&](Host& host, Session& sa) {
+        CHECK(pump(host, {&sa}, [&] { return sa.props.size() == 2 && sa.strokes.size() == 1 && sa.screens.size() == 1; }));
+        const uint32_t id = idOf(sa, thing);
+        CHECK(id && sa.props[id].owner == sa.myId && std::fabs(sa.props[id].xf.pos.z + 2) < 1e-3f && std::fabs(sa.props[id].xf.scale - 1.5f) < 1e-3f);
+        CHECK(sa.strokes.begin()->second.pts.size() == 2 && sa.strokes.begin()->second.author == sa.myId && sa.screens.begin()->second.url == "https://example.org/");
+        sa.removeProp(id);
+        CHECK(pump(host, {&sa}, [&] { return sa.props.size() == 1; }));
+    });
+    CHECK(!fs::exists(home + "/models/" + sha256Hex(thing)));   // (taken away: gone the next time too)
+    // the character's file changed (its folder made again): home stands
+    CHECK(writeFileBytes(a->dir() + "/stamp", {'x'}));
+    CHECK(characters::list().size() == 2 && fs::exists(home + "/things.json"));
+    // left before what was kept came back: it stands
+    {
+        Host host;
+        host.keepIn(home);
+        CHECK(host.start(cfg, err, "127.0.0.1"));
+        host.stop();
+    }
+    visit([&](Host& host, Session& sa) { CHECK(pump(host, {&sa}, [&] { return sa.props.size() == 1 && sa.strokes.size() == 1; })); });
+    // spoilt: set aside, never written over; nonsense in it: left out
+    CHECK(writeFileBytes(home + "/things.json", {'{', 'x'}));
+    visit([&](Host& host, Session& sa) { CHECK(!pump(host, {&sa}, [&] { return !sa.props.empty(); }, 0.3)); });
+    CHECK(fs::exists(home + "/things.spoilt.json"));
+    const std::string odd = R"({"props": [5, {"model": "../../etc/passwd", "at": [0,0,0,0,0,0,1,1]}, {"model": 3}], "strokes": [{"pen": 99, "points": [0,0,0]}, {"pen": -1}, 7], "screens": [{"kind": "door"}, null], "more": 1})";
+    CHECK(writeFileBytes(home + "/things.json", std::vector<uint8_t>(odd.begin(), odd.end())));
+    visit([&](Host& host, Session& sa) { CHECK(!pump(host, {&sa}, [&] { return !sa.props.empty() || !sa.strokes.empty(); }, 0.3)); });
+    CHECK(characters::remove(*a) && !fs::exists(a->homeDir()));   // (deleted: its home with it)
+    fs::remove_all(dir, ec);
+}
+
+// the Mop: it takes away our own lines whatever pen drew them, the host's player's anyone's, and only when held
+static void testMop() {
+    const std::string dir = (fs::temp_directory_path() / ("spatia-mop-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err));
+    CHECK(pump(host, {&sa}, [&] { return sa.state() == Session::State::Joined; }));
+    host.setAdmin(sa.myUuid);
+    CHECK(sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.state() == Session::State::Joined; }));
+    Pose p;
+    p.headPos = {0, 1.7f, 0};
+    sa.sendPose(p), sb.sendPose(p);
+    Transform at;
+    at.pos = {0, 1.2f, -0.4f};
+    auto owned = [](Session& s, const std::vector<uint8_t>& bytes, uint32_t by) {
+        for (const auto& [id, pr] : s.props)
+            if (pr.hash == sha256Hex(bytes) && pr.owner == by) return id;
+        return 0u;
+    };
+    uint32_t pa = 0, pb = 0, ma = 0, mb = 0;
+    sa.placeProp(penProp(), at), sb.placeProp(penProp(), at), sa.placeProp(mopProp(), at), sb.placeProp(mopProp(), at);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        return (pa = owned(sb, penProp(), sa.myId)) && (pb = owned(sb, penProp(), sb.myId)) && (ma = owned(sb, mopProp(), sa.myId)) && (mb = owned(sb, mopProp(), sb.myId)) && sa.props.size() == 4;
+    }));
+    sa.moveProp(pa, at, 1), sb.moveProp(pb, at, 1), sa.moveProp(ma, at, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props[pa].holder && sa.props[pb].holder && sa.props[ma].holder; }));
+    for (uint32_t k = 1; k <= 2; ++k) {
+        sa.drawStroke(pa, k, 0xffffffffu, 0.01f, {{0, 1.2f, -0.5f}});
+        sb.drawStroke(pb, k, 0xffffffffu, 0.01f, {{0.1f, 1.2f, -0.5f}});
+    }
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.strokes.size() == 4 && sb.strokes.size() == 4; }));
+    std::vector<uint32_t> ofA, ofB;
+    for (const auto& [id, s] : sa.strokes) (s.author == sa.myId ? ofA : ofB).push_back(id);
+    CHECK(ofA.size() == 2 && ofB.size() == 2);
+    sb.eraseStrokes(mb, ofB, false);                   // (theirs, but the mop is in nobody's hand)
+    CHECK(!pump(host, {&sa, &sb}, [&] { return sa.strokes.size() < 4; }, 0.3));
+    sb.moveProp(mb, at, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props[mb].holder == sb.myId; }));
+    sb.eraseStrokes(mb, {ofA[0], ofB[0]}, false);      // (one of the host's: that one stays)
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.strokes.size() == 3; }) && sa.strokes.count(ofA[0]) && !sa.strokes.count(ofB[0]));
+    sb.eraseStrokes(mb, {}, true);                     // ("all" is a pen's: a mop's says which)
+    CHECK(!pump(host, {&sa, &sb}, [&] { return sa.strokes.size() < 3; }, 0.3));
+    sa.eraseStrokes(ma, {ofA[0], ofB[1]}, false);      // (the host's player: anyone's)
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 1 && sb.strokes.count(ofA[1]); }));
+    // models: their own by the player, anyone's by the host's
+    sb.removeProp(pa);
+    CHECK(!pump(host, {&sa, &sb}, [&] { return !sa.props.count(pa); }, 0.3));
+    sa.removeProp(pb);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.props.count(pb); }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// a package's own picture and a world's parts that open windows
+static void testPreviewsAndMenus() {
+    std::vector<uint8_t> level, png;
+    CHECK(readFileBytes("assets/worlds/home/world.scena", level) && readFileBytes("assets/textures/icon.png", png));
+    auto world = [&](const std::string& more, const std::vector<uint8_t>& pic) {
+        Files f;
+        const std::string j = R"({"level": "world.scena", "preview": "p.png")" + more + "}";
+        f["world.json"] = std::vector<uint8_t>(j.begin(), j.end()), f["world.scena"] = level, f["p.png"] = pic;
+        return writeZip(f);
+    };
+    Image img;
+    const auto good = world(R"(, "menus": {"Closet": "avatars", "Door": "play"})", png);
+    CHECK(checkPackage(good).ok() && packagePicture(good, img) && img.w > 0);
+    CHECK(!checkPackage(world(R"(, "menus": {"Closet": "format my disk"})", png)).ok());
+    CHECK(!checkPackage(world(R"(, "menus": {"Nothing": "play"})", png)).ok());
+    CHECK(!checkPackage(world(R"(, "menus": 3)", png)).ok());
+    const auto broken = world("", {1, 2, 3});
+    CHECK(!checkPackage(broken).ok() && !packagePicture(broken, img));
+    CHECK(!packagePicture({1, 2, 3}, img));
+    auto config = [](const std::vector<uint8_t>& bytes) {
+        Files f;
+        std::string e;
+        PropConfig c;
+        CHECK(readZip(bytes, f, e) && readPropConfig(f, c));
+        return c;
+    };
+    const PropConfig mop = config(mopProp());
+    CHECK(mop.mop && mop.grab && !mop.magnet && !mop.pen && !config(magnetProp()).mop && checkPackage(mopProp()).ok());
+}
+
 // the graphics eased by themselves: only for the graphics card's sake, DLSS first, back when there is time to spare
 static void testEase() {
     float res = 0;
@@ -3392,6 +3570,9 @@ int main(int argc, char** argv) {
         T(testXrRuntimes),
         T(testSides),
         T(testMagnet),
+        T(testKeep),
+        T(testMop),
+        T(testPreviewsAndMenus),
         T(testAvatarSeal),
         T(testAvatarStream),
         T(testAbilities),

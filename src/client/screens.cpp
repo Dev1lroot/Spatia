@@ -33,17 +33,14 @@ std::string stemOf(const std::string& p) { return fs::path(p).stem().string(); }
 std::string homeDir() { return std::getenv("HOME") ? std::getenv("HOME") : "."; }
 constexpr Rgba DANGER{0.35f, 0.14f, 0.14f, 1}, FAINT{0.18f, 0.20f, 0.26f, 0.55f};
 
-// what the avatar browser is choosing for: a new character, one being edited, or me in the world
-enum class AvatarFor { New, Edit, World };
-AvatarFor avatarFor = AvatarFor::New;
-std::string avatarChar;              // (the character's id)
+std::string avatarFor;               // (the character the avatar browser was last opened for: opened for another, it looks again)
 std::string avatarSel;               // the chosen: a library file, "" the default, CURRENT the character's own
 std::string avatarSearch;
 bool avatarConfirm = false;
 const std::string CURRENT = "@current";
 
-// the world browser: for a new instance, or (the admin's) another world for this one
-enum class WorldFor { Create, Change };
+// the world browser: for a new instance, (the admin's) another world for this one, or the one that is home
+enum class WorldFor { Create, Change, Home };
 WorldFor worldFor = WorldFor::Create;
 std::string worldSel, worldSearch;
 bool worldConfirm = false;
@@ -91,20 +88,6 @@ void App::buildWindows() {
         gui_.end();
         win.unbind(sw, sh);
         if (!win.frameless) holdWindow(win, sw, sh);
-    };
-    auto charById = [&](const std::string& id) -> Character* {
-        if (me && me->id == id && avatarFor == AvatarFor::World) return &*me;
-        for (Character& c : chars)
-            if (c.id == id) return &c;
-        return nullptr;
-    };
-    if (avatarChar.empty() && std::getenv("SPATIA_SHOT_MENUS")) avatarChar = settings.lastCharacter;   // (dev aid: a character's windows)
-    auto openAvatars = [&](AvatarFor f, const std::string& charId) {
-        avatarFor = f, avatarChar = charId, avatarConfirm = false, avatarSearch.clear();
-        const Character* c = charById(charId);
-        avatarSel = c && c->hasAvatar() ? CURRENT : "";
-        relist();
-        openWindow("avatars");
     };
     // a character's height: any avatar made as tall as its player likes, within what the host allows (100 to 200 cm unless
     // it says otherwise); kept with the character, and the host told, when let go
@@ -161,153 +144,120 @@ void App::buildWindows() {
         }
     });
 
-    // ---- the main menu: what to do at the left, the characters' circle beside it (its front one is who does it) ----
+    // ---- the start: who is playing ----
+    static std::string newName, editName, editFor;
+    static bool making = false, listing = false, confirmDelete = false;
     {
-        Window& hw = window("home", "", 800, 600);
-        hw.frameless = true, hw.closable = false, hw.resizable = false;
+        Window& sw0 = window("start", "", 460, 520);
+        sw0.frameless = true, sw0.closable = false, sw0.resizable = false;
+        if (screen != Page::Start && sw0.open) closeWindow("start");
+        if (screen == Page::Start && !inVr() && sw0.open) sw0.x = std::max(0.0f, (float(sw) - sw0.w) / 2), sw0.y = std::max(0.0f, (float(sh) - sw0.h) / 2);
     }
-    draw("home", "", 800, 600, [&](Gui& g) {
-        const float W = window("home", "", 0, 0).w, H = window("home", "", 0, 0).h;
-        const int idx = ringIndex(), n = int(chars.size());
-        const bool plus = idx >= n;
-        const float side = menuSide(W), mid = inVr() ? W / 2 : side + (W - side) / 2;   // (the circle's middle: drawCharacters')
-        // ---- what to do ----
-        const float pad = 24, bw = side - 2 * pad;
-        g.plate(12, 12, side - 12, H - 24, {0.07f, 0.08f, 0.11f, 0.86f});
-        g.at(pad + 4, 34, bw);
-        g.heading("Spatia");
-        g.label(plus ? "No one chosen" : "Playing as " + chars[size_t(idx)].name, theme::dim);
-        g.space(12);
-        auto item = [&](Icon icon, const char* label, bool enabled, Rgba face) {
-            const bool hit = g.iconButton(icon, label, bw, 54, enabled, face);
-            g.space(4);
-            return hit;
-        };
-        const Rgba plain{0.18f, 0.20f, 0.26f, 0.95f};
-        const char* go = nullptr;
-        if (item(Icon::Plus, "Create a world", !plus, {0.16f, 0.36f, 0.62f, 1})) go = "create";
-        if (item(Icon::Folder, "Load a world", !plus, plain)) go = "load";
-        if (item(Icon::Link, "Join someone", !plus, plain)) go = "join";
-        if (go) {   // (played as the one in front)
-            const Character c = chars[size_t(idx)];
-            if (!me || me->id != c.id) selectCharacter(c);
+    draw("start", "", 460, 520, [&](Gui& g) {
+        const float W = window("start", "", 0, 0).w;
+        if (inVr()) g.backdrop({0.03f, 0.03f, 0.04f, 0.98f});
+        static GLuint logo = 0;
+        static bool looked = false;
+        if (!looked) {
+            looked = true;
+            std::vector<uint8_t> b;
+            if (readFileBytes(cfg.assetsDir + "/textures/icon.png", b)) logo = textureFromBytes(b, false);
+        }
+        g.at(W / 2 - 170, 24, 340);
+        if (logo) g.picture(logo, 1, 96);
+        g.space(4);
+        g.centered("Spatia");
+        g.space(14);
+        const Character* c = nullptr;
+        for (const Character& x : chars)
+            if (x.id == startPick) c = &x;
+        if (chars.empty()) making = true;
+        auto play = [&](const Character& who) {
+            const Character w = who;
+            making = listing = false;
+            selectCharacter(w);
             status.clear();
-            closeWindow("home"), openWindow(go);
-        }
-        if (item(Icon::Gear, "Settings", true, plain)) openWindow("settings");
-        if (plus) g.note(n ? "Turn to a character to play as, or make another." : "Welcome! Make a character first: who you are to everyone you meet.", theme::dim);
-        if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
-        g.at(pad + 4, H - 12 - pad - 48, bw);
-        if (g.iconButton(Icon::Power, "Quit", bw, 48, true, DANGER)) quit();
-        // ---- who ----
-        const float arrow = std::min(230.0f, (W - side) / 2 - 90);
-        if (n > 0) {
-            g.at(mid - arrow - 70, H * 0.48f - 50, 70);
-            if (g.iconButton(Icon::Left, "", 70, 100, true, FAINT)) spin(-1);
-            g.at(mid + arrow, H * 0.48f - 50, 70);
-            if (g.iconButton(Icon::Right, "", 70, 100, true, FAINT)) spin(1);
-        }
-        const float strip = H - 12 - 48, tools = strip - 58;
-        if (plus) {
-            g.at(mid - 130, H * 0.48f - 120, 260);
-            if (g.iconButton(Icon::Plus, "New Character", 260, 240, true, FAINT)) closeWindow("home"), openWindow("newchar");
-        } else {
-            const Character& c = chars[size_t(idx)];
-            g.at(mid - 220, std::max(24.0f, H * nameAt() - 52), 440);
-            g.centered(c.name, theme::text, {0.05f, 0.06f, 0.09f, 0.7f});
-            g.centered(c.avatarName.empty() ? "the default avatar" : stemOf(c.avatarName), {0.8f, 0.84f, 0.9f, 1}, {0.05f, 0.06f, 0.09f, 0.5f});
-            const std::string id = c.id;
-            g.at(mid - 154, tools, 150);
-            if (g.iconButton(Icon::Person, "Avatar", 150, 44, true, plain)) closeWindow("home"), openAvatars(AvatarFor::Edit, id);
-            g.at(mid + 4, tools, 150);
-            if (g.iconButton(Icon::Pen, "Edit", 150, 44, true, plain)) avatarChar = id, closeWindow("home"), openWindow("editchar");
-        }
-        // everyone, by name, along the bottom (as many as fit, about the one in front): a click turns the circle to them
-        const float cw = 150, gap = 8, room = 2 * std::min(mid - side, W - mid) - 24;
-        const int fit = std::clamp(int((room + gap) / (cw + gap)), 1, n + 1);
-        const int first = std::clamp(idx - fit / 2, 0, n + 1 - fit);
-        for (int k = 0; k < fit; ++k) {
-            const int i = first + k;
-            g.at(mid - (float(fit) * (cw + gap) - gap) / 2 + float(k) * (cw + gap), strip, cw);
-            if (g.iconButton(i == n ? Icon::Plus : Icon::Person, i == n ? "New" : chars[size_t(i)].name, cw, 40, true, i == idx ? theme::accent : plain) && i != idx) {
-                int by = i - idx;   // (the short way round)
-                if (by > (n + 1) / 2) by -= n + 1;
-                if (by < -(n + 1) / 2) by += n + 1;
-                spin(by);
+            goHome();
+        };
+        if (making) {
+            g.label(chars.empty() ? "Welcome! What do others call you?" : "The new user's name", theme::dim);
+            const bool enter = uiIn_["start"].enter;
+            g.field("name", newName, false, "a name, shown over you");
+            const bool ok = !characters::cleanName(newName).empty();
+            g.space(6);
+            if (g.button("Create and go in", ok, theme::accent) || (enter && ok)) {
+                std::string err;
+                if (auto made = characters::create(newName, err)) {
+                    chars = characters::list(), startPick = made->id, newName.clear();
+                    return play(*made);
+                }
+                status = err;
             }
+            g.row(chars.empty() ? 1 : 2);
+            if (!chars.empty() && g.button("Back")) making = false;
+            if (g.button("Bring one in...", !dialogOpen())) {
+                chooseFile("Bring in a user (.character)", characters::folder(), {".character"}, [this](const std::string& path) {
+                    std::string err;
+                    if (auto got = characters::importFile(path, err)) making = false, status = got->name + " is here", toStart(got->id);
+                    else status = "can't bring it in: " + err;
+                });
+            }
+            g.endRow();
+        } else {
+            g.label("Who is playing?", theme::dim);
+            std::vector<std::string> names;
+            int at = 0;
+            for (size_t i = 0; i < chars.size(); ++i) {
+                names.push_back(chars[i].name);
+                if (chars[i].id == startPick) at = int(i);
+            }
+            if (g.combo("who", names, at, listing)) startPick = chars[size_t(at)].id;
+            if (!listing) {
+                g.space(6);
+                if (g.bigButton("Go in", c ? "to " + c->name + "'s home" : "", c != nullptr, theme::accent) || (uiIn_["start"].enter && c && !gui_.anyFocus())) return play(*c);
+                g.row(2);
+                if (g.button("New user...")) making = true, newName.clear();
+                if (g.button("This user...", c != nullptr)) openWindow("editchar");
+                g.endRow();
+            }
+        }
+        if (!listing) {
+            g.space(10);
+            g.row(2);
+            if (g.button("Settings")) openWindow("settings");
+            if (g.button("Quit", true, DANGER)) quit();
+            g.endRow();
+            note(g);
         }
         g.flow();
     });
 
-    // ---- a new character: imported, or made ----
-    static std::string newName;
-    draw("newchar", "New Character", 520, 300, [&](Gui& g) {
-        const int k = g.tiles({{Icon::Import, "Import"}, {Icon::Plus, "Create new"}, {Icon::Back, "Back"}});
-        g.note("Import: a .character file someone kept (yours, from another computer). Create: a nickname, then an avatar.", theme::dim);
-        if (k == 0) {
-            chooseFile("Import a character", characters::folder(), {".character"}, [this](const std::string& path) {
-                std::string err;
-                if (auto c = characters::importFile(path, err)) {
-                    status = c->name + " is here";
-                    goHome(c->id);
-                } else status = "can't import it: " + err;
-            });
-        }
-        if (k == 1) newName.clear(), closeWindow("newchar"), openWindow("nickname");
-        if (k == 2) goHome();
-        note(g);
-    });
-    draw("nickname", "Create new Character", 480, 260, [&](Gui& g) {
-        g.label("Nickname", theme::dim);
-        const bool enter = uiIn_["nickname"].enter;
-        g.field("name", newName, false, "what others see over you");
-        const bool ok = !characters::cleanName(newName).empty();
-        g.row(2);
-        const bool back = g.button("Back");
-        const bool next = g.button("Next", ok, theme::accent) || (enter && ok);
-        g.endRow();
-        if (back) closeWindow("nickname"), openWindow("newchar");
-        if (next) {
-            std::string err;
-            if (auto c = characters::create(newName, err)) {
-                chars = characters::list();
-                closeWindow("nickname");
-                openAvatars(AvatarFor::New, c->id);
-            } else status = err;
-        }
-        note(g);
-    });
-
-    // ---- editing a character ----
-    static std::string editName, editFor;
-    static bool confirmDelete = false;
-    draw("editchar", "Edit Character", 560, 560, [&](Gui& g) {
-        Character* c = charById(avatarChar);
-        if (!c) return goHome();
+    // ---- the chosen user: their name, their file; gone for good ----
+    draw("editchar", "User", 520, 420, [&](Gui& g) {
+        Character* c = nullptr;
+        for (Character& x : chars)
+            if (x.id == startPick) c = &x;
+        if (!c || screen != Page::Start) return closeWindow("editchar");
         if (editFor != c->id) editFor = c->id, editName = c->name, confirmDelete = false;
-        g.label("Nickname", theme::dim);
+        g.label("Name", theme::dim);
         g.row(2);
-        g.field("name", editName, false, "nickname");
+        g.field("name", editName, false, "name");
         if (g.button("Rename", !characters::cleanName(editName).empty() && editName != c->name)) {
             characters::rename(*c, editName);
+            if (me && me->id == c->id) me->name = c->name;
             status = "now called " + c->name;
         }
         g.endRow();
         g.note("Signature " + c->uuid, theme::dim);
-        g.note("Avatar: " + (c->avatarName.empty() ? std::string("the default avatar") : c->avatarName), theme::dim);
-        if (const Avatar* pa = previewAvatar(c->avatarPath()); pa && pa->gpu) heightRow(g, *c, pa->gpu->model.stats.size.y * 100, "editchar");
-        const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::Export, "Export"}, {Icon::Trash, confirmDelete ? "Really?" : "Delete", false, true,
-                                                                                  confirmDelete ? theme::bad : DANGER},
+        g.note("Avatar: " + (c->avatarName.empty() ? std::string("the robot") : c->avatarName) + ". It is changed at home, in the closet.", theme::dim);
+        const int k = g.tiles({{Icon::Export, "Export"}, {Icon::Trash, confirmDelete ? "Really?" : "Delete", false, true, confirmDelete ? theme::bad : DANGER},
                                {Icon::Back, "Back"}},
-                              120, 120);
-        g.note("Never give your .character file to anyone: it holds your signature, so whoever has it can be you on every "
-               "host. Export it only to keep it, or to play on your own other computer.",
-               theme::bad);
-        if (confirmDelete) g.note("Delete again to delete it for good: its signature can never be made again.", theme::bad);
-        if (k == 0) closeWindow("editchar"), openAvatars(AvatarFor::Edit, c->id);
-        if (k == 1) {
+                              120, 110);
+        g.note("Never give the exported file to anyone: it holds this user's signature, so whoever has it can be you on every host.", theme::bad);
+        if (confirmDelete) g.note("Delete again to delete it for good, its home and what is in it too: its signature can never be made again.", theme::bad);
+        if (k == 0) {
             const std::string id = c->id;
-            chooseSave("Export the character", homeDir(), c->name + ".character", {".character"}, [this, id](const std::string& path) {
+            chooseSave("Export the user", homeDir(), c->name + ".character", {".character"}, [this, id](const std::string& path) {
                 for (const Character& ch : chars)
                     if (ch.id == id) {
                         std::string err, to = path;
@@ -316,23 +266,31 @@ void App::buildWindows() {
                     }
             });
         }
-        if (k == 2) {
+        if (k == 1) {
             if (confirmDelete) {
+                const bool was = me && me->id == c->id;
                 status = characters::remove(*c) ? c->name + " is gone" : "can't delete it";
                 confirmDelete = false;
-                goHome();
+                if (was) me.reset();
+                closeWindow("editchar"), toStart();
                 return;
             }
             confirmDelete = true;
         }
-        if (k == 3) goHome(c->id);
+        if (k == 2) confirmDelete = false, closeWindow("editchar");
         note(g);
     });
 
     // ---- the avatar browser: a grid of previews; search, import; delete, export the chosen ----
     draw("avatars", "Choose an avatar", 860, 720, [&](Gui& g) {
-        Character* c = avatarFor == AvatarFor::World ? (me ? &*me : nullptr) : charById(avatarChar);
+        Character* c = me ? &*me : nullptr;
         if (!c) return closeWindow("avatars");
+        static double seen = -1;
+        if (avatarFor != c->id || now - seen > 0.5) {   // (just opened: what is worn chosen)
+            avatarFor = c->id, avatarConfirm = false, avatarSearch.clear(), avatarSel = c->hasAvatar() ? CURRENT : "";
+            relist();
+        }
+        seen = now;
         g.row(3);
         g.field("search", avatarSearch, false, "search");
         if (g.iconButton(Icon::Import, "Import", 0, 0, !dialogOpen())) {
@@ -352,7 +310,7 @@ void App::buildWindows() {
         std::vector<Entry> cells;
         const std::vector<LibItem>& lib = listed(LibKind::Avatar, cfg.assetsDir, avatarSearch, now);
         if (avatarSearch.empty()) {
-            cells.push_back({"", "", "Default", "built in"});
+            cells.push_back({"", "", "Robot", "the game's"});
             if (c->hasAvatar()) cells.push_back({CURRENT, c->avatarPath(), stemOf(c->avatarName), "now"});
         }
         for (const LibItem& it : lib) cells.push_back({it.path, it.path, it.name, it.builtIn ? "the game's" : "yours", &it});
@@ -366,7 +324,7 @@ void App::buildWindows() {
                                  if (!previewError(e.preview).empty()) cell.sub = "can't be read", cell.dim = true;
                                  return cell;
                              },
-                             [&](int i) { return preview(cells[size_t(i)].preview, i == sel); });
+                             [&](int i) { return preview(cells[size_t(i)].preview); });
         if (k >= 0) avatarSel = cells[size_t(k)].key, avatarConfirm = false;
         g.separator();
         const Entry* chosen = sel >= 0 ? &cells[size_t(sel)] : nullptr;
@@ -390,14 +348,11 @@ void App::buildWindows() {
                 status = library::exportTo(LibItem{from, "", false}, to, err) ? "kept in " + to : "can't export it: " + err;
             });
         }
-        const bool next = g.button(avatarFor == AvatarFor::World ? "Use it" : "Next", chosen && previewError(chosen->preview).empty(), theme::accent);
+        const bool next = g.button("Wear it", chosen && previewError(chosen->preview).empty(), theme::accent);
         g.endRow();
         note(g);
         if (back) {
             closeWindow("avatars");
-            if (avatarFor == AvatarFor::World) openWindow("avatarmenu");
-            else if (avatarFor == AvatarFor::Edit) openWindow("editchar");
-            else goHome(c->id);
         }
         if (next && chosen) {
             std::string err;
@@ -407,13 +362,10 @@ void App::buildWindows() {
                 return;
             }
             status = c->name + (chosen->key.empty() ? " wears the default avatar" : " wears " + chosen->label);
-            closeWindow("avatars");
-            if (avatarFor == AvatarFor::World) {
-                for (Character& ch : chars)
-                    if (ch.id == c->id) ch = *c;
-                loadMyAvatar();
-                openWindow("menu");
-            } else goHome(c->id);
+            for (Character& ch : chars)
+                if (ch.id == c->id) ch = *c;
+            loadMyAvatar();
+            avatarSel = c->hasAvatar() ? CURRENT : "";   // (still open: see it in the mirror, choose again)
         }
     });
 
@@ -433,12 +385,13 @@ void App::buildWindows() {
         g.field("pw", instPw, true, "(empty: none)");
         g.endRow();
         g.check("Show it on this network (LAN)", instLan);
-        if (screen == Page::World) g.note("Starting it takes you out of the world you are in.", theme::dim);
+        if (!atHome()) g.note("Starting it takes you out of the world you are in.", theme::dim);
         g.note("Its limits (avatars, props, scripts) are in the world's menu once you are in: World > World settings.", theme::dim);
         g.row(2);
         if (g.button("Back")) {
-            if (screen == Page::World) closeWindow("create"), openWindow("world");   // (come from there: still in it)
-            else goHome();
+            closeWindow("create");
+            if (atHome()) openWindow("play");
+            else openWindow("world");
         }
         if (g.button("Next", !instName.empty(), theme::accent)) {
             worldFor = WorldFor::Create, worldSel.clear(), worldSearch.clear(), worldConfirm = false;
@@ -477,10 +430,10 @@ void App::buildWindows() {
                              [&](int i) {
                                  const Entry& e = cells[size_t(i)];
                                  Cell cell{e.label, e.sub, Icon::Globe};
-                                 if (!e.path.empty() && !previewError(e.path).empty()) cell.sub = "can't be read", cell.dim = true;
+                                 if (!e.path.empty() && !previewError(e.path, true).empty()) cell.sub = "can't be read", cell.dim = true;
                                  return cell;
                              },
-                             [&](int i) { return cells[size_t(i)].path.empty() ? 0u : preview(cells[size_t(i)].path, i == sel); });
+                             [&](int i) { return cells[size_t(i)].path.empty() ? 0u : preview(cells[size_t(i)].path, true); });
         if (k >= 0) worldSel = cells[size_t(k)].path, worldConfirm = false;
         g.separator();
         const Entry* chosen = sel >= 0 ? &cells[size_t(sel)] : nullptr;
@@ -495,12 +448,18 @@ void App::buildWindows() {
                 relist();
             } else worldConfirm = true;
         }
-        const bool go = g.button(worldFor == WorldFor::Create ? "Start Instance" : "Change the world", chosen != nullptr, theme::accent);
+        const bool go = g.button(worldFor == WorldFor::Create ? "Start Instance" : worldFor == WorldFor::Home ? "Make it my home" : "Change the world", chosen != nullptr, theme::accent);
         g.endRow();
         note(g);
         if (back) {
             closeWindow("worlds");
             openWindow(worldFor == WorldFor::Create ? "create" : "world");
+        }
+        if (go && chosen && worldFor == WorldFor::Home) {
+            const bool open = homeOpen();
+            setHomeWorld(chosen->path);
+            closeWindow("worlds");
+            return goHome(open);
         }
         if (go && chosen) {
             if (worldFor == WorldFor::Change) {
@@ -549,7 +508,7 @@ void App::buildWindows() {
         const bool picked = pickedInst >= 0 && pickedInst < int(all.size());
         if (picked && !all[size_t(pickedInst)].lastPlayed.empty()) g.note("Last played " + all[size_t(pickedInst)].lastPlayed, theme::dim);
         g.row(3);
-        if (g.button("Back")) goHome();
+        if (g.button("Back")) closeWindow("load"), openWindow("play");
         if (g.button(instConfirm ? "Really?" : "Delete", picked, instConfirm ? theme::bad : theme::button)) {
             if (instConfirm) instances::remove(all[size_t(pickedInst)]), pickedInst = -1, instConfirm = false;
             else instConfirm = true;
@@ -713,7 +672,7 @@ void App::buildWindows() {
         g.number("port", joinPort, 1, 65535);
         g.label("Password", theme::dim);
         g.field("pw", joinPw, true, "(if it has one)");
-        if (g.button("Back")) joinTo = {}, goHome();
+        if (g.button("Back")) joinTo = {}, closeWindow("join"), openWindow("play");
         if (g.button("Join", !settings.joinHost.empty(), theme::accent)) {
             std::string host = settings.joinHost;
             std::erase(host, ' ');
@@ -1277,25 +1236,42 @@ void App::buildWindows() {
 
     if (screen != Page::World) return;
 
+    // ---- the door out: Host and Play ----
+    draw("play", "Host and Play", 560, 420, [&](Gui& g) {
+        g.heading("Where to?");
+        const int k = g.tiles({{Icon::Link, "Join someone"}, {Icon::Plus, "Create a world"}, {Icon::Folder, "Load a world"},
+                               {atHome() ? Icon::Door : Icon::Home, !atHome() ? "Home" : homeOpen() ? "Close my home" : "Open my home"}},
+                              150, 130);
+        g.note(atHome() ? "Create: an instance of any world, for others to join. Open my home: friends on your network, or with your address, can visit."
+                        : "Create: an instance of any world of yours. Home: back to your own.", theme::dim);
+        if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
+        if (k == 0) status.clear(), closeWindow("play"), openWindow("join");
+        if (k == 1) status.clear(), closeWindow("play"), openWindow("create");
+        if (k == 2) status.clear(), closeWindow("play"), openWindow("load");
+        if (k == 3) return goHome(atHome() && !homeOpen());
+    });
+
     // ---- in the world: the menu ----
-    draw("menu", "Menu", 520, 400, [&](Gui& g) {
+    draw("menu", "Menu", 640, 420, [&](Gui& g) {
         g.heading(session.serverName.empty() ? "Spatia" : session.serverName);
         const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::People, "Players"}, {Icon::Globe, "World"}, {Icon::Gear, "Settings"},
-                               {Icon::Chat, "Chat"}, {Icon::Power, "Quit", false, true, DANGER}});
+                               {Icon::Door, "Play"}, {Icon::Chat, "Chat"},
+                               atHome() ? Tile{Icon::Power, "Leave", false, true, DANGER} : Tile{Icon::Home, "Home"}}, 130, 108);
         g.note(inVr() ? "Emotions, poses and toggles: the right controller's lower button." : "Emotions, poses and toggles: Q (P: poses). Chat: T.",
                theme::dim);
         if (k == 0) openWindow("avatarmenu");
         if (k == 1) openWindow("players");
         if (k == 2) openWindow("world");
         if (k == 3) openWindow("settings");
-        if (k == 4) openWindow("chat");
-        if (k == 5) leave("");
+        if (k == 4) openWindow("play");
+        if (k == 5) openWindow("chat");
+        if (k == 6) return leave("");
     });
     draw("avatarmenu", "Avatar", 520, 420, [&](Gui& g) {
         const int k = g.tiles({{Icon::Person, "Change"}, {Icon::Shapes, "Its menu"}, {Icon::Back, "Back"}}, 115, 120);
         g.note("Change: another avatar. Its menu: what it wears, its colours and shape.", theme::dim);
         if (me && myAvatar_.gpu) heightRow(g, *me, madeCm(madeModels_.count("me") ? "me" : ""), "avatarmenu");
-        if (k == 0) closeWindow("avatarmenu"), openAvatars(AvatarFor::World, me ? me->id : "");
+        if (k == 0) closeWindow("avatarmenu"), openWindow("avatars");
         if (k == 1) openWindow("avatar");
         if (k == 2) closeWindow("avatarmenu");
         note(g);
@@ -1323,21 +1299,27 @@ void App::buildWindows() {
         g.separator();
         std::vector<Tile> t = {{Icon::Screen, "Placed"}};
         if (host) t.push_back({Icon::Shield, "Settings"}), t.push_back({Icon::Globe, "Change"});
-        t.push_back({Icon::Plus, "My own"}), t.push_back({Icon::Back, "Back"});
+        if (atHome()) t.push_back(homeOpen() ? Tile{Icon::Door, "Close it"} : Tile{Icon::Door, "Open it"});
+        else t.push_back({Icon::Plus, "My own"});
+        t.push_back({Icon::Back, "Back"});
         const int k = g.tiles(t, 110, 120);
-        g.note(host ? "Placed: your models, the mirrors and browsers up. Settings: the world's limits, password, bans. Change: another "
-                      "world for everyone. What each player may do: Menu > Players."
-                    : "Placed: your models, the mirrors and browsers up. My own: leave, and start an instance of yours. Players (in the menu): mute, block.",
+        g.note(atHome() ? "Your home: what you place in it stays. Change: another world to live in, with things of its own. " +
+                              std::string(homeOpen() ? "Close it: only you again." : "Open it: friends on your network, or with your address, can visit.")
+               : host ? std::string("Placed: your models, the mirrors and browsers up. Settings: the world's limits, password, bans. Change: another "
+                      "world for everyone. What each player may do: Menu > Players.")
+                    : std::string("Placed: your models, the mirrors and browsers up. My own: leave, and start an instance of yours. Players (in the menu): mute, block."),
                theme::dim);
         const std::string picked = k >= 0 ? t[size_t(k)].label : "";
         if (picked == "Placed") openWindow("screens");
         if (picked == "Settings") openWindow("admin");
         if (picked == "Change" && host) {
-            worldFor = WorldFor::Change, worldSel = host->config().level, worldSearch.clear(), worldConfirm = false;
+            worldFor = atHome() ? WorldFor::Home : WorldFor::Change, worldSel = host->config().level, worldSearch.clear(), worldConfirm = false;
             relist();
             closeWindow("world"), openWindow("worlds");
         }
         if (picked == "My own") closeWindow("world"), openWindow("create");
+        if (picked == "Open it") return goHome(true);
+        if (picked == "Close it") return goHome();
         if (picked == "Back") closeWindow("world");
         note(g);
     });
@@ -1714,6 +1696,7 @@ void App::buildWindows() {
                      [this] { placePropBytes(wandProp(), 1, "the phys wand"); });
                 tool({Icon::Magnet, 0, "Magnet"}, pol.props && pol.magnet, "The host doesn't let you use the Magnet.",
                      [this] { placePropBytes(magnetProp(), 1, "a magnet"); });
+                tool({Icon::Mop, 0, "Mop"}, pol.props, "This instance doesn't allow placing models.", [this] { placePropBytes(mopProp(), 1, "a mop"); });
             } else if (quickTab == 5) {   // ---- Place > Models: + (another, from a file), then those placed, the most used first ----
                 title = "Models";
                 opts.push_back({Icon::Plus, 0, "Add a model..."});
@@ -1957,7 +1940,7 @@ void App::buildWindows() {
         g.heading(fs::path(path).stem().string());
         for (const ModelUse& u : modelHistory.ordered())
             if (u.path == path) g.note("Placed " + std::to_string(u.uses) + (u.uses == 1 ? " time" : " times"), theme::dim);
-        if (const GLuint t = preview(path, true)) g.picture(t, 1, 220);
+        if (const GLuint t = preview(path)) g.picture(t, 1, 220, true);
         if (!previewError(path).empty()) g.note(previewError(path), theme::bad);
         if (g.iconButton(Icon::Box, "Place it", 0, 0, session.policy.props && !path.empty(), theme::accent))
             placeFromHistory(path), closeWindow("modelitem");

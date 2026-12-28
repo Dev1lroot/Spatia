@@ -166,6 +166,7 @@ buttonbox/
 | `pen` | `true`: a 3D pen. Whoever holds it draws lines in the air with its tip (its -Z end: the game's own 7.5 cm ahead of its middle) and rubs them out with its back (+Z, 7.5 cm behind) |
 | `wand` | `true`: a phys wand. Whoever holds it (and is allowed it) gives what its tip points at (its -Z end: the game's own 16 cm ahead of its middle) the physics in its window |
 | `magnet` | `true`: a Magnet. Whoever holds it (and is allowed it) draws what its -Z end points at to them, from up to 15 m (its beam leaves it 13 cm ahead of its middle) |
+| `mop` | `true`: a Mop. Whoever holds it takes away what its -Z end points at (up to 6 m), if it is theirs; the host's player, anyone's |
 | `scripts` | scripts run by the host beside its entities, as a world's (below): `on`, `find`, `after`, `every`, `log` |
 
 **Its moving parts are Forma's.** A `.forma` prop's entities work exactly as a world's: a `func_button` on it is
@@ -205,6 +206,10 @@ test/
 | `objects` | more models (any format) placed in it: `model`, `position` `[x, y, z]` (Forma's), `turn` (degrees about up), `scale` |
 | `scripts` | world scripts (below) |
 | `rules` | the **game rules** it is made for (below); its host is shown them and confirms or corrects them |
+| `screens` | screens put up with the world, for everyone: `position`, `turn` (degrees about up), `tip` (degrees back), `kind` (`"browser"` or `"mirror"`), `width` and `height` (metres), `url` (a browser's: `https://...`), `locked` (only the host uses it) |
+| `pens` | 3D pens laid out in it: `position`, `turn`, `tip` |
+| `menus` | parts that open a window for whoever presses them, by their name (targetname) in Forma: `"avatars"`, `"play"` (Host and Play), `"settings"` or `"players"`. A part must be one that can be pressed: `{"Closet": "avatars", "Door": "play"}` |
+| `preview` | its picture in the world browser: a PNG or JPEG in the package, 4 MB at most (the middle square is shown). Without one the game draws it once, from where players start. An `avatar.json` and a `prop.json` may have one too; the Creator Companion sets it under **Choose its picture** |
 
 ```json
 "rules": { "note": "Hide and seek: no peeking", "magnet": false, "physWand": false, "maxProps": 0,
@@ -216,8 +221,6 @@ Leave out what your game doesn't care about. On or off (`true`, `false`): `inter
 `avatarScripts`. Numbers: `maxProps` (each player's, 0 to 1000), `minAvatarCm`, `maxAvatarCm` (10 to 2000), `maxPlayers` (1 to
 256). `note`: why, up to 500 letters. The Creator Companion sets them under **Game rules**. A rule it doesn't know, or
 a wrong value, is an error.
-| `screens` | screens put up with the world, for everyone: `position`, `turn` (degrees about up), `tip` (degrees back), `kind` (`"browser"` or `"mirror"`), `width` and `height` (metres), `url` (a browser's: `https://...`), `locked` (only the host uses it) |
-| `pens` | 3D pens laid out in it: `position`, `turn`, `tip` |
 
 A level is what Forma saves, a `.scena` (a zip of its scene, body, bones, materials and lightmaps: see
 [FORMATS.md](FORMATS.md)); the older `.forma` (plain JSON, or the zip of format 2) is read too. Spatia goes by what a
@@ -272,11 +275,12 @@ Scripts run sandboxed:
 
 What goes wrong in them is printed on the host's console (`script error: ...`).
 
-### The Classroom and the Theater
+### Home, the Classroom and the Theater
 
-`tools/make_rooms.py` writes both (`python3 tools/make_rooms.py`, nothing else needed). `assets/worlds/classroom` has a blackboard with
+`tools/make_rooms.py` writes them (`python3 tools/make_rooms.py assets/worlds`, nothing else needed). `assets/worlds/home` is
+where every player starts: its closet and door open windows (`menus`), its mirror is a `screens` entry. `assets/worlds/classroom` has a blackboard with
 pens on its tray, for painting before others; `assets/worlds/theater` a stage with an 8 m browser screen (its `screens`
-entry), for whatever the host or a player puts on it. Both open in Forma like any other.
+entry), for whatever the host or a player puts on it. All open in Forma like any other.
 
 ### The test world and the button box
 

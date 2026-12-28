@@ -39,6 +39,7 @@ struct Character {
     std::string uuid;         // its signature's
     std::vector<uint8_t> avatarParams;   // its avatar's menu as last set (toggles, sliders, options, puppets), kept
     std::string file() const;         // characters/<id>.character
+    std::string homeDir() const;   // what they have at home (Host::keepIn): apart from dir(), which is made again when the file changes
     std::string dir() const;          // where it is opened: characters/.open/<id>
     std::string avatarPath() const;   // its avatar, opened ("" if it has none: the default avatar)
     std::string keyPath() const;      // its key, opened
@@ -184,7 +185,8 @@ struct Settings {
 namespace assets {
 std::string path(const std::string& hash);
 bool has(const std::string& hash);
-std::string put(const std::vector<uint8_t>& bytes);   // (its hash)
+std::string put(const std::vector<uint8_t>& bytes);
+void putAs(const std::string& hash, const std::vector<uint8_t>& bytes);   // (its hash known already)   // (its hash)
 bool get(const std::string& hash, std::vector<uint8_t>& out);
 bool validHash(const std::string& hash);              // 64 hex digits
 } // namespace assets

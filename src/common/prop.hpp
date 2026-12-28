@@ -7,6 +7,7 @@
 //   "wand": true                      the phys wand: held, what its tip points at is given its holder's physics
 //                                     (mass, gravity, collision), the host willing (Abilities::physWand)
 //   "magnet": true                    the Magnet: held, what it points at comes to it
+//   "mop": true                       the Mop: held, it takes away what its holder placed (the host: anyone's)
 //   "pen": true                       a 3D pen: held, its tip (-Z end) draws lines in the air, its back (+Z) rubs them out
 //   "camera": true                    a camera: held, it takes pictures and recordings through its lens (its -Z: the
 //                                     view from its box's front, CAMERA_LENS_* below), for its holder
@@ -32,6 +33,7 @@ struct PropConfig {
     bool pen = false;
     bool wand = false;
     bool magnet = false;
+    bool mop = false;
     bool collide = false;   // (physics "collision": others land on it, players bump into it)
     float scale = 1;
 };
@@ -59,6 +61,10 @@ constexpr float WAND_TIP_Z = -0.16f;
 // the game's own Magnet ("magnet": true): a horseshoe on a grip along Z, its poles ahead (-Z)
 std::vector<uint8_t> magnetProp();
 constexpr float MAGNET_TIP_Z = -0.13f, MAGNET_REACH = 15;
+
+// the game's own Mop ("mop": true): a handle along Z, its head ahead (-Z)
+std::vector<uint8_t> mopProp();
+constexpr float MOP_TIP_Z = -0.32f, MOP_REACH = 6;
 
 // a .prop's config, the .forma whose entities move (empty: none), and its scripts (name, code). False: not a .prop
 bool readProp(const std::vector<uint8_t>& bytes, PropConfig& cfg, std::vector<uint8_t>& forma, std::vector<std::pair<std::string, std::string>>& scripts);

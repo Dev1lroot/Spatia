@@ -127,7 +127,7 @@ enum class Icon { None, Plus, Pen, Left, Right, Mirror, Browser, Globe, Import, 
                   Stand, Crouch, Sit, SitFloor, LieUp, LieDown, Crawl,
                   // faces (an emotion's tile, by its name: emotionIcon), a switch (a toggle's), a camera, a photo
                   FaceSad, FaceAngry, FaceSurprised, FaceWink, FaceTongue, FaceCalm, Switch, Camera, Photo,
-                  Circle, Polygon, Magnet };
+                  Circle, Polygon, Magnet, Mop, Door, Home };
 // a face for an emotion, by what its name says ("Happy", "sad", "Blep" ...): Face where nothing fits
 Icon emotionIcon(const std::string& name);
 // a built-in pose's figure (posture 1 .. builtinPoses().size()); 0: standing
@@ -182,11 +182,14 @@ public:
     void icon(Icon i, float x, float y, float size, Rgba c);   // (drawn where it is said: in the window's pixels)
     void centered(const std::string& s, Rgba c = theme::text, Rgba back = {0, 0, 0, 0});
     // a picture (top row first), as wide as the column and as tall as its shape says, maxH at most (narrower then)
-    void picture(GLuint tex, float aspect, float maxH);   // a line in the column's middle (on back)
+    void picture(GLuint tex, float aspect, float maxH, bool flipY = false);   // a line in the column's middle (on back)
     // a pad (a 2D puppet): dragged within it, x and y -1 .. 1 (up +); its four ways' names at its sides
     bool pad(const std::string& id, float& x, float& y, const std::string labels[4], float size = 220);
     // one of several: < its name >, stepping through them (wrapping round)
     bool stepper(const std::string& label, const std::vector<std::string>& options, int& value);
+    // one of several, chosen from a list that drops down under it (open: the caller's, whether it is down): true when
+    // another was chosen
+    bool combo(const std::string& id, const std::vector<std::string>& options, int& value, bool& open);
     // big tiles: an icon with a short label under it, as many across as fit; the clicked one, else -1
     // (on: shown lit, a switch that is on)
     struct Tile {

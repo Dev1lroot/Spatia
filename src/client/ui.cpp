@@ -1044,6 +1044,15 @@ void Gui::icon(Icon ic, float x, float y, float S, Rgba c) {
             for (const float w : {0.28f, 0.10f}) line(0.5f + w * std::cos(a), 0.55f + w * 1.1f * std::sin(a), 0.5f + w * std::cos(b), 0.55f + w * 1.1f * std::sin(b));
         }
         break;
+    case Icon::Mop:
+        line(0.80f, 0.08f, 0.44f, 0.56f), line(0.26f, 0.50f, 0.58f, 0.74f);
+        for (int k = 0; k < 5; ++k) line(0.27f + 0.07f * float(k), 0.52f + 0.052f * float(k), 0.14f + 0.085f * float(k), 0.80f + 0.03f * float(k));
+        break;
+    case Icon::Door: box(0.24f, 0.10f, 0.76f, 0.90f), line(0.10f, 0.90f, 0.90f, 0.90f), box(0.62f, 0.49f, 0.67f, 0.54f); break;
+    case Icon::Home:
+        line(0.10f, 0.50f, 0.50f, 0.14f), line(0.50f, 0.14f, 0.90f, 0.50f), line(0.22f, 0.42f, 0.22f, 0.88f), line(0.78f, 0.42f, 0.78f, 0.88f);
+        line(0.22f, 0.88f, 0.78f, 0.88f), box(0.42f, 0.60f, 0.58f, 0.88f);
+        break;
     case Icon::Shapes:
         box(0.12f, 0.14f, 0.46f, 0.48f);
         for (int k = 0; k < 28; ++k) {
@@ -1097,13 +1106,13 @@ bool Gui::iconButton(Icon ic, const std::string& s, float w, float h, bool enabl
     return hot && in_.released;
 }
 
-void Gui::picture(GLuint tex, float aspect, float maxH) {
+void Gui::picture(GLuint tex, float aspect, float maxH, bool flipY) {
     const float y = cols_ ? rowY_ : y_;
     float w = colW_, h = w / std::max(0.01f, aspect);
     if (h > maxH) h = maxH, w = h * aspect;
     const float x = cx() + (colW_ - w) / 2;
     p_.rect(x - 1, y - 1, w + 2, h + 2, theme::line);
-    if (tex) p_.image(x, y, w, h, tex, false);
+    if (tex) p_.image(x, y, w, h, tex, flipY);
     advance(h);
 }
 
@@ -1216,6 +1225,29 @@ bool Gui::stepper(const std::string& label, const std::vector<std::string>& opti
     arrow(bx + bw + 8 + mw, Icon::Right, 1);
     advance(h);
     return changed;
+}
+
+bool Gui::combo(const std::string& id, const std::vector<std::string>& options, int& value, bool& open) {
+    if (options.empty()) return false;
+    const float y = cols_ ? rowY_ : y_, h = p_.lineH() + 14, x = cx();
+    const bool hot = hit(x, y, colW_, h);
+    p_.roundRect(x, y, colW_, h, hot ? theme::hover : theme::field, theme::corner);
+    p_.frame(x, y, colW_, h, open ? theme::accent : theme::line, 1);
+    p_.clip(x + 8, y, colW_ - h - 8, h);
+    p_.text(x + 12, y + (h - p_.font().height()) / 2, options[size_t(std::clamp(value, 0, int(options.size()) - 1))]);
+    p_.unclip();
+    const float mx = x + colW_ - h * 0.55f, my = y + h * (open ? 0.42f : 0.58f), a = h * 0.16f, up = open ? 1.0f : -1.0f;
+    stroke(mx - a, my + up * a, mx, my, 2, theme::text), stroke(mx, my, mx + a, my + up * a, 2, theme::text);
+    const bool pressed = hot && in_.released;
+    advance(h);
+    if (pressed) open = !open;
+    if (!open || pressed) return false;
+    const int k = list(id, options, value, std::min(8, int(options.size())));
+    if (k < 0) return false;
+    open = false;
+    const bool other = k != value;
+    value = k;
+    return other;
 }
 
 int Gui::tiles(const std::vector<Tile>& t, float tileW, float tileH) {

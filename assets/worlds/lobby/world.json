@@ -2,5 +2,6 @@
   "name": "Lobby",
   "author": "Dev1lroot",
   "description": "The default world: a square kilometre of meadow, low hills and four ponds to swim in, a forest of spruce all round, groves, bushes, boulders and a few crystals.",
+  "preview": "preview.jpg",
   "level": "world.scena"
 }

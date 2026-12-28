@@ -782,6 +782,22 @@ void Creator::packagePanel(Gui& g) {
     }
     const char* more = proj_.kind == PackKind::Avatar ? " (toggles, visemes, scripts ...)" : proj_.kind == PackKind::Prop ? " (name, materials, scripts ...)"
                                                                                                                   : " (scripts ...)";
+    {   // its picture in the game's menus
+        const std::string pic = proj_.previewFile();
+        g.note(pic.empty() ? "Picture in the menus: the game draws one." : "Picture in the menus: " + pic, theme::dim);
+        g.row(2);
+        if (g.button("Choose its picture...", !dialog_.busy()))
+            ask(false, "Its picture in the menus (PNG or JPEG, 4 MB at most)", "", {".png", ".jpg", ".jpeg"}, [this](const std::string& path) {
+                std::string err;
+                if (proj_.setPreview(path, err)) loaded("it has its picture", true);
+                else status_ = err, statusBad_ = true;
+            });
+        if (g.button("Take the picture off", !pic.empty())) {
+            std::string err;
+            if (proj_.setPreview("", err)) loaded("the game draws its picture", true);
+        }
+        g.endRow();
+    }
     if (proj_.kind == PackKind::World) worldRules(g), worldPlaces(g);
     if (g.button("Edit " + std::string(proj_.manifestFile()) + more)) editManifest();
 

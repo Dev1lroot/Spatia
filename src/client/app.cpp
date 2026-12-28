@@ -4,6 +4,8 @@
 #include "common/ease.hpp"
 #include "client/app.hpp"
 #include "common/prop.hpp"
+#include "common/game_rules.hpp"
+#include <nlohmann/json.hpp>
 #include "common/pack_check.hpp"
 #include "engine/gl.hpp"
 #include "engine/image.hpp"
@@ -110,7 +112,7 @@ bool App::inVr() const { return vr_ && vr_->running(); }
 // dev aid (SPATIA_STRESS=1): everything that makes and lets go of things, over and over, to find what is never let go
 // (memory and the graphics card's): a world hosted and left, the test world and the flat one in turn; windows opened
 // and closed; the avatar's choices and faces switched (its swapped textures made); the shadow map's size changed;
-// the characters' circle turned, the avatar browser's previews asked for
+// the avatar browser's previews asked for
 void App::stress() {
     static const bool on = std::getenv("SPATIA_STRESS") != nullptr;
     if (!on) return;
@@ -128,15 +130,13 @@ void App::stress() {
         for (size_t i = 0; i < c.puppets.size(); ++i) myAvatar_.setPuppet(i, std::sin(float(n) * 0.1f), std::cos(float(n) * 0.13f));
     }
     if (n % 90 == 0) settings.shadows = int(n / 90 % 4);   // (its map made again at each size)
-    if (n % 11 == 0) spin(1);
     if (n % 240 == 0 && me) {   // a world hosted, then the other one
         HostConfig hc = hostCfg;
         hc.port = 0, hc.lan = false;
         hc.level = (n / 240) % 2 ? cfg.assetsDir + "/worlds/lobby.world" : "";
         startHost(hc, true);
     }
-    if (n % 240 == 120 && screen == Page::World) leave("");   // (and left: the play menu, its avatar standing)
-    if (n % 480 == 360 && me) goHome(me->id);   // (the characters' circle, now and then)
+    if (n % 240 == 120 && screen == Page::World) leave("");   // (and left: home, or the start)
 }
 
 void App::setFullscreen(bool on) {
@@ -347,48 +347,103 @@ std::vector<std::string> App::formaFiles() const {
 }
 
 void App::selectCharacter(const Character& c) {
+    if (me && me->id != c.id && screen == Page::World) disconnect(), screen = Page::Start;
     me = c;
     settings.lastCharacter = c.id;
     settings.save();
     loadMyAvatar();
 }
 
-void App::loadMyAvatar() {
-    if (!me) return;
-    myAvatar_ = Avatar();
-    std::vector<uint8_t> bytes;
-    std::string err;
-    madeModels_.erase("me");
+// my avatar as read (none: the robot), its menu as it was left
+void App::wearMine(ModelRead* got) {
+    myReading_ = false, myShownKey_ = "?";   // (what is worn stays till the new one is ready)
+    dropScaling([](const std::string& n) { return n.rfind("me@", 0) == 0; });
+    madeModels_.erase("me"), madePictures_.erase("me");
     for (auto it = scaledModels_.begin(); it != scaledModels_.end();)
         it = it->first.rfind("me@", 0) == 0 ? scaledModels_.erase(it) : std::next(it);
-    if (me->hasAvatar() && readFileBytes(me->avatarPath(), bytes)) {
-        Model m;
-        if (loadModel(bytes, m, err)) madeModels_["me"] = std::move(m);
-        else status = "your avatar can't be read: " + err, bytes.clear();
-    } else bytes.clear();
+    if (got) madeModels_["me"] = std::make_shared<Model>(std::move(got->model)), madePictures_["me"] = got->pictures;
     myShownCm_ = 0, heightSent_ = -1;
     sizeMyAvatar();
     if (!myAvatar_.gpu) myAvatar_ = defaultAvatar_;
-    if (!me->avatarParams.empty()) myAvatar_.setParams(me->avatarParams);   // (its menu as it was left)
+}
+
+void App::takeMyAvatar() {
+    if (!myReading_ || !me) return;
+    ModelRead got;
+    const std::string path = me->avatarPath();
+    if (readBehind("me", [path](std::vector<uint8_t>& b) { return readFileBytes(path, b); }, got) != Read::Here) return;
+    if (got.error.empty()) return wearMine(&got);
+    status = "your avatar can't be read: " + got.error;
+    wearMine(nullptr);
+}
+
+void App::loadMyAvatar() {
+    if (!me) return;
+    dropReading("me");
+    if (myAvatarOf_ != me->id) myAvatar_ = defaultAvatar_;
+    if (me->hasAvatar()) {   // (read behind: until it is here, what is worn stays)
+        ModelRead none;
+        readBehind("me", [path = me->avatarPath()](std::vector<uint8_t>& b) { return readFileBytes(path, b); }, none);
+        myReading_ = true;
+        if (myAvatarOf_ != me->id) wearMine(nullptr), myReading_ = true;
+    } else wearMine(nullptr);
+    myAvatarOf_ = me->id;
     if (screen == Page::World) offerMyAvatar();   // (the host checks it, then shows it to everyone)
 }
 
-void App::goHome(const std::string& characterId) {
-    if (screen == Page::World) leave();
-    screen = Page::Characters;
+void App::toStart(const std::string& characterId) {
+    if (screen == Page::World) disconnect();
+    screen = Page::Start;
     chars = characters::list();
-    for (size_t i = 0; i < chars.size(); ++i)
-        if (chars[i].id == (!characterId.empty() ? characterId : me ? me->id : settings.lastCharacter)) ringPos = int(i), ringShown = float(i);
-    if (ringPos >= int(chars.size()) + 1 || ringPos < 0) ringPos = 0, ringShown = 0;
+    startPick = !characterId.empty() ? characterId : me ? me->id : settings.lastCharacter;
+    if (std::none_of(chars.begin(), chars.end(), [&](const Character& c) { return c.id == startPick; })) startPick = chars.empty() ? "" : chars[0].id;
     closeAll();
-    openWindow("home");
+    openWindow("start");
 }
 
-int App::ringIndex() const {
-    const int n = int(chars.size()) + 1;
-    return ((ringPos % n) + n) % n;
+// ---- home ----
+static std::string homeFile(const Character& c) { return c.homeDir() + "/home.json"; }
+
+std::string App::homeWorld() const {
+    std::vector<uint8_t> b;
+    std::error_code ec;
+    if (me && readFileBytes(homeFile(*me), b, 1u << 16)) {
+        const auto j = nlohmann::json::parse(b.begin(), b.end(), nullptr, false);
+        if (j.is_object() && j.contains("world") && j.at("world").is_string()) {
+            const std::string p = j.at("world").get<std::string>();
+            if (!p.empty() && fs::is_regular_file(p, ec)) return p;   // (gone from the disk: ours again)
+        }
+    }
+    return cfg.assetsDir + "/worlds/home.world";
 }
-void App::spin(int by) { ringPos += by; }
+
+void App::setHomeWorld(const std::string& path) {
+    if (!me) return;
+    std::error_code ec;
+    const bool ours = path.empty() || fs::equivalent(path, cfg.assetsDir + "/worlds/home.world", ec);
+    fs::create_directories(me->homeDir(), ec);
+    const std::string t = nlohmann::json{{"world", ours ? "" : path}}.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+    writeFileBytes(homeFile(*me), std::vector<uint8_t>(t.begin(), t.end()));
+}
+
+void App::goHome(bool open) {
+    if (!me) return toStart();
+    HostConfig c = hostCfg;
+    applyGameRules(c, {}, {});   // (what the last world asked for isn't home's)
+    c.level = homeWorld();
+    std::error_code ec;
+    if (!fs::is_regular_file(c.level, ec)) c.level.clear();   // (no world of ours to be found: the flat one)
+    c.policy.serverName = me->name + "'s home";
+    // (each world made home has its own things)
+    const std::string which = fs::equivalent(c.level, cfg.assetsDir + "/worlds/home.world", ec) ? "own" : sha256Hex(std::vector<uint8_t>(c.level.begin(), c.level.end())).substr(0, 16);
+    if (!startHost(c, !open, me->homeDir() + "/" + which)) toStart();
+}
+
+void App::pressEntity(int entity) {
+    session.worldUse(entity);
+    const std::string menu = world_.menuOf(entity);
+    if (!menu.empty()) openWindow(menu);
+}
 
 bool App::changeWorld(const std::string& path) {
     if (!host) return false;
@@ -448,9 +503,9 @@ void App::chooseSave(const std::string& title, const std::string& dir, const std
 
 // An instance of our own: its host started on a thread of its own (it reads the world: seconds, for a big one), the
 // loading screen up meanwhile; then we join it (updateLoading)
-bool App::startHost(const HostConfig& hc, bool singleplayer) {
+bool App::startHost(const HostConfig& hc, bool singleplayer, const std::string& keepIn) {
     if (!me) return false;
-    leave();
+    disconnect();
     startingHost_ = std::make_unique<Host>();
     startingHost_->assetsDir = cfg.assetsDir;
     startingHost_->log = [](const std::string& s) { std::cout << "[host] " << s << "\n"; };   // (chat's once it runs: not from that thread)
@@ -460,7 +515,10 @@ bool App::startHost(const HostConfig& hc, bool singleplayer) {
     singleplayer_ = singleplayer;
     startingCfg_ = c, startingSingle_ = singleplayer;
     startingLevel_ = c.level.empty() ? std::string() : fs::path(c.level).filename().string();
-    if (!singleplayer) hostCfg = hc, hostCfg.save();
+    startingHome_ = !keepIn.empty();
+    startingKeep_ = keepIn;
+    if (startingHome_) startingHost_->keepIn(keepIn);
+    if (!singleplayer && !startingHome_) hostCfg = hc, hostCfg.save();
     Host* h = startingHost_.get();
     const std::string bind = singleplayer ? "127.0.0.1" : "0.0.0.0";
     hostStarting_ = std::async(std::launch::async, [h, c, bind] {
@@ -476,6 +534,7 @@ bool App::startHost(const HostConfig& hc, bool singleplayer) {
 // connectNow
 bool App::join(const std::string& addr, uint16_t port, const std::string& password) {
     if (!me) return false;
+    disconnect();
     pendingJoin_ = PendingJoin{addr, password, port, 0};
     closeAll();
     updateLoading();
@@ -502,6 +561,11 @@ void App::forgetSealedModels(bool all) {
     auto gone = [&](const auto& e) {   // (theirs are named "uuid/hash", and "@" its height after)
         return e.first.find('/') != std::string::npos && !worn.count(e.first.substr(0, e.first.find('@')));
     };
+    for (auto it = reading_.begin(); it != reading_.end();)
+        if (gone(*it)) unwanted_.push_back(std::move(it->second)), it = reading_.erase(it);
+        else ++it;
+    std::erase_if(madePictures_, gone);
+    dropScaling([&](const std::string& n) { return gone(std::pair<std::string, int>(n, 0)); });
     std::erase_if(models_, gone), std::erase_if(modelErrors_, gone), std::erase_if(madeModels_, gone), std::erase_if(scaledModels_, gone);
 }
 
@@ -511,9 +575,11 @@ bool App::connectNow(const std::string& addr, uint16_t port, const std::string& 
     std::string err;
     if (!session.connect(addr, port, me->name, me->keyPath(), password, err)) {
         status = "can't reach " + addr + ":" + std::to_string(port) + ": " + err;
+        const bool ourOwn = host != nullptr;
         if (host) host->stop(), host.reset();
         loading = {};
-        if (screen != Page::World) goHome();
+        if (ourOwn) toStart();   // (not even this computer: nowhere to go)
+        else goHome();
         return false;
     }
     if (host) host->setAdmin(session.myUuid);
@@ -531,11 +597,13 @@ bool App::connectNow(const std::string& addr, uint16_t port, const std::string& 
     return true;
 }
 
-void App::leave(const std::string& why) {
+void App::disconnect() {
     cancelLoading();
     heightSent_ = -1, session.myHeightCm = 0;
+    if (home_) keepLocalScreens();
+    if (host && session.state() == Session::State::Joined) host->tick(now);   // (what we did last, heard before it stops)
+    if (host) host->stop(), host.reset();   // (first: what is home's is kept while we are still in it)
     session.reset();
-    if (host) host->stop(), host.reset();
     avatars_.clear();
     forgetSealedModels(true);
     if (streams_) streams_->clear();
@@ -545,14 +613,58 @@ void App::leave(const std::string& why) {
     browsing_ = 0;
     localScreens.clear();
     held_[0] = held_[1] = 0;
-    if (screen == Page::World) {
-        drawing_ = nullptr;          // (the menus come up before the eyes: the world, and its windows' places, are gone)
-        screen = Page::Characters;   // (so goHome doesn't come back here)
-        goHome();
-    }
-    instanceId.clear();
+    magnetProp_ = 0;
+    instanceId.clear(), home_ = false;
     if (editorOn) setEditor(false);   // (the editor is the world's: off with it)
+    drawing_ = nullptr;               // (the menus come up before the eyes: the world, and its windows' places, are gone)
+    screen = Page::Start;
+}
+
+void App::leave(const std::string& why) {
+    const bool fromHome = home_ || startingHome_;   // (home itself, or on the way there)
+    disconnect();
+    startingHome_ = false;
+    if (me && !fromHome && !quit_) goHome();
+    else toStart();
     if (!why.empty()) status = why;
+}
+
+// our own screens (nobody else's to see), kept with our home as the host keeps the rest
+static nlohmann::json screenJson(const Screen& s) {
+    return {{"kind", int(s.kind)}, {"at", {s.xf.pos.x, s.xf.pos.y, s.xf.pos.z, s.xf.rot.x, s.xf.rot.y, s.xf.rot.z, s.xf.rot.w}}, {"w", s.w}, {"h", s.h}, {"url", s.url}, {"pinned", s.pinned}};
+}
+void App::keepLocalScreens() {
+    if (homeDir_.empty() || !homeScreensRead_) return;
+    nlohmann::json j = nlohmann::json::array();
+    for (const Screen& s : localScreens) j.push_back(screenJson(s));
+    const std::string t = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    if (t == homeScreens_) return;
+    homeScreens_ = t;
+    std::error_code ec;
+    fs::create_directories(homeDir_, ec);
+    if (writeFileBytes(homeDir_ + "/screens.part", std::vector<uint8_t>(t.begin(), t.end()))) replaceFile(homeDir_ + "/screens.part", homeDir_ + "/screens.json");
+}
+void App::bringLocalScreens() {
+    homeScreensRead_ = true, homeScreens_.clear();
+    std::vector<uint8_t> b;
+    if (!readFileBytes(homeDir_ + "/screens.json", b, 1u << 20)) return;
+    homeScreens_.assign(b.begin(), b.end());
+    const auto j = nlohmann::json::parse(b.begin(), b.end(), nullptr, false);
+    if (!j.is_array()) return;
+    try {
+        for (size_t i = 0; i < j.size() && i < 32; ++i) {
+            const auto& o = j.at(i);
+            const std::vector<float> at = o.at("at").get<std::vector<float>>();
+            if (at.size() != 7) continue;
+            Screen s;
+            s.kind = o.at("kind").get<int>() == int(ScreenKind::Browser) ? ScreenKind::Browser : ScreenKind::Mirror;
+            s.xf.pos = {at[0], at[1], at[2]}, s.xf.rot.x = at[3], s.xf.rot.y = at[4], s.xf.rot.z = at[5], s.xf.rot.w = at[6];
+            s.w = std::clamp(o.at("w").get<float>(), 0.1f, 8.0f), s.h = std::clamp(o.at("h").get<float>(), 0.1f, 8.0f);
+            s.url = o.at("url").get<std::string>(), s.pinned = o.at("pinned").get<bool>();
+            addLocalScreen(s);
+        }
+    } catch (const std::exception&) {
+    }
 }
 
 void App::applyPeerPrefs(const std::string& uuid) {
@@ -668,8 +780,10 @@ void App::placePropBytes(const std::vector<uint8_t>& bytes, float scale, const s
     xf.pos = {at.x - (m.min.x + m.max.x) / 2 * scale, at.y - m.min.y * scale, at.z - (m.min.z + m.max.z) / 2 * scale};
     xf.rot = yawQuat(yaw_);
     session.placeProp(bytes, xf);
-    status = "placing " + what + " ...";
+    status = "placing " + what + " ...", placing_ = status, placedOf_ = sha256Hex(bytes);
 }
+
+constexpr size_t SMALL_MODEL = 256u << 10;   // (bytes: read in a few milliseconds)
 
 std::shared_ptr<GpuModel> App::modelFor(const std::string& hash) {
     if (hash.empty()) return defaultAvatar_.gpu;
@@ -677,14 +791,54 @@ std::shared_ptr<GpuModel> App::modelFor(const std::string& hash) {
     if (modelErrors_.count(hash)) return nullptr;
     if (!session.want(hash)) return nullptr;
     std::vector<uint8_t> bytes;
-    if (!assets::get(hash, bytes)) return nullptr;
-    Model m;
-    std::string err;
-    if (!loadModel(bytes, m, err)) {
-        modelErrors_[hash] = err;
+    std::error_code ec;
+    const auto size = fs::file_size(assets::path(hash), ec);
+    ModelRead got;
+    if (!reading_.count(hash) && !ec && size < SMALL_MODEL) {   // (at once: a shape edited is there the same frame)
+        if (!assets::get(hash, bytes)) return nullptr;
+        got = readModel(bytes);
+    } else if (uploadedAt_ == now || readBehind(hash, [hash](std::vector<uint8_t>& b) { return assets::get(hash, b); }, got) != Read::Here) return nullptr;
+    if (!got.error.empty()) {
+        modelErrors_[hash] = got.error;
         return nullptr;
     }
-    return models_[hash] = renderer_.upload(std::move(m));
+    if (!ec && size >= SMALL_MODEL) uploadedAt_ = now;
+    return models_[hash] = renderer_.upload(std::move(got.model));
+}
+
+App::ModelRead App::readModel(const std::vector<uint8_t>& bytes) {
+    ModelRead r;
+    if (!loadModel(bytes, r.model, r.error)) {
+        if (r.error.empty()) r.error = "it can't be read";
+        return r;
+    }
+    r.error.clear();
+    r.pictures = decodeAhead(r.model);
+    return r;
+}
+
+App::Read App::readBehind(const std::string& key, const std::function<bool(std::vector<uint8_t>&)>& bytes, ModelRead& out) {
+    std::erase_if(unwanted_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    auto it = reading_.find(key);
+    if (it == reading_.end()) {
+        if (reading_.size() + unwanted_.size() >= 3) return Read::No;   // (the rest wait their turn: asked again each frame)
+        reading_[key] = std::async(std::launch::async, [bytes] {
+            std::vector<uint8_t> b;
+            ModelRead r;
+            if (!bytes(b)) return r.error = "it isn't here", r;
+            return readModel(b);
+        });
+        return Read::Coming;
+    }
+    static const bool at_once = std::getenv("SPATIA_READ_NOW") != nullptr;   // (dev aid: the game waiting for it, to compare)
+    if (!at_once && it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return Read::Coming;
+    out = it->second.get();
+    reading_.erase(it);
+    return Read::Here;
+}
+
+void App::dropReading(const std::string& key) {
+    if (auto it = reading_.find(key); it != reading_.end()) unwanted_.push_back(std::move(it->second)), reading_.erase(it);
 }
 
 mat4 App::playXf() const {
@@ -920,6 +1074,7 @@ Pose App::localPose() const {
     p.flags = POSE_VR | (vr_->hands[0].active ? POSE_LEFT_TRACKED : 0) | (vr_->hands[1].active ? POSE_RIGHT_TRACKED : 0);
     p.posture = posture;
     for (int h = 0; h < 2; ++h) p.fingers[h][0] = vr_->hands[h].trigger ? 255 : 0, p.fingers[h][1] = vr_->hands[h].grip ? 255 : 0;
+    if (editorPoints()) p.fingers[1][0] = 0, p.fingers[1][1] = 255;   // (the editor's tool: the finger points, whatever the trigger)
     for (int h = 0; h < 2; ++h) {   // (tracked fingers: each joint as it is)
         const VR::Hand& hd = vr_->hands[h];
         if (!hd.fingersTracked) continue;
@@ -1157,6 +1312,7 @@ void App::updateWorld(double dt) {
     }
     // my height: what I want, to the host; shown as the host says
     if (session.state() == Session::State::Joined && me && heightSent_ != me->heightCm) session.setHeight(me->heightCm), heightSent_ = me->heightCm;
+    takeMyAvatar();
     sizeMyAvatar();
     // avatars: each player's (their own if it may be shown, else the default)
     if (streams_) streams_->update(session, renderer_, now);
@@ -1166,37 +1322,62 @@ void App::updateWorld(double dt) {
         const PeerPrefs* pp = peerBook.find(peer.uuid);
         const std::string hash = pp && pp->hideAvatar ? std::string() : session.avatarKey(peer);
         if (!hash.empty() && !madeModels_.count(hash))   // (theirs, as made: kept, to be scaled)
-            if (peer.avatarSealed) {   // (protected: from the session's memory)
-                std::vector<uint8_t> bytes;
-                std::string err;
-                Model m;
-                if (!modelErrors_.count(hash) && session.avatarBytes(peer, bytes)) {
-                    if (loadModel(bytes, m, err)) madeModels_[hash] = std::move(m);
-                    else modelErrors_[hash] = err;
+            if (!modelErrors_.count(hash) && (peer.avatarSealed || session.want(hash))) {
+                ModelRead got;
+                std::function<bool(std::vector<uint8_t>&)> from = [hash](std::vector<uint8_t>& b) { return assets::get(hash, b); };
+                bool there = true;
+                if (peer.avatarSealed && !reading_.count(hash)) {   // (protected: from the session's memory, never the disk)
+                    auto bytes = std::make_shared<std::vector<uint8_t>>();
+                    there = session.avatarBytes(peer, *bytes);
+                    from = [bytes](std::vector<uint8_t>& b) { return b.swap(*bytes), true; };
                 }
-            } else if (auto made = modelFor(hash)) madeModels_[hash] = made->model;
+                if (there && uploadedAt_ != now && readBehind(hash, from, got) == Read::Here) {
+                    if (got.error.empty()) madeModels_[hash] = std::make_shared<Model>(std::move(got.model)), madePictures_[hash] = got.pictures, uploadedAt_ = now;
+                    else modelErrors_[hash] = got.error;
+                }
+            }
         auto g = madeModels_.count(hash) ? avatarAt(hash, peer.heightCm) : nullptr;
         Avatar& a = avatars_[id];
+        std::string& shown = shownKeys_[id];
+        if (g) shown = hash;
+        else if (a.gpu && shown == hash) g = a.gpu;   // (at another height soon: as they were till then)
+        else shown.clear();
         if (!g) g = avatarAt("", peer.heightCm);   // (while theirs comes)
         if (!g) g = defaultAvatar_.gpu;
         if (a.gpu != g) a.bind(g);
-        if (peer.avatarHash.empty() || madeModels_.count(hash)) a.setParams(peer.params);
+        if (peer.avatarHash.empty() || (!hash.empty() && shown == hash)) a.setParams(peer.params);
         else a.config = a.gpu->model.avatar;   // (the default in place of theirs: its own menu, not theirs)
         a.scriptsAllowed = session.policy.avatarScripts && settings.avatarScripts && (!pp || pp->scripts);
+        const bool coming = !(pp && pp->hideAvatar) && !hash.empty() && shown != hash && !modelErrors_.count(hash);
+        setAura(id, coming, session.avatarProgress(peer));
         if (peer.posed) peerBones_[id] = a.bones(peer.shown, float(dt));
     }
+    static const bool auraShot = std::getenv("SPATIA_SHOT_AURA") && !cfg.screenshot.empty();   // (dev aid: mine never here)
+    setAura(0, auraShot || (me && me->hasAvatar() && !mineShown()), auraShot ? 0.6f : 1.0f);
+    std::erase_if(auras_, [&](const auto& e) { return e.first && !session.peers.count(e.first); });
+    std::erase_if(shownKeys_, [&](const auto& e) { return !session.peers.count(e.first); });
     if (now - sealedCheckedAt_ > 1) forgetSealedModels(false), sealedCheckedAt_ = now;
     for (auto it = peerBones_.begin(); it != peerBones_.end();) it = avatars_.count(it->first) ? std::next(it) : peerBones_.erase(it);
     myAvatar_.scriptsAllowed = session.policy.avatarScripts && settings.avatarScripts;
     myBones_ = myAvatar_.gpu ? myAvatar_.bones(localPose(), float(dt)) : std::vector<mat4>();
+    fingerKnown_ = false;
+    if (inVr() && editorPoints()) {   // (its tool: where the finger is, from the hand)
+        const Pose p = localPose();
+        const mat4 inv = rigidInverse(transformMat({p.handPos[1], p.handRot[1], 1}));
+        vec3 tip, dir;
+        if (myAvatar_.fingertip(myBones_, 1, tip, dir)) {
+            fingerAt_ = inv.transformPoint(tip), fingerDir_ = inv.transformPoint(tip + dir) - fingerAt_;
+            fingerKnown_ = length(fingerAt_) < 0.6f;   // (an arm too short to reach the hand: the hand itself)
+        }
+    }
     posedEyeSet_ = !myBones_.empty() && myAvatar_.head >= 0;
     if (posedEyeSet_) posedEye_ = myAvatar_.posedEye(myBones_);
     // our avatar's menu, told to the others when it changes; kept with the character (not its faces: they pass)
-    if (myAvatar_.gpu && session.state() == Session::State::Joined) {
+    if (myAvatar_.gpu && mineShown() && session.state() == Session::State::Joined) {
         const std::vector<uint8_t> pr = myAvatar_.params();
         if (pr != paramsSent_) session.sendParams(pr), paramsSent_ = pr;
     }
-    if (myAvatar_.gpu && me && now - paramsSavedAt_ > 2) {
+    if (myAvatar_.gpu && me && mineShown() && now - paramsSavedAt_ > 2) {   // (not the robot's, while ours is read)
         std::vector<uint8_t> keep = myAvatar_.params();
         for (size_t i = 0; i < myAvatar_.config.toggles.size() && i < 64; ++i)
             if (myAvatar_.config.toggles[i].expression) keep[i / 8] &= uint8_t(~(1u << (i % 8)));
@@ -1326,8 +1507,9 @@ void App::updateWorld(double dt) {
             pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
         };
         editShot_ = false;
-        if (f == 2) setEditor(true), setEditTool(EditTool::Rectangle);
-        if (f < 20) look(-0.45f, 0.6f, 1.1f), editShot_ = f == 15;
+        if (f == 2) setEditor(true), setEditTool(w == "finger" ? EditTool::Draw : EditTool::Rectangle);
+        if (w == "finger") f = std::min(f, 3);   // (only the tool in hand: VR's, out of the index finger)
+        else if (f < 20) look(-0.45f, 0.6f, 1.1f), editShot_ = f == 15;
         else if (f < 40 || stage == 1) look(0.35f, 0.42f, 1.6f), editShot_ = f == 35 && stage > 1;
         else if (f < 80) look(0, 0.5f, 1.35f);
         else if (f < 200 && (stage > 1)) {
@@ -1372,6 +1554,27 @@ void App::updateWorld(double dt) {
         }
         magnetShot_ = f > 90 && std::string(std::getenv("SPATIA_SHOT_MAGNET")) != "aim";
     }
+    if (std::getenv("SPATIA_SHOT_MOP") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        // (dev aid: a mop in hand, a box before us pointed at; "take": taken away)
+        static int f = 0;
+        ++f;
+        if (f == 2) placeProp(primitivePath(0), 1), placePropBytes(mopProp(), 1, "a mop");
+        for (auto& [id, pr] : session.props) {
+            if (propTraits(pr.hash).mop) {
+                if (f == 60) grab(1, id);
+            } else if (pr.owner == session.myId) {
+                if (f == 40) {
+                    Transform x = pr.xf;
+                    x.pos = {feet_.x + 0.3f, feet_.y + 0.02f, feet_.z - 1.6f};
+                    session.moveProp(id, x, 0);
+                }
+                const Pose p = localPose();
+                const float dx = pr.xf.pos.x - p.headPos.x, dy = pr.xf.pos.y + 0.18f - p.headPos.y, dz = pr.xf.pos.z - p.headPos.z;
+                pitch_ = std::atan2(dy, std::hypot(dx, dz)) / (myAvatar_.humanoidBody() ? 0.7f : 1.0f), yaw_ = std::atan2(-dx, -dz);
+            }
+        }
+        mopShot_ = f > 110 && std::string(std::getenv("SPATIA_SHOT_MOP")) == "take";
+    }
     if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static int step = 0;   // (dev aid: a camera placed, then picked up, its picture taken: its viewfinder seen)
         if (step == 0) placePropBytes(cameraProp(), 1, "a camera"), step = 1;
@@ -1407,7 +1610,7 @@ void App::updateWorld(double dt) {
         }
     }
     if (const char* n = std::getenv("SPATIA_SHOT_PRESS"); n && !cfg.screenshot.empty() && !pressed_ && world_.entityNamed(n) >= 0 && shots_ > 30) {
-        session.worldUse(world_.entityNamed(n));   // (dev aid: an entity pressed, to see it work)
+        pressEntity(world_.entityNamed(n));   // (dev aid: an entity pressed, to see it work)
         pressed_ = true;
     }
     if (const char* f = std::getenv("SPATIA_SHOT_PROP"); f && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
@@ -1434,8 +1637,17 @@ void App::updateWorld(double dt) {
         }
         mirrorOnJoin_ = false;
     }
+    if (home_ && session.state() == Session::State::Joined && !loading.on) {
+        if (!homeScreensRead_) bringLocalScreens();
+        else if (now - homeKeptAt_ > 3) homeKeptAt_ = now, keepLocalScreens();
+    }
     if (session.state() == Session::State::Closed) leave(session.closedWhy.empty() ? "the session ended" : session.closedWhy);
     else if (session.state() == Session::State::Joined && status.rfind("joining", 0) == 0) status.clear();
+    if (!placing_.empty()) {   // (there now: said no more)
+        if (status != placing_) placing_.clear();
+        else if (std::any_of(session.props.begin(), session.props.end(), [&](const auto& p) { return p.second.hash == placedOf_ && p.second.owner == session.myId; }))
+            status.clear(), placing_.clear();
+    }
 }
 
 void App::updateVoice() {
@@ -1461,18 +1673,6 @@ void App::input(double dt) {
     const bool menuOpen = menusOpen();
     if (screen != Page::World) {
         if (captured_) glfwSetInputMode(win_, GLFW_CURSOR, GLFW_CURSOR_NORMAL), captured_ = false;
-        static bool leftWas = false, rightWas = false;   // the circle: the arrow keys turn it too
-        const bool l = glfwGetKey(win_, GLFW_KEY_LEFT) == GLFW_PRESS, r = glfwGetKey(win_, GLFW_KEY_RIGHT) == GLFW_PRESS;
-        if (screen == Page::Characters && isOpen("home") && !gui_.anyFocus()) {
-            if (l && !leftWas) spin(-1);
-            if (r && !rightWas) spin(1);
-        }
-        leftWas = l, rightWas = r;
-        if (inVr() && screen == Page::Characters) {   // (VR: the right stick turns it)
-            const float x = vr_->hands[1].stick[0];
-            if (std::fabs(x) > 0.7f && std::fabs(turnWas_) <= 0.7f && isOpen("home")) spin(x > 0 ? 1 : -1);
-            turnWas_ = x;
-        }
         return;
     }
     if (escape_ && !gui_.anyFocus()) {
@@ -1672,7 +1872,7 @@ void App::input(double dt) {
         if (e && !eWas) {
             if (held_[1] || heldScreen_[1]) release(1);
             else if (pointedProp && pointedPropEntity_ >= 0) session.propUse(pointedProp, pointedPropEntity_);
-            else if (pointedEntity_ >= 0 && !pointedProp && !pointedScreen_) session.worldUse(pointedEntity_);
+            else if (pointedEntity_ >= 0 && !pointedProp && !pointedScreen_) pressEntity(pointedEntity_);
             else grab(1);
         }
         static bool clickWas = false;
@@ -1846,7 +2046,7 @@ void App::pointer(double dt) {
         // the trigger presses what the laser shows it would (green): the same test, so never another thing
         if (!hitWin && !tookIt && trig && !triggerWas_[h] && vrLaserAt_[h] == Laser::Usable) {
             if (laserProp_[h]) session.propUse(laserProp_[h], laserEntity_[h]);
-            else if (laserEntity_[h] >= 0) session.worldUse(laserEntity_[h]);
+            else if (laserEntity_[h] >= 0) pressEntity(laserEntity_[h]);
         }
         if (hitWin && trigNow && !triggerWas_[h] && dragging_.empty()) vrUiHand_ = h;
         if (hitWin) {
@@ -1888,8 +2088,8 @@ DrawState App::avatarState(const Avatar& a, const std::vector<mat4>* bones, cons
 // my avatar as it is now, to those who see it without having it
 void App::streamMyAvatar(int screenHeight) {
     if (!streams_ || screen != Page::World || settings.avatarProtection < 3 || !session.avatarProtected() || !myAvatar_.gpu || myBones_.empty()) return;
-    if (settings.avatarProtection == 4 && streamModelOf_.lock() != myAvatar_.gpu && madeModels_.count("me")) {
-        auto m = std::make_shared<Model>(madeModels_["me"]);
+    if (settings.avatarProtection == 4 && streamModelOf_.lock() != myAvatar_.gpu && mineShown() && madeModels_.count("me")) {
+        auto m = std::make_shared<Model>(*madeModels_["me"]);
         const float k = myAvatar_.gpu->model.stats.size.y / std::max(1e-6f, m->stats.size.y);
         const float M[16] = {k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1};
         if (std::fabs(k - 1) > 1e-4f) transformModel(*m, M);
@@ -1918,20 +2118,7 @@ void App::castShadows(const View& view) {
     if (screen == Page::World) {
         renderer_.beginShadow(v(feet_) + vec3(0, 1, 0), float(drawn_.shadowDistance));
         drawScene(view, false, false, true);
-    } else if (screen == Page::Characters) {
-        const int n = int(chars.size()) + 1;
-        const float step = 6.2832f / float(n), R = std::max(1.6f, 1.25f / std::max(0.3f, step));
-        renderer_.beginShadow({0, 1, -2.4f - R}, R + 2);
-        drawCharacters(view);
-    } else {
-        renderer_.beginShadow({0, 1, 0}, 3);
-        const Avatar& a = myAvatar_.gpu ? myAvatar_ : defaultAvatar_;
-        if (a.gpu) {
-            const Pose p = desktopPose(a, {0, 0, 0}, float(now) * 0.3f, 0, false);
-            const std::vector<mat4> bones = a.bones(p);
-            renderer_.draw(*a.gpu, a.root(p), avatarState(a, &bones, &a.morphs(p, now)));
-        }
-    }
+    } else renderer_.beginShadow({0, 1, 0}, 3);   // (the start: nothing there)
     renderer_.endShadow();
 }
 
@@ -2013,6 +2200,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
             st.shaders = shadersHere && (!pp || pp->shaders);
             renderer_.draw(*a.gpu, a.root(peer.shown), st);
         }
+        if (!shadow) drawAura(id, peer.shown.root, a.gpu->model.stats.size.y);
         if ((peer.shown.flags & POSE_TALKING) && !shadow) {   // (a light over the head while they talk)
             const float c[4] = {0.3f, 0.9f, 0.5f, 1};
             renderer_.box(mat4::translate(v(peer.shown.headPos) + vec3(0, 0.3f, 0)) * mat4::scale(0.04f), c, 1);
@@ -2022,6 +2210,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
     if (mirrorPass) firstPerson = false;
     if (myAvatar_.gpu && !myBones_.empty()) {
         const Pose p = localPose();
+        if (!firstPerson && !shadow) drawAura(0, p.root, myAvatar_.gpu->model.stats.size.y);
         Pose shown = p;
         for (int k = 0; k < VISEME_COUNT; ++k) shown.visemes[k] = uint8_t(std::clamp(lipsync_.weights()[size_t(k)], 0.0f, 1.0f) * 255);
         std::vector<mat4> bones = myBones_;
@@ -2041,7 +2230,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         st.shaders = settings.showCustomShaders && session.policy.customShaders;
         renderer_.draw(*myAvatar_.gpu, myAvatar_.root(p), st);
     }
-    if (!shadow) drawPens(), drawEditor(), drawWand(), drawMagnet();
+    if (!shadow) drawPens(), drawEditor(), drawWand(), drawMagnet(), drawMop();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawPointers();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawWindows3D();
 }
@@ -2366,10 +2555,13 @@ void App::placeScreen(ScreenKind kind, bool forAll) {
         if (session.state() != Session::State::Joined) return;
         session.placeScreen(sc);
     } else {
-        sc.id = nextLocalScreen_++;
-        sc.owner = session.myId;
-        localScreens.push_back(sc);
+        addLocalScreen(sc);
     }
+}
+
+void App::addLocalScreen(Screen s) {
+    s.id = nextLocalScreen_++, s.owner = session.myId, s.shared = false;
+    localScreens.push_back(s);
 }
 
 void App::goToUrl(uint32_t id, const std::string& typed) {
@@ -2482,6 +2674,8 @@ void App::drawWindows3D() {
 }
 
 void App::drawWindows2D(int sw, int sh) {
+    static const bool clean = std::getenv("SPATIA_SHOT_CLEAN") && !cfg.screenshot.empty();
+    if (clean) return;   // (dev aid: the world alone, for its picture)
     painter_.begin(sw, sh);
     for (auto& w : windows_) {   // (in VR they hang in the room instead: the window only mirrors the eye)
         if (!w->open || inVr()) continue;
@@ -2518,7 +2712,7 @@ void App::drawWindows2D(int sw, int sh) {
         float y = float(sh) - 30 - float(chatLog.size() - from) * painter_.font().height();
         for (size_t i = from; i < chatLog.size(); ++i, y += painter_.font().height()) painter_.text(12, y, chatLog[i], {1, 1, 1, 0.85f});
         std::string top = session.serverName.empty() ? "" : session.serverName + " - " + std::to_string(session.peers.size() + 1) + " here";
-        if (host) top += singleplayer_ ? std::string("  (singleplayer)") : "  (you host on port " + std::to_string(host->port()) + ")";
+        if (host) top += singleplayer_ ? std::string(home_ ? "  (only you)" : "  (singleplayer)") : "  (you host on port " + std::to_string(host->port()) + ")";
         if (voice_ && voice_->transmitting()) top += "  [mic]";
         painter_.text(12, 10, top, {1, 1, 1, 0.8f});
         if (browsing_) painter_.text(12, 10 + painter_.font().height(), "browsing the page: its keys and the mouse are its own, Esc to come back", {1, 0.85f, 0.5f, 1});
@@ -2551,7 +2745,7 @@ void App::frame(double dt) {
     typed_ += vkTyped_, backspace_ = backspace_ || vkBack_, enter_ = enter_ || vkEnter_, tab_ = tab_ || vkTab_;
     vkTyped_.clear(), vkBack_ = vkEnter_ = vkTab_ = false;
     input(dt);
-    if (screen == Page::World) updatePen(dt), updateEditor(dt), updateWand(dt), updateMagnet(dt);
+    if (screen == Page::World) updatePen(dt), updateEditor(dt), updateWand(dt), updateMagnet(dt), updateMop();
     drawEditLabels();
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
@@ -2620,9 +2814,6 @@ void App::frame(double dt) {
         f11Was = f11;
         setFullscreen(settings.fullscreen);
     }
-    // the circle turning on to where it is turned
-    ringShown += (float(ringPos) - ringShown) * (1 - std::exp(-float(dt) * 7));
-    if (std::fabs(float(ringPos) - ringShown) < 0.001f) ringShown = float(ringPos);
     if (!shotOpen_.empty() && screen != Page::World && std::getenv("SPATIA_SHOT_MENUS")) {   // (dev aid: menus' windows in the picture)
         closeAll();
         for (const std::string& w : shotOpen_) openWindow(w);
@@ -2710,7 +2901,6 @@ void App::frame(double dt) {
                     levelRenderer_.sameMoment = e == 1;
                     drawScene(drawn, true);
                     levelRenderer_.sameMoment = false;
-                    if (screen == Page::Characters) drawCharacters(drawn);   // (the circle, before the player)
                     gpuMark("things");
                     if (fx) post_[e].end(eye.fbo, eye.width, eye.height, drawn, drawn_);
                     gpuMark("effects");
@@ -2759,10 +2949,9 @@ void App::frame(double dt) {
             const Pose p = localPose();
             view.eye = v(p.headPos);
             view.view = mat4::lookDir(view.eye, qrot(p.headRot, {0, 0, -1}), {0, 1, 0});
-        } else {   // the menus: the flat world, turning slowly behind them
-            const float a = float(now) * 0.05f;
-            view.eye = {std::sin(a) * 6, 2.2f, std::cos(a) * 6};
-            view.view = mat4::lookDir(view.eye, -view.eye + vec3(0, 1.0f, 0), {0, 1, 0});
+        } else {   // (the start: black)
+            view.eye = {0, 1.6f, 0};
+            view.view = mat4::lookDir(view.eye, {0, 0, -1}, {0, 1, 0});
         }
         view.proj = mat4::perspective(float(settings.fov) * 3.14159265f / 180, float(fw) / float(std::max(1, fh)), 0.05f, 1000);
         view.width = fw, view.height = fh;
@@ -2783,8 +2972,9 @@ void App::frame(double dt) {
             else glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
             drawScene(view, true);
         }
-        else if (screen == Page::Characters) {
-            drawCharacters(view);
+        else {
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         }
         if (fx) post_[0].end(0, fw, fh, view, drawn_);
         gpuFrame_.end();
@@ -3001,7 +3191,7 @@ void App::shoot(int fw, int fh) {
         last = t;
         if (t - told > 2 && !ms.empty()) {
             std::sort(ms.begin(), ms.end());
-            std::fprintf(stderr, "[fps] %.0f a second, %.2f ms, the slowest hundredth %.2f ms\n", double(ms.size()) / (t - told), ms[ms.size() / 2], ms[ms.size() * 99 / 100]);
+            std::fprintf(stderr, "[fps] %.0f a second, %.2f ms, the slowest hundredth %.2f ms, the slowest %.1f ms\n", double(ms.size()) / (t - told), ms[ms.size() / 2], ms[ms.size() * 99 / 100], ms.back());
 #ifdef SPATIA_VULKAN
             if (vkgl::active()) {
                 const vkgl::PresentStats p = vkgl::takeStats();
@@ -3068,7 +3258,7 @@ int App::run() {
     }
     {
         Model m = loadDefaultAvatar(cfg.assetsDir);
-        madeModels_[""] = m;
+        madeModels_[""] = std::make_shared<Model>(m);
         defaultAvatar_.bind(renderer_.upload(std::move(m)));
     }
     voice_ = std::make_unique<Voice>();
@@ -3106,9 +3296,10 @@ int App::run() {
         if (characters::setAvatar(*me, cfg.avatar, err)) selectCharacter(*me);
         else std::cerr << "the avatar: " << err << "\n";
     }
-    goHome();
+    toStart();
     if (me) {
-        if (!cfg.join.empty()) {
+        if (cfg.join.empty() && !cfg.host && !cfg.single && !cfg.character.empty()) goHome();   // (said who: straight home)
+        else if (!cfg.join.empty()) {
             const auto colon = cfg.join.rfind(':');
             join(cfg.join.substr(0, colon), colon == std::string::npos ? DEFAULT_PORT : uint16_t(std::atoi(cfg.join.c_str() + colon + 1)), cfg.password);
         } else if (cfg.host || cfg.single) {
@@ -3135,7 +3326,7 @@ int App::run() {
     }
     settings.save();
     peerBook.save();
-    leave();
+    disconnect();
     return 0;
 }
 
@@ -3558,7 +3749,7 @@ float App::bodyHeight() const {
 
 float App::madeCm(const std::string& key) const {
     auto it = madeModels_.find(key);
-    return it != madeModels_.end() && it->second.stats.size.y > 0.05f ? it->second.stats.size.y * 100 : 170.0f;
+    return it != madeModels_.end() && it->second->stats.size.y > 0.05f ? it->second->stats.size.y * 100 : 170.0f;
 }
 
 std::shared_ptr<GpuModel> App::avatarAt(const std::string& key, float cm) {
@@ -3569,24 +3760,47 @@ std::shared_ptr<GpuModel> App::avatarAt(const std::string& key, float cm) {
     k = std::round(k * 200) / 200;   // (to half a percent: heights that near share one copy)
     const std::string name = key + "@" + std::to_string(int(k * 200));
     if (auto s = scaledModels_.find(name); s != scaledModels_.end()) return s->second;
+    // the copy, made ready on a thread; then to the graphics card, one a frame
+    std::erase_if(unscaled_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    auto job = scaling_.find(name);
+    if (job == scaling_.end()) {
+        if (scaling_.size() + unscaled_.size() < 4)
+            scaling_[name] = std::async(std::launch::async, [made = it->second, k] {
+                Model m = *made;
+                for (ModelMaterial& mt : m.materials) dropPictures(mt);
+                m.extraTextures.clear(), m.lightmaps.clear();   // (the copy's pictures are shared)
+                if (std::fabs(k - 1) >= 1e-4f) {   // scaled about its feet (the origin: where it stands)
+                    const float M[16] = {k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1};
+                    transformModel(m, M);
+                    m.stats.size = {m.stats.size.x * k, m.stats.size.y * k, m.stats.size.z * k};
+                }
+                packMorphs(m);
+                return m;
+            });
+        return nullptr;
+    }
+    if (uploadedAt_ == now || job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
+    uploadedAt_ = now;
     if (scaledModels_.size() > 48) scaledModels_.clear();   // (never many: the heights in use)
-    // as made: its textures made once, for every height it is shown at
-    const std::string asMade = key + "@200";
-    auto base = scaledModels_.count(asMade) ? scaledModels_[asMade] : nullptr;
+    // its textures made once, for every height it is shown at: by a copy with no shape of its own
+    std::shared_ptr<GpuModel>& base = scaledModels_[key + "@pictures"];
     if (!base) {
-        Model m = it->second;
-        base = scaledModels_[asMade] = renderer_.upload(std::move(m));
+        const Model& all = *it->second;
+        Model m;
+        m.materials = all.materials, m.extraTextures = all.extraTextures, m.lightmaps = all.lightmaps, m.masks = all.masks;
+        base = renderer_.upload(std::move(m));
+        madePictures_.erase(key);   // (on the graphics card)
+        return nullptr;   // (its shape the next frame)
     }
-    if (std::fabs(k - 1) < 1e-4f) return base;
-    Model m = it->second;
-    for (ModelMaterial& mt : m.materials) dropPictures(mt);
-    m.extraTextures.clear();   // (the copy's textures are the one as made's)
-    {   // scaled about its feet (the origin: where it stands)
-        const float M[16] = {k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1};
-        transformModel(m, M);
-        m.stats.size = {m.stats.size.x * k, m.stats.size.y * k, m.stats.size.z * k};
-    }
+    Model m = job->second.get();
+    scaling_.erase(job);
     return scaledModels_[name] = renderer_.upload(std::move(m), base);
+}
+
+void App::dropScaling(const std::function<bool(const std::string&)>& which) {
+    for (auto it = scaling_.begin(); it != scaling_.end();)
+        if (which(it->first)) unscaled_.push_back(std::move(it->second)), it = scaling_.erase(it);
+        else ++it;
 }
 
 void App::sizeMyAvatar() {
@@ -3595,10 +3809,12 @@ void App::sizeMyAvatar() {
     const float want = me ? me->heightCm : 0;
     const float cm = session.state() == Session::State::Joined && session.myHeightCm > 0 ? session.myHeightCm
                                                                                           : avatarHeightCm(session.policy, madeCm(key), want);
-    if (std::fabs(cm - myShownCm_) < 0.05f && myAvatar_.gpu) return;
+    if (std::fabs(cm - myShownCm_) < 0.05f && myAvatar_.gpu && myShownKey_ == key) return;
     auto g = avatarAt(key, cm);
     if (!g) return;
-    const std::vector<uint8_t> params = myAvatar_.gpu ? myAvatar_.params() : std::vector<uint8_t>{};
+    // (another avatar: its menu as it was left, not the last one's)
+    const std::vector<uint8_t> params = myShownKey_ == key && myAvatar_.gpu ? myAvatar_.params() : me ? me->avatarParams : std::vector<uint8_t>{};
+    myShownKey_ = key;
     myAvatar_ = Avatar();
     myAvatar_.bind(g);
     if (!params.empty()) myAvatar_.setParams(params);

@@ -203,7 +203,11 @@ private:
         uint64_t total = 0;
         std::vector<uint8_t> data;
         bool asked = false;
+        // all here: checked against its name and written on a thread (a big one took a fifth of a second)
+        struct Checked { bool ok = false, sealed = false; std::vector<uint8_t> bytes; };   // (bytes: a sealed one's)
+        std::future<Checked> checking;
     };
+    void pollDownloads();
     std::map<std::string, Download> downloads_;
     std::set<std::string> missing_;                         // the host said it hasn't got them
     uint32_t nextRequest_ = 1;

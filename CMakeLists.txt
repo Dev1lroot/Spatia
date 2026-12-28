@@ -131,6 +131,7 @@ add_library(spatia_common STATIC
   src/engine/identity_mono.cpp
   src/engine/threads.cpp
   src/server/host.cpp
+  src/server/keep.cpp
   src/server/physics.cpp
   src/common/level_shape.cpp
   src/client/session.cpp
@@ -229,7 +230,7 @@ add_executable(spatia
   src/client/pen.cpp
   src/client/avatar_streams.cpp
   src/client/editor.cpp
-  src/client/wand.cpp src/client/magnet.cpp
+  src/client/wand.cpp src/client/magnet.cpp src/client/mop.cpp src/client/aura.cpp
   src/client/loading.cpp
   src/client/avatar.cpp
   src/client/render.cpp

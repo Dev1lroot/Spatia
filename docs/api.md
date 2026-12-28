@@ -54,7 +54,7 @@ Every answer is JSON with `"ok": true` or `"ok": false` and an `"error"`:
 | 401 | no token, or the wrong one |
 | 403 | called from an address that isn't private |
 | 404 | no such endpoint, or nothing of that name on the avatar |
-| 409 | not now: no character is being played (on the characters' screen), or not in a world (chat) |
+| 409 | not now: no character is being played (on the start screen), or not in a world (chat) |
 | 503 | the game didn't answer within 3 s (loading something huge) |
 
 A request is answered between two frames (usually within 20 ms). Requests are at most 16 KB.
@@ -75,7 +75,7 @@ Where the player is:
  "world": {"instance": "Davy's instance", "players": 3, "host": true, "joined": true}}
 ```
 
-`page` is `characters` (the main menu) or `world`. `character` is there once one is chosen; `world` while in one.
+`page` is `start` (choosing who plays) or `world`. `character` is there once one is chosen; `world` while in one.
 
 ### `GET /api/v1/avatar`
 

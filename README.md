@@ -110,7 +110,7 @@ is:
 ## Running
 
 ```sh
-spatia                                    # the intro, then your characters
+spatia                                    # the intro, who is playing, then home
 spatia --vr                               # in a headset (--vr-sim: VR's drawing without one)
 spatia --character Alice --single --level hall.scena
 spatia --character Bob --join 192.168.1.5:27770 --password secret

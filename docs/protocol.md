@@ -149,7 +149,8 @@ A pen is a prop whose prop.json says `"pen": true` (the policy's `pens` and `pro
 - `StrokeGrow` (S->C: u32 line id, u32 pen, u32 author, u32 their number, u32 rgba, f32 width, u32 the first point's
   index, u16 n, n points), to those who see the pen's owner and the author; on joining, each pen's lines.
 - `StrokeErase` (C->S: u32 pen, u8 all, u16 n, n line ids): the lines its back touched (each within 0.5 m of the
-  pen), or all drawn with it (the admin's: every line).
+  pen), or all drawn with it (the admin's: every line). With a mop in hand (its prop id instead of a pen's): the
+  sender's own lines, whatever pen drew them (the admin's: anyone's), within 9 m of their head; `all` does nothing.
 - `StrokeGone` (S->C: u16 n, n line ids). A pen taken away takes its lines.
 
 Protocol 15 added lines on walls: in `StrokeDraw` and `StrokeGrow` a u8 comes after the width (1: on a wall), and then

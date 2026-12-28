@@ -161,6 +161,33 @@ bool Project::setIcon(const std::string& list, const std::string& name, const st
     return true;
 }
 
+std::string Project::previewFile() const {
+    const json m = manifest();
+    return m.is_object() && m.contains("preview") && m.at("preview").is_string() ? m.at("preview").get<std::string>() : "";
+}
+
+bool Project::setPreview(const std::string& diskPath, std::string& error) {
+    json m = manifest();
+    if (!m.is_object()) m = json::object();
+    const std::string was = previewFile();
+    std::vector<uint8_t> d;
+    std::string file;
+    if (!diskPath.empty()) {
+        Image img;
+        if (!readFileBytes(diskPath, d, MAX_PREVIEW_BYTES)) return error = "can't read " + diskPath + " (a picture of 4 MB at most)", false;
+        if (!decodePng(d, img) || img.w <= 0) return error = diskPath + " isn't a PNG or JPEG Spatia reads", false;
+        const std::string ext = d.size() > 1 && d[0] == 0xff ? ".jpg" : ".png";
+        file = "preview" + ext;
+        for (int n = 2; files.count(file) && file != was; ++n) file = "preview-" + std::to_string(n) + ext;
+    }
+    m.erase("preview");
+    if (!was.empty() && m.dump().find(json(was).dump()) == std::string::npos) files.erase(was);
+    if (!file.empty()) files[file] = std::move(d), m["preview"] = file;
+    setManifest(m);
+    touch();
+    return true;
+}
+
 void Project::removeFile(const std::string& name) {
     if (files.erase(name)) touch();
 }

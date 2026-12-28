@@ -71,6 +71,15 @@ void checkPicture(const Files& f, const std::string& name, const std::string& wh
     else if (img.w > 4096 || img.h > 4096) r.warnings.push_back(where + ": \"" + name + "\" is very big");
 }
 
+// its picture for the menus
+void checkPreview(const Files& f, const json& j, const std::string& J, PackReport& r, std::set<std::string>& used) {
+    if (!j.contains("preview")) return;
+    if (!j["preview"].is_string()) return r.errors.push_back(J + ": \"preview\" must be a picture's file name");
+    const std::string name = j["preview"].get<std::string>();
+    checkPicture(f, name, J + " preview", r, used);
+    if (const auto* d = findIn(f, name); d && d->size() > MAX_PREVIEW_BYTES) r.errors.push_back(J + ": \"preview\" is more than 4 MB");
+}
+
 // the model, as the game reads it (its manifest applied); the textures it and the manifest's "materials" name
 bool checkModel(const Files& f, const json& j, const std::string& J, const std::string& mp, Model& m, PackReport& r, std::set<std::string>& used) {
     // the model, as the game reads it (its avatar.json applied)
@@ -115,8 +124,9 @@ void checkAvatar(const Files& f, PackReport& r) {
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("avatar.json isn't valid JSON (an object)");
     keys(j, "avatar.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "visemes", "blink", "bones", "physics",
-                            "toggles", "sliders", "scripts", "choices", "puppets", "attachments", "lights", "shapes", "params", "poses"},
+                            "toggles", "sliders", "scripts", "choices", "puppets", "attachments", "lights", "shapes", "params", "poses", "preview"},
          r);
+    checkPreview(f, j, "avatar.json", r, used);
     if (!want(j, "model", &json::is_string, "the model's file name", "avatar.json", r)) return r.errors.push_back("avatar.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
     if (!f.count(mp)) return r.errors.push_back("avatar.json: the model \"" + mp + "\" isn't in it");
@@ -339,7 +349,8 @@ void checkProp(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no prop.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("prop.json isn't valid JSON (an object)");
-    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "pen", "wand", "magnet", "scripts"}, r);
+    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "pen", "wand", "magnet", "mop", "scripts", "preview"}, r);
+    checkPreview(f, j, "prop.json", r, used);
     if (!want(j, "model", &json::is_string, "the model's file name", "prop.json", r)) return r.errors.push_back("prop.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
     if (!f.count(mp)) return r.errors.push_back("prop.json: the model \"" + mp + "\" isn't in it");
@@ -418,7 +429,8 @@ void checkWorld(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no world.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("world.json isn't valid JSON (an object)");
-    keys(j, "world.json", {"name", "author", "description", "level", "spawn", "objects", "scripts", "screens", "pens", "rules"}, r);
+    keys(j, "world.json", {"name", "author", "description", "level", "spawn", "objects", "scripts", "screens", "pens", "rules", "menus", "preview"}, r);
+    checkPreview(f, j, "world.json", r, used);
     if (j.contains("rules")) {
         std::vector<std::string> wrong;
         const GameRules rules = readGameRules(j["rules"], wrong);
@@ -504,6 +516,18 @@ void checkWorld(const Files& f, PackReport& r) {
         }
         for (const std::string& e : ws.errors) r.errors.push_back("script, when run: " + e);
     }
+    if (want(j, "menus", &json::is_object, "an object (a part's targetname: the window it opens)", "world.json", r))
+        for (const auto& [part, menu] : j["menus"].items()) {
+            const auto& all = worldMenus();
+            if (!menu.is_string() || std::find(all.begin(), all.end(), menu.get<std::string>()) == all.end()) {
+                std::string names;
+                for (const std::string& m : all) names += (names.empty() ? "" : ", ") + m;
+                r.errors.push_back("world.json menus \"" + part + "\": must be one of " + names);
+            }
+            bool there = false;
+            for (int i = 0; any && i < ws.count(); ++i) there = there || (ws.world().entities[size_t(i)].props.targetname == part && ws.world().usable(i));
+            if (!there) r.errors.push_back("world.json menus: no part named \"" + part + "\" that can be pressed");
+        }
     char b[256];
     std::snprintf(b, sizeof b, "world: %u triangles, %zu materials, %zu lights, %d entities (%d to press), %zu world scripts, %.0f x %.0f x %.0f m",
                   m.stats.triangles, m.materials.size(), m.lights.size(), entities, usable, scripts.size(), m.stats.size.x, m.stats.size.z, m.stats.size.y);
@@ -542,6 +566,26 @@ bool addFile(Files& files, const std::string& stored, const std::string& from, P
 std::string findBeside(const std::string& name, const std::string& modelPath) {
     const fs::path at = fs::path(modelPath).parent_path();
     return findNear(name, {at.empty() ? fs::path(".") : at});
+}
+
+bool packagePicture(const std::vector<uint8_t>& bytes, Image& out) {
+    Files files;
+    std::string err;
+    if (!isPackage(bytes) || !readZip(bytes, files, err)) return false;
+    for (const char* m : {"world.json", "avatar.json", "prop.json"}) {
+        auto it = files.find(m);
+        if (it == files.end()) continue;
+        const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
+        if (!j.is_object() || !j.contains("preview") || !j.at("preview").is_string()) return false;
+        const std::vector<uint8_t>* f = findIn(files, j.at("preview").get<std::string>());
+        return f && f->size() <= MAX_PREVIEW_BYTES && decodePng(*f, out) && out.w > 0 && out.h > 0;
+    }
+    return false;
+}
+
+const std::vector<std::string>& worldMenus() {
+    static const std::vector<std::string> all{"avatars", "play", "settings", "players"};
+    return all;
 }
 
 std::string PackReport::text() const {
@@ -669,6 +713,7 @@ PackReport buildModelPackage(const std::string& source, const std::string& J, st
         if (t.contains("textures") && t["textures"].is_object())
             for (auto& [k, v] : t["textures"].items()) file(v, "textures/", w + " textures \"" + k + "\"");
     };
+    if (cfg.contains("preview")) file(cfg["preview"], "", "preview");
     if (cfg.contains("toggles") && cfg["toggles"].is_array())
         for (json& t : cfg["toggles"]) effect(t, "toggles");
     if (cfg.contains("choices") && cfg["choices"].is_array())
@@ -759,6 +804,7 @@ PackReport buildWorld(const std::string& folder, std::vector<uint8_t>& out) {
     if (cfg.contains("scripts") && cfg["scripts"].is_array())
         for (const json& s : cfg["scripts"])
             if (s.is_string()) take(s.get<std::string>(), "world.json scripts");
+    if (cfg.contains("preview") && cfg["preview"].is_string()) take(cfg["preview"].get<std::string>(), "world.json preview");
     f["world.json"] = d;
     out = writeZip(f);
     const PackReport whole = checkPackage(out);

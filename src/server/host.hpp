@@ -24,6 +24,7 @@
 #include "engine/identity.hpp"
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <tuple>
 #include <memory>
@@ -80,6 +81,9 @@ public:
     void say(const std::string& text);            // chat from the host
     std::vector<PeerInfo> peers() const;
     std::vector<PropInfo> props() const;
+    // what the admin puts in this world kept in this folder between runs (server/keep.cpp: a player's home); set before
+    // they come in
+    void keepIn(const std::string& dir);
     // the player with this signature is the admin (the hosting player): they may remove anyone's props
     void setAdmin(const std::string& uuid) { adminUuid_ = uuid; }
     // what each player may do (by signature): as set for them, else the defaults; the admin anything. Changed: applied
@@ -249,6 +253,24 @@ private:
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> strokeOf_;   // (pen, author, their number) -> id
     uint32_t nextStroke_ = 1;
     size_t strokePoints_ = 0;
+    struct Kept {
+        struct Thing {
+            std::string hash;
+            Transform xf;
+            PropConfig cfg;
+        };
+        std::vector<Thing> props;
+        std::vector<Stroke> strokes;   // (pen: its place in props)
+        std::vector<Screen> screens;
+    };
+    std::string keepDir_;
+    bool keptBack_ = false;            // (brought back: from here on what is there is kept)
+    uint64_t keptHash_ = 0;
+    double keepAt_ = 0;
+    std::future<bool> keeping_;
+    void gatherKept(const Peer& admin, Kept& k) const;
+    void keepTick(double now, bool last = false);
+    void bringKept(Peer& admin);
     void onStrokeDraw(Peer& p, Reader& r);
     void onStrokeErase(Peer& p, Reader& r);
     void sendStroke(Peer* to, const Stroke& s, uint32_t first);   // (to null: all who see its pen's owner and its author)
