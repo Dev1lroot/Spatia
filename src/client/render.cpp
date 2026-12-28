@@ -1,3 +1,7 @@
+#include "render/BlockCompress.h"
+#ifdef SPATIA_VULKAN
+#include "engine/vk/vkgl.hpp"
+#endif
 #include "client/render.hpp"
 #include "engine/image.hpp"
 #include "core/Document.h"
@@ -555,8 +559,15 @@ GLuint textureFromBytes(const std::vector<uint8_t>& file, bool repeat) {
     GLuint t = 0;
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.w, img.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
-    glGenerateMipmap(GL_TEXTURE_2D);
+    bool small = false;
+#ifdef SPATIA_VULKAN
+    static const bool plain = std::getenv("SPATIA_PLAIN_TEXTURES") != nullptr;   // (dev aid: to compare)
+    if (!plain && vkgl::blockPictures() && img.w >= 64 && img.h >= 64) small = vkgl::blockPicture(t, img.w, img.h, animus::compressPicture(img.rgba.data(), img.w, img.h).levels);
+#endif
+    if (!small) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.w, img.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+    }
     if (texAniso > 1) {
         float most = 1;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &most);

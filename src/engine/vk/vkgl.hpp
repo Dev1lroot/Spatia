@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -35,7 +36,7 @@ struct Handles {
     void *instance = nullptr, *physicalDevice = nullptr, *device = nullptr;
     uint32_t queueFamily = 0, queueIndex = 0;
     void* queue = nullptr;                     // (the one the GL calls' work goes to: index queueIndex)
-    bool wideLines = false, anisotropy = false;   // (the device's features, as they were turned on)
+    bool wideLines = false, anisotropy = false, blockCompression = false;   // (the device's features, as they were turned on)
 };
 Handles handles();
 // a texture (GL name) copied into an image not ours (a VR swapchain's, VkImage), left ready to be shown
@@ -46,6 +47,11 @@ void copyToExternal(unsigned texture, uint64_t vkImage, int w, int h);
 // glDeleteTextures of the name); externalWritten() after each time it is drawn into, before it is read.
 unsigned wrapExternal(uint64_t vkImage, uint64_t vkView, int w, int h, bool depth);
 void externalWritten();
+// a texture (GL name) given a picture in BC7 blocks (Animus' render/BlockCompress), every mip level: a quarter of the
+// memory of RGBA8. Where the GPU has it; it isn't written again
+bool blockPictures();
+bool blockPicture(unsigned texture, int w, int h, const std::vector<std::vector<uint8_t>>& levels);
+std::string memoryReport();   // (dev aid: what the textures take)
 // what is recorded so far, to the GPU now (and waited for): before the image is handed over
 void submit();
 bool active();

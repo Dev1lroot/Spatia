@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -49,6 +50,7 @@ namespace {
 
 void showerThread();
 void showDrain();
+void flushAndWait();
 void rtStart();
 long drawsThisRun = 0, pipelinesThisRun = 0, renderingsThisRun = 0, barriersThisRun = 0;   // (the performance test's)
 constexpr int FRAMES = 2;          // frames recorded while the GPU works on the last
@@ -186,6 +188,7 @@ struct Frame {
     std::shared_ptr<Image> shown;                                    // the finished picture, safe from the next frame's drawing
     Ring ring;
     std::vector<std::shared_ptr<void>> trash;           // let go of once the frame is done
+    std::vector<std::shared_ptr<void>> staged;          // (big uploads' bytes: stagingAlloc)
     std::vector<std::function<void()>> later;
     RtFrame rt;
 };
@@ -241,7 +244,7 @@ struct Ctx {
     RtFrame rtEmpty;                                    // (no scene yet this frame: nothing, but something to bind)
     VkAccelerationStructureKHR rtCur = VK_NULL_HANDLE;  // what draws bind
     VkBuffer rtCurTable = VK_NULL_HANDLE;
-    bool dualSrc = false, anisotropy = false, clipDistance = false, wideLines = false;
+    bool dualSrc = false, anisotropy = false, clipDistance = false, wideLines = false, blocks = false;
     VkPipelineCache cache = VK_NULL_HANDLE;
 
     // the window
@@ -331,6 +334,8 @@ struct Ctx {
     struct {
         bool ok = false, light = false;
         std::string why = "not started";
+        bool failed = false, said = false;   // (it would not start: when to try again)
+        std::chrono::steady_clock::time_point retry;
         NVSDK_NGX_Parameter* caps = nullptr;
         struct View {   // (each with its history: the window's or the left eye's, the right eye's)
             NVSDK_NGX_Handle* handle = nullptr;
@@ -713,10 +718,36 @@ void growLevels(Texture& t) {
     ++g->texGen;
 }
 
+// a big upload's bytes: a buffer of its own in the computer's memory, gone once the GPU has them (the frame's ring
+// keeps what it grows to). Much of it in one frame, as a model with many pictures: sent off before there is more
+Slice stagingAlloc(VkDeviceSize size) {
+    if (size <= (VkDeviceSize(2) << 20)) return ringAlloc(size, 16);
+    static VkDeviceSize held = 0;
+    static uint64_t frameOf = 0;
+    if (frameOf != g->serial) frameOf = g->serial, held = 0;
+    if (held && held + size > (VkDeviceSize(128) << 20)) {
+        flushAndWait();
+        std::vector<std::shared_ptr<void>>& t = frame().staged;
+        t.clear(), held = 0;
+    }
+    held += size;
+    auto s = std::make_shared<Store>();
+    s->size = size;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = size, bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info{};
+    VK(vmaCreateBuffer(g->vma, &bi, &ai, &s->buf, &s->mem, &info));
+    frame().staged.push_back(s);
+    return {s->buf, 0, static_cast<uint8_t*>(info.pMappedData)};
+}
+
 void upload(Image& im, uint32_t level, int x, int y, int z, int w, int h, int d, const std::vector<uint8_t>& px, bool layered) {
     if (px.empty()) return;
+    const Slice s = stagingAlloc(px.size());
     sync();
-    const Slice s = ringAlloc(px.size(), 16);
     std::memcpy(s.p, px.data(), px.size());
     VkBufferImageCopy c{};
     c.bufferOffset = s.off;
@@ -1205,7 +1236,7 @@ void beginFrame() {
     }
     VK(vkWaitForFences(g->dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
     VK(vkResetFences(g->dev, 1, &f.fence));
-    f.trash.clear();
+    f.trash.clear(), f.staged.clear();
     for (auto& fn : f.later) fn();
     f.later.clear();
     for (auto& b : f.ring.blocks) b.used = 0;
@@ -2181,7 +2212,7 @@ void dlssLight(bool on) {
 
 bool dlssAvailable() {
 #ifdef SPATIA_DLSS
-    return active() && g->dlss.ok;
+    return active() && g->dlss.ok && (!g->dlss.failed || std::chrono::steady_clock::now() >= g->dlss.retry);
 #else
     return false;
 #endif
@@ -2248,11 +2279,15 @@ bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned outp
         if (NVSDK_NGX_FAILED(r) || !s.handle) {
             char hex[16];
             std::snprintf(hex, sizeof(hex), "0x%08x", unsigned(r));
-            all.why = std::string("could not make DLSS (") + hex + ")", all.ok = false;
-            std::cerr << "DLSS: " << all.why << "\n";
+            // (mostly the graphics card's memory, full just now: tried again in a while, TAA till then)
+            all.why = std::string("could not start, the graphics card's memory may be full (") + hex + "); tried again every few seconds";
+            all.failed = true, all.retry = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            s.handle = nullptr;
+            if (!all.said) std::cerr << "DLSS: " << all.why << "\n", all.said = true;
             resetTracking();
             return false;
         }
+        if (all.failed) all.failed = false, all.why = "ready", std::cerr << "DLSS: started\n";
         s.mode = mode, s.light = all.light, s.inW = c->w, s.inH = c->h, s.outW = o->w, s.outH = o->h;
         reset = true;
     }
@@ -2442,6 +2477,7 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.features.dualSrcBlend = g->dualSrc = have.dualSrcBlend;
     f2.features.samplerAnisotropy = g->anisotropy = have.samplerAnisotropy;
+    f2.features.textureCompressionBC = g->blocks = have.textureCompressionBC;
     f2.features.shaderClipDistance = g->clipDistance = have.shaderClipDistance;
     f2.features.largePoints = have.largePoints;
     f2.features.independentBlend = have.independentBlend;
@@ -2955,7 +2991,7 @@ Handles handles() {
     Handles h;
     if (!g) return h;
     h.instance = g->inst, h.physicalDevice = g->phys, h.device = g->dev, h.queueFamily = g->family, h.queueIndex = 0;
-    h.queue = g->queue, h.wideLines = g->wideLines, h.anisotropy = g->anisotropy;
+    h.queue = g->queue, h.wideLines = g->wideLines, h.anisotropy = g->anisotropy, h.blockCompression = g->blocks;
     return h;
 }
 
@@ -2975,6 +3011,78 @@ unsigned wrapExternal(uint64_t vkImage, uint64_t vkView, int w, int h, bool dept
     t.sp.wrap[0] = t.sp.wrap[1] = t.sp.wrap[2] = GL_CLAMP_TO_EDGE;
     t.sp.maxLevel = 0;
     return name;
+}
+
+bool blockPictures() { return active() && g->blocks; }
+
+bool blockPicture(unsigned texture, int w, int h, const std::vector<std::vector<uint8_t>>& levels) {
+    if (!blockPictures() || levels.empty() || w <= 0 || h <= 0) return false;
+    auto it = g->textures.find(texture);
+    if (it == g->textures.end()) return false;
+    size_t bytes = 0;
+    for (const auto& l : levels) bytes += l.size();
+    const Slice s = stagingAlloc(bytes);
+    auto im = std::make_shared<Image>();
+    im->fmt = VK_FORMAT_BC7_UNORM_BLOCK, im->w = uint32_t(w), im->h = uint32_t(h), im->levels = uint32_t(levels.size());
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D, ci.format = im->fmt, ci.extent = {im->w, im->h, 1}, ci.mipLevels = im->levels, ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT, ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (vmaCreateImage(g->vma, &ci, &ai, &im->img, &im->mem, nullptr) != VK_SUCCESS) return false;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = im->img, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = im->fmt;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, im->levels, 0, 1};
+    VK(vkCreateImageView(g->dev, &vi, nullptr, &im->view));
+    sync();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_NONE, b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = im->img, b.subresourceRange = vi.subresourceRange;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(g->cmd, &di);
+    std::vector<VkBufferImageCopy> copies;
+    VkDeviceSize at = s.off;
+    for (uint32_t m = 0; m < im->levels; ++m) {
+        std::memcpy(s.p + (at - s.off), levels[m].data(), levels[m].size());
+        VkBufferImageCopy c{};
+        c.bufferOffset = at, c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+        c.imageExtent = {std::max(1u, im->w >> m), std::max(1u, im->h >> m), 1};
+        copies.push_back(c), at += levels[m].size();
+    }
+    vkCmdCopyBufferToImage(g->cmd, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, uint32_t(copies.size()), copies.data());
+    g->unsynced = true;
+    retire(it->second.im);
+    it->second.target = GL_TEXTURE_2D, it->second.im = std::move(im), it->second.ifmt = GL_RGBA8;
+    ++g->texGen;
+    return true;
+}
+
+std::string memoryReport() {   // (dev aid: what the pictures take, the greatest first)
+    if (!active()) return "";
+    std::map<std::string, std::pair<int, double>> by;
+    for (const auto& [name, t] : g->textures) {
+        if (!t.im || t.im->external || !t.im->mem) continue;
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(g->vma, t.im->mem, &info);
+        auto& e = by[std::to_string(t.im->w) + "x" + std::to_string(t.im->h) + " format " + std::to_string(int(t.im->fmt))];
+        ++e.first, e.second += double(info.size) / 1048576;
+    }
+    std::vector<std::pair<double, std::string>> all;
+    double sum = 0;
+    for (const auto& [k, e] : by) all.push_back({e.second, k + " x" + std::to_string(e.first)}), sum += e.second;
+    std::sort(all.rbegin(), all.rend());
+    VkDeviceSize ring = 0;
+    for (const Frame& f : g->frames)
+        for (const auto& b : f.ring.blocks) ring += b.size;
+    char line[160];
+    std::snprintf(line, sizeof line, "[mem] textures %.0f MB, rings %.0f MB", sum, double(ring) / 1048576);
+    std::string out = line;
+    for (size_t i = 0; i < all.size() && i < 8; ++i) std::snprintf(line, sizeof line, "\n[mem]   %.0f MB: ", all[i].first), out += line + all[i].second;
+    return out;
 }
 
 void externalWritten() {

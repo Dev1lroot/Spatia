@@ -2592,6 +2592,12 @@ void App::frame(double dt) {
                               drawn_.globalIllumination};
     GpuTimes::get().frame(now);
 #ifdef SPATIA_VULKAN
+    if (static const bool said = std::getenv("SPATIA_GPU_MEM") != nullptr; said) {   // (dev aid: what is in the GPU's memory, every 3 s)
+        static double at = 0;
+        if (now - at > 3) at = now, std::fprintf(stderr, "%s\n", vkgl::memoryReport().c_str());
+    }
+#endif
+#ifdef SPATIA_VULKAN
     vkgl::dlssLight(inVr());   // (two big pictures a frame, 90 times a second: its lighter model takes less than half as long)
 #endif
     if (inVr()) {
