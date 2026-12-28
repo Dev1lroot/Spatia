@@ -16,6 +16,9 @@
 // own (the host's: anyone's), T to chat, V to talk (push-to-talk), Esc the menu.
 // VR: the left stick walks where you look, the right one turns, a grip picks up a model by the hand, the trigger
 // clicks windows (pointed at by the controller's ray), the left lower button the menu.
+#include "client/gpu_times.hpp"
+#include "common/ease.hpp"
+#include "client/avatar_streams.hpp"
 #include "client/avatar.hpp"
 #include "client/browser.hpp"
 #include "client/file_dialog.hpp"
@@ -105,7 +108,7 @@ public:
         uint16_t port = 0;
         int frames = 0;
     };
-    std::optional<PendingJoin> pendingJoin_;  // (the loading screen drawn first, then we reach the host)
+    std::optional<PendingJoin> pendingJoin_, noteJoin_;   // (the second: reached, to be kept among those played once we are in)  // (the loading screen drawn first, then we reach the host)
     bool connectNow(const std::string& addr, uint16_t port, const std::string& password);
     struct LevelRead {
         std::string hash, error;
@@ -122,23 +125,33 @@ public:
     std::string status;                   // the menu's message line
     double now = 0;
 
-    enum class Page { Characters, Main, World };
+    enum class Page { Characters, World };   // (the main menu: the characters' circle, what to do beside it)
     Page screen = Page::Characters;
     Window& window(const std::string& id, const std::string& title, float w, float h);   // made the first time
     void openWindow(const std::string& id);
     void closeWindow(const std::string& id);
     void closeAll();
     bool isOpen(const std::string& id) const;
-    void selectCharacter(const Character& c);   // (then the Play menu)
-    void goHome(const std::string& characterId = "");   // the characters' circle (turned to this one)
+    void selectCharacter(const Character& c);   // who we play as
+    void goHome(const std::string& characterId = "");   // the main menu, its circle turned to this one ("": ours, the last)
     void loadMyAvatar();                        // me's avatar read again (and, in the world, offered to the host)
-    bool changeWorld(const std::string& path);  // (the host's: the world everyone is in)
+    bool changeWorld(const std::string& path);
+    // the world's game rules (common/game_rules) shown to its host, to confirm or correct: then `then` with what they
+    // chose. Straight on where it asks for none, or for what this host has already confirmed
+    void askRules(const std::string& world, bool again, const std::string& from, std::function<void(const GameRules& chosen, const GameRules& asked)> then);
+    struct RulesAsked {
+        GameRules asked, chosen;
+        std::string world, from;
+        std::function<void(const GameRules&, const GameRules&)> then;
+    } rulesAsked_;  // (the host's: the world everyone is in)
     void saveInstance();                        // what this instance is now (its limits, its world), kept
     std::string instanceId;                     // (the instance we host, as it is kept)
     // the circle: where it is turned to (counting on past its ends), and where it shows now (on its way there)
     int ringPos = 0;
     float ringShown = 0;
     int ringIndex() const;
+    // how wide the main menu's left side is, of a window (or VR's panel) this wide: the circle is in the middle of the rest
+    static float menuSide(float w) { return std::clamp(w * 0.27f, 250.0f, 360.0f); }
     float nameAt() const { return nameAt_; }   // (how far down the screen the front one's head is: its name over it)                      // the character in front (chars.size(): "New Character")
     void spin(int by);
     // a file chosen: the system's dialog where there is one, else the game's own browser
@@ -271,6 +284,23 @@ private:
     std::map<std::string, bool> penHashes_;
     // the phys wand (prop.json "wand": true; client/wand.cpp): held, what it points at given the physics in its window
     bool isWand(const std::string& hash);
+    // the Magnet (prop.json "magnet": true; client/magnet.cpp): held, what it points at comes to it
+    struct PropTraits { bool grab = true, magnet = false, wand = false; };
+    const PropTraits& propTraits(const std::string& hash);
+    int magnetHand();                     // (the hand holding one, -1 none)
+    bool ownBeam(int hand);               // (a tool in it with a beam of its own)
+    void magnetRay(int hand, vec3& o, vec3& d);
+    uint32_t magnetTarget(vec3 o, vec3 d);
+    void updateMagnet(double dt);
+    void drawMagnet();
+    void dropMagnet();
+    std::map<std::string, PropTraits> propTraits_;
+    uint32_t magnetProp_ = 0, magnetAim_ = 0;   // (what it holds; what it would take)
+    float magnetDist_ = 0, magnetKeep_ = 0, magnetPulled_ = 0;
+    vec3 magnetAt_;
+    mat4 magnetTurn_;
+    double magnetSent_ = 0;
+    bool magnetWas_ = false, magnetShot_ = false, magnetSpent_ = false;
     int wandHand();                       // (the hand holding one, -1 none)
     uint32_t wandTarget(vec3 o, vec3 d, float& t);
     void updateWand(double dt);
@@ -306,21 +336,40 @@ private:
         std::vector<uint32_t> tris;
     };
     std::map<uint32_t, PenLine> penLines_;
-    std::vector<Renderer::StrokeVertex> penLiveVerts_;
-    std::vector<uint32_t> penLiveTris_;
-    uint32_t penLiveRev_ = 0;
+    // (what is drawn: 0 in the air, 1 on walls; everyone's lines, and ours as we draw them)
+    struct PenMesh {
+        std::vector<Renderer::StrokeVertex> verts;
+        std::vector<uint32_t> tris;
+        uint32_t rev = 0;
+    };
+    PenMesh penAll_[2], penLive_[2];
+    struct PenLocal {                     // (a line of ours, shown till the host's copy has it all)
+        uint32_t key = 0, color = 0;
+        float width = 0;
+        bool wall = false;
+        std::vector<V3> pts, normals;
+        double until = 0;                 // (0: still being drawn)
+    };
+    std::vector<PenLocal> penMine_;       // (the last: the one being drawn, while penLine_)
+    bool editShot_ = false;               // (dev aid: the editor's pointer pressed)
+    bool penShot_ = false;                // (dev aid: pressed)
+    bool penLine_ = false, penOnWall_ = false;   // (a line under way; the one pressed for goes on walls alone)
+    bool penAim_ = false;                 // (a wall is painted if pressed now: where, shown there)
+    vec3 penAimAt_, penAimN_;
+    int penPicked_ = -1;                  // (the palette's cell the tip is on: a switch switched once)
+    void penBegin(uint32_t pen, bool wall, vec3 at, vec3 n);
+    void penPoint(vec3 at, vec3 n);
+    void penEnd();
+    void penSend(bool all);
     uint32_t penColor_ = 0x1e88e5ffu;     // (rgba: red the top byte)
     float penWidth_ = 0.006f;
     uint32_t penKey_ = 0, penPen_ = 0;    // (the stroke being drawn: our number for it, and its pen)
-    std::vector<V3> penLocal_, penUnsent_;
-    double penSentAt_ = 0, penLocalUntil_ = 0;
+    size_t penSentPts_ = 0;               // (of its points, those sent)
+    double penSentAt_ = 0;
     bool penDrawWas_ = false, penEraseWas_ = false, penErasing_ = false, penFlipped_ = false, penPickWas_ = false;
     double penDownAt_ = 0, penEraseSentAt_ = 0;
     std::vector<double> penTaps_;
-    uint32_t penMeshRev_ = 0, penMeshSession_ = ~0u;
-    size_t penMeshLocal_ = ~size_t(0);
-    std::vector<Renderer::StrokeVertex> penVerts_;
-    std::vector<uint32_t> penTris_;
+    uint64_t penMeshSession_ = ~0ull, penMeshLocal_ = ~0ull;
     float penPaletteYaw_ = 0;
     bool penPaletteSet_ = false;
     uint32_t nextLocalScreen_ = 0x80000000u, heldScreen_[2] = {0, 0};
@@ -379,6 +428,9 @@ private:
     std::set<int> touchingEntities_;
     // browser screens: each one's Firefox, and its page's picture
     std::map<uint32_t, std::unique_ptr<Browser>> browsers_;
+    BrowserKind browserKind() const { return settings.browser == "raccoon" ? BrowserKind::Raccoon : BrowserKind::Firefox; }
+    // may this screen's page load here: a known site, any with unknown sources on, the host's stream if we host or let them
+    bool pageAllowed(const std::string& url) const;
     std::map<uint32_t, GLuint> browserTex_;
     uint32_t browsing_ = 0;          // (the desktop's: the browser whose page the mouse and keys are on)
     View lastView_;                  // (the desktop's view: the mouse's ray through it)
@@ -438,9 +490,10 @@ public:
     bool menusOpen() const;   // a window open that holds the game up (a tool's, as the editor's, doesn't)
     void updateEditor(double dt);   // (each frame in a world: its window with us, its tool's presses; off when the host says so)
     void drawEditor();              // (what it can edit, lit; what is selected; the tool's handles and lines)
-    // its tools (client/editor.cpp): Select, Scale, Draw and Push/Pull are modes (EditTool); Union, Split, Undo,
+    void drawEditLabels();        // (its lengths and what it snaps to, written in the room: their pictures, before the frame)
+    // its tools (client/editor.cpp): Select, Scale, Draw, Rectangle, Push/Pull and the Eraser are modes (EditTool); Union, Split, Undo,
     // Redo and Save act at once
-    enum class EditTool { None, Select, Scale, Draw, PushPull };
+    enum class EditTool { None, Select, Scale, Draw, Rectangle, Circle, Polygon, PushPull, Erase };
     EditTool editTool() const;
     void setEditTool(EditTool t);
     size_t editSelected() const;
@@ -474,6 +527,12 @@ public:
 private:
     mat4 horizon_;                        // (the levelling: tracked space -> levelled tracked space)
     Quat horizonQ_{0, 0, 0, 1};
+    float standY_ = 0;            // (the head's height when standing: trackXf)
+    bool standKnown_ = false;
+    int centredWas_ = -1;
+    double stillSince_ = 0;
+    float eyeHeight() const;      // the avatar's eyes above its feet, standing
+    void findHeight();
     float vrRayHit_[2] = {-1, -1};        // (how far each hand's ray reaches a window, -1 none)
     // each hand's laser: how far it reaches (-1: nothing it meets), and what it meets there
     enum class Laser { None, Ui, Usable, Person, Surface };
@@ -494,16 +553,49 @@ private:
     Renderer renderer_;
     LevelRenderer levelRenderer_;   // (the level as Forma draws it: Animus' renderer on our Vulkan device)
     void waterView(PostFx& fx, vec3 eye);   // (before fx.begin: the eye in a func_water's volume or not)
+    double windowAt_ = -10, vrScaleAt_ = -10;   // (VR: when the computer's window was last drawn; the resolution's slider last moved)
+    int vrScaleSeen_ = 100;
+    // the graphics eased where the card can't keep up: the settings as they are drawn, the world's size besides
+    void easeGraphics(double dt);
+    EaseControl ease_;
+    GpuFrame gpuFrame_;
+    Settings drawn_;
+    float drawnRes_ = 1;
+    int easeStep_ = 0;
+    bool easeSaid_ = false;
+    double easeCpuAt_ = 0, cpuMs_ = 0, easeMemoryAt_ = 0;
     PostFx post_[3];   // (Settings > Video > Effects: AO, bloom, anti-aliasing; the world drawn through it. One a view:
                        // the desktop's, or each VR eye's, TAA's history its own)
     World world_;
     std::string worldHash_ = "-";
     std::vector<std::unique_ptr<Window>> windows_;
     std::set<std::string> pendingOpen_;
+    // VR: a window opened from another takes its place (Window::pile)
+    struct Opener {
+        std::string id;
+        float x = 0, y = 0;   // (where it was pressed: metres from its middle)
+    };
+    std::map<std::string, Opener> pendingFrom_;   // (of those not drawn yet)
+    Window* drawing_ = nullptr;                   // the window whose contents are being drawn, and so pressed
+    int piles_ = 0, orders_ = 0;
+    std::optional<Opener> openerOf(const std::string& id) const;
+    void seat(Window& w, const Opener& from);
+    int behind(const Window& w) const;            // how many of its pile are open before it
+    void settleWindows(float dt);                 // the piles' and the opening windows' motion
     std::vector<std::string> shotOpen_;
     std::map<std::string, UiInput> uiIn_;
     std::map<std::string, std::shared_ptr<GpuModel>> models_;
     std::map<std::string, std::string> modelErrors_;
+    std::unique_ptr<AvatarStreams> streams_;   // avatars shown without their model (client/avatar_streams)
+    std::shared_ptr<const Model> streamModel_;   // (mine as shown, its geometry kept, for its surface's stream)
+    std::weak_ptr<GpuModel> streamModelOf_;
+    double streamLogAt_ = 0;
+    void streamMyAvatar(int screenHeight);
+    void forgetSealedModels(bool all);   // others' protected avatars no longer worn by anyone here (or all)
+    double sealedCheckedAt_ = 0;
+public:
+    void offerMyAvatar();                // (as Settings > Avatar protection says)
+private:
     Avatar defaultAvatar_, myAvatar_;
     // avatars' heights: each model kept as made, and a copy scaled to each height it is shown at (shared by all who
     // are shown at that height)

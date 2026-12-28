@@ -370,6 +370,10 @@ void transformModel(Model& m, const float M[16]);
 
 // The default avatar (a head and two hands, on the head and hand.L / hand.R bones), as .forma bytes.
 std::vector<uint8_t> defaultAvatarForma();
+// The avatar whoever has none wears: assetsDir/avatars/default.avatar, else default.forma there, else the one above (""
+// for assetsDir: that one). As tall as from its feet's floor to its top, though nothing of it may be down there: the
+// host sizes who wears it from that, so the game and the host both take it from here.
+Model loadDefaultAvatar(const std::string& assetsDir);
 
 // a column-major 4x4 for a bone's frame: origin, then the axes
 void boneFrame(const V3& head, const V3& tail, float roll, float out[16]);

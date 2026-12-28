@@ -120,6 +120,8 @@ animus_copy_licenses("${SPATIA_RUN_DIR}/licenses")
 
 add_library(spatia_common STATIC
   src/common/net.cpp
+  src/common/stream_relay.cpp
+  src/common/world_extras.cpp
   src/common/types.cpp
   src/common/forma_model.cpp
   src/common/model_lod.cpp
@@ -137,7 +139,7 @@ add_library(spatia_common STATIC
   src/common/archive.cpp
   src/common/forma_state.cpp
   src/common/world_scripts.cpp
-  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp src/common/poses.cpp src/common/forma_pack.cpp src/common/osc.cpp src/common/model_history.cpp src/common/primitives.cpp
+  src/common/pack_check.cpp src/common/pack_sign.cpp src/common/avatar_seal.cpp src/common/avatar_stream.cpp src/common/creator_project.cpp src/common/prop.cpp src/common/ground.cpp src/common/library.cpp src/common/api_server.cpp src/common/hand_joints.cpp src/common/ray_pick.cpp src/common/edit_snap.cpp src/common/edit_shape.cpp src/common/game_rules.cpp src/common/xr_runtimes.cpp src/common/ease.cpp src/common/poses.cpp src/common/forma_pack.cpp src/common/osc.cpp src/common/model_history.cpp src/common/primitives.cpp
   src/engine/image.cpp
 )
 target_include_directories(spatia_common PUBLIC src)
@@ -168,7 +170,13 @@ target_link_libraries(spatia_tests PRIVATE spatia_common)
 add_executable(spatia-pack src/tools/pack.cpp)
 target_link_libraries(spatia-pack PRIVATE spatia_common)
 set_target_properties(spatia_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-add_test(NAME spatia COMMAND spatia_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# (each test in a program of its own, by its name in test_main.cpp's list, so that ctest -j runs them side by side)
+file(STRINGS ${CMAKE_SOURCE_DIR}/tests/test_main.cpp SPATIA_TESTS REGEX "^        T\\(test[A-Za-z0-9]+\\),$")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/test_main.cpp)
+foreach(line ${SPATIA_TESTS})
+  string(REGEX REPLACE ".*T\\((test[A-Za-z0-9]+)\\).*" "\\1" name ${line})
+  add_test(NAME ${name} COMMAND spatia_tests ${name} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endforeach()
 
 if(NOT SPATIA_CLIENT)
   return()
@@ -219,8 +227,9 @@ add_executable(spatia
   src/client/world.cpp
   src/client/level_renderer.cpp
   src/client/pen.cpp
+  src/client/avatar_streams.cpp
   src/client/editor.cpp
-  src/client/wand.cpp
+  src/client/wand.cpp src/client/magnet.cpp
   src/client/loading.cpp
   src/client/avatar.cpp
   src/client/render.cpp
@@ -238,6 +247,32 @@ target_compile_definitions(spatia PRIVATE GLFW_INCLUDE_NONE SPATIA_STB_IMAGE)
 target_link_libraries(spatia PRIVATE spatia_common glfw ${SPATIA_GL_LIB} opus speexdsp ${CMAKE_DL_LIBS})
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(spatia PRIVATE -Wall -Wextra)
+endif()
+
+# Raccoon, the other browser the browser screens may use (Settings > Browser): a program beside the game, in Rust, from
+# Raccoon's sources beside us. Without them, or without cargo, the game has Firefox alone (and says so).
+set(RACCOON_DIR "${CMAKE_SOURCE_DIR}/../Raccoon")
+find_program(SPATIA_CARGO cargo HINTS $ENV{HOME}/.cargo/bin NO_CMAKE_FIND_ROOT_PATH)
+option(SPATIA_RACCOON "build Raccoon's program for the browser screens, where cargo and ../Raccoon are" ON)
+if(SPATIA_RACCOON AND SPATIA_CARGO AND EXISTS ${RACCOON_DIR}/app/Cargo.toml)
+  set(raccoon_out ${CMAKE_BINARY_DIR}/raccoon-screen)
+  set(raccoon_env CARGO_TARGET_DIR=${raccoon_out})
+  set(raccoon_args build --release --quiet)
+  if(WIN32 AND CMAKE_CROSSCOMPILING)
+    set(raccoon_triple x86_64-pc-windows-gnu)
+    list(APPEND raccoon_args --target ${raccoon_triple})
+    list(APPEND raccoon_env CC_x86_64_pc_windows_gnu=${CMAKE_C_COMPILER} CXX_x86_64_pc_windows_gnu=${CMAKE_CXX_COMPILER}
+         CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=${CMAKE_C_COMPILER})
+    set(raccoon_exe ${raccoon_out}/${raccoon_triple}/release/spatia-raccoon.exe)
+  else()
+    set(raccoon_exe ${raccoon_out}/release/spatia-raccoon${CMAKE_EXECUTABLE_SUFFIX})
+  endif()
+  # (cargo itself knows what has changed: asked each time, at once done when nothing has. Raccoon failing to build
+  # doesn't stop the game's: it goes on with Firefox)
+  add_custom_target(spatia-raccoon ALL
+    COMMAND ${CMAKE_COMMAND} -E env ${raccoon_env} ${SPATIA_CARGO} ${raccoon_args} && ${CMAKE_COMMAND} -E copy_if_different ${raccoon_exe} ${SPATIA_RUN_DIR}/ || ${CMAKE_COMMAND} -E echo "Raccoon didn't build: the browser screens have Firefox alone"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tools/raccoon-screen
+    COMMENT "Raccoon for the browser screens" VERBATIM)
 endif()
 
 if(WIN32)
@@ -329,11 +364,13 @@ if(SPATIA_VULKAN AND SPATIA_DLSS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAK
     find_package(Git QUIET)
     if(GIT_FOUND)
       message(STATUS "DLSS: fetching the SDK (v${SPATIA_DLSS_VERSION})")
-      execute_process(COMMAND ${GIT_EXECUTABLE} clone -q --depth 1 --branch v${SPATIA_DLSS_VERSION} --filter=blob:none --sparse
-                              https://github.com/NVIDIA/DLSS.git ${SPATIA_DLSS_SDK} RESULT_VARIABLE clone_rc)
+      set(clone_rc 0)
+      if(NOT EXISTS ${SPATIA_DLSS_SDK}/.git)   # (else begun before and cut short: only its files are to come)
+        execute_process(COMMAND ${GIT_EXECUTABLE} clone -q --depth 1 --branch v${SPATIA_DLSS_VERSION} --filter=blob:none --sparse
+                                https://github.com/NVIDIA/DLSS.git ${SPATIA_DLSS_SDK} RESULT_VARIABLE clone_rc)
+      endif()
       if(clone_rc EQUAL 0)
-        execute_process(COMMAND ${GIT_EXECUTABLE} -C ${SPATIA_DLSS_SDK} sparse-checkout set include lib/Linux_x86_64/rel
-                                lib/Linux_x86_64/libnvsdk_ngx.a)
+        execute_process(COMMAND ${GIT_EXECUTABLE} -C ${SPATIA_DLSS_SDK} sparse-checkout set include lib/Linux_x86_64/rel)   # (and the files beside rel: libnvsdk_ngx.a)
       endif()
     endif()
   endif()
@@ -345,7 +382,7 @@ if(SPATIA_VULKAN AND SPATIA_DLSS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAK
     add_custom_command(TARGET spatia POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SPATIA_DLSS_LIB} ${SPATIA_RUN_DIR}/)
     message(STATUS "DLSS: on (SDK ${SPATIA_DLSS_VERSION}; needs an RTX GPU at run time)")
   else()
-    message(STATUS "DLSS: off (no SDK: git, and github.com/NVIDIA/DLSS reachable, fetch it)")
+    message(WARNING "DLSS: off (no SDK: git, and github.com/NVIDIA/DLSS reachable, fetch it)")
   endif()
 endif()
 

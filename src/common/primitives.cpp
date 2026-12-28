@@ -65,6 +65,7 @@ std::string formaBodyJson(const forma::Mesh& src, const float rgb[3]) {
         if (e.soft) o["soft"] = true;
         if (e.smooth) o["smooth"] = true;
         if (e.hidden) o["hidden"] = true;
+        if (e.curve != forma::kNone) o["curve"] = e.curve;   // (a circle stays one: pulled, its side is smooth)
         edges.push_back(std::move(o));
     }
     for (const forma::Face& f : m.faces) {

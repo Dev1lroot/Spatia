@@ -32,6 +32,73 @@ Models are named by the SHA-256 of their bytes, and kept by each player in `~/.c
 - **Download.** Players fetch what they lack with `AssetRequest`. The host serves only models in use: the level,
   avatars, props.
 
+## Protected avatars
+
+A player may bring their avatar **protected** (Settings > Avatars; on by default): encrypted before it leaves their
+computer, so the host passes on what it can't read. Protocol 16 added it (`src/common/avatar_seal`, on Monocypher).
+
+- **Sealed.** The avatar's bytes are encrypted with XChaCha20-Poly1305 under a new random key each time it is offered:
+  `SPSEAL1\n`, a 24-byte nonce, a 16-byte MAC, the ciphertext. The owner's public key is the additional data, so another
+  player who offers the same bytes shows nothing. It goes like any model, by the SHA-256 of the sealed bytes, with
+  `AvatarOffer`'s and `AvatarSet`'s `protected` on. The host and the players keep it in memory only, never on disk.
+- **Box keys.** After `Welcome` each player sends `BoxKey`: an X25519 public key made for this session, signed with
+  their character's key over `"Spatia box v1" 0 host id 0 key`. The host passes it on as `PeerBox`, and each player checks
+  the signature, so the host can't put its own key in a player's place.
+- **The key.** The owner sends the avatar's key to each player who may see it with `AvatarKey` (u32 to, str hash,
+  72 bytes), which the host passes on. It is encrypted for that player alone, under BLAKE2b of the two box keys' X25519
+  secret and both public keys, with the sealed avatar's hash as additional data.
+- **Who may see it.** Everyone here, or only those the owner chose (by signature). Someone without the key sees the
+  default avatar and doesn't download the sealed one. When someone is no longer allowed, the avatar is sealed again
+  under a new key.
+- **The rules still hold.** The host checks the size of the file, and scales the avatar by the height its owner gives,
+  within its limits. It can't count triangles, so each player's game does as it opens the avatar and shows the default
+  one if it is over the policy's limits. A host that wants to see every model itself turns `protectedAvatars` off (at the
+  end of the policy). Protected avatars are then turned down, and never sent in the clear instead.
+
+What this alone doesn't do: whoever is given the key has the whole avatar in their computer's memory, and a changed game
+can copy it from there. With "everyone here", a dishonest host can also join as a player and be given the key. For those
+the owner doesn't trust there is what follows.
+
+## Streamed avatars
+
+The players an owner chose get the avatar. The rest may be shown it without being given it (Settings > Avatars): its owner's
+game poses it and sends only what is to be seen (`src/common/avatar_stream`, `src/client/avatar_streams`). `AvatarKey`
+with "" for the hash gives them a key to the stream alone, and everything in it is sealed with that key as the avatar is, so
+the host passes on what it can't read.
+
+- `AvatarStream` (C->S: u8 n, n player ids, u8 whole, bytes; S->C: u32 from, bytes). The host sends each a copy, only
+  while it has taken the sender's protected avatar. It leaves out what is only the latest look of someone (`whole` 0)
+  for a player whose line is behind, and holds a player to 24 MB a second.
+- `AvatarStreamAsk` (C->S: u32 of; S->C: u32 from): something is missing here, send everything again.
+
+**The surface** (each packet's first byte is its kind):
+
+- `LOOK` (2), once, in pieces: each material's colours and its pictures, 1024 pixels at most. No names, maps or shaders.
+- `PATCH` (3): the faces this player can see from where they are, found by drawing the avatar small from their eyes on the
+  owner's computer. A margin round the edges is added, wider the faster they go round it. The body under clothes, the
+  mouth's inside and the far side aren't in it. A new patch is sent when something they see is missing from it, and every
+  4 seconds: its points have other numbers, in another order, each time and for each player.
+- `FRAME` (4), up to 30 times a second (fewer far off, or for one looking elsewhere): how each point of the patch moved
+  since the last frame, from where the avatar stands, in steps too fine to see. Every 2 seconds, and after a patch, all of
+  it anew. A frame that doesn't follow the last one is not used, and the player asks for all of it.
+
+Skeletons, weights, blend shapes, lipsync and scripts run only in the owner's game; what arrives is where points went.
+Between frames the surface moves on with its player's `Pose`. When nothing comes it stands still, and after 10 seconds
+the default avatar is shown.
+
+**Pictures** (1), the other way: the avatar drawn from each player's eyes and sent as a JPEG and its outline, shown on a card
+standing where it is. No geometry leaves at all, but it is flat, which shows in VR and when the line is slow.
+
+What remains: what is seen can be recorded, as in any game. Someone who watches the surface from every side with a changed
+game can collect faces that way, patch by patch, without the rig or what is never seen, and has its textures. How they
+move and where they look from is their own word, too: a changed game may say it goes round the avatar.
+
+## Through the internet
+
+Every player makes one TCP connection to the host, outwards, and everything goes through it: poses, voice, models, keys and
+avatars' streams. The host is the relay between players, so they need no open port and may be behind any number of NATs;
+they never connect to each other or learn each other's address. Only the host's own port (27770) has to be reachable.
+
 ## Being there
 
 - `Pose` (feet, yaw, head and hands) about 30 times a second. The host passes it on as `PeerPose`.
@@ -51,7 +118,7 @@ Models are named by the SHA-256 of their bytes, and kept by each player in `~/.c
   - anyone may take a browser screen to another address, unless it is locked. An update that the host refuses
     gets a `ScreenMoved` back to its sender, carrying the screen as it is.
 
-  A screen is its kind, its transform, its size, its URL (a browser's must be `http(s)`), then a flags byte:
+  A screen is its kind, its transform, its size, its URL (a browser's must be `http(s)`, or `host://`: below), then a flags byte:
   1 pinned (not moved by accident), 2 locked (only its owner uses it). Protocol 8 added the flags. A screen that only
   its owner sees never reaches the host.
 - Poses also carry 15 viseme weights (lipsync) and each hand's finger curl (trigger, grip). Where a hand's fingers are
@@ -85,6 +152,10 @@ A pen is a prop whose prop.json says `"pen": true` (the policy's `pens` and `pro
   pen), or all drawn with it (the admin's: every line).
 - `StrokeGone` (S->C: u16 n, n line ids). A pen taken away takes its lines.
 
+Protocol 15 added lines on walls: in `StrokeDraw` and `StrokeGrow` a u8 comes after the width (1: on a wall), and then
+each point is followed by the wall's normal there (three f32), which the ribbon lies flat to. Such a line may
+be rubbed out from 3 m, as far as it may be drawn from. Lines drawn with a pen that isn't their author's stay when the author leaves.
+
 Protocol 11 added these, and `mirrors`, `browsers` and `pens` at the end of the policy: off, the host turns new ones
 down and takes those up away (a player's own mirrors and browsers, which never reach the host, its client takes down).
 
@@ -106,6 +177,12 @@ goes back.
   see its owner, when it changes and after each `PropSpawn`. A prop that collides lands on the others that do (on
   their boxes, as turned), and players walk against it. A prop.json may say `"physics": {"collision": true}`, and
   `"wand": true` makes a prop a phys wand.
+
+Protocol 17 added `magnet` (u8), the last of the policy: whether the player may use a Magnet (a prop whose prop.json says
+`"magnet": true`). `PropMove` of a prop nobody else holds, that is neither the sender's own nor moved by the admin, is
+taken only within some 4.5 m of the sender's head, or within 20 m while they hold a magnet and may use it; else it is
+answered with `PropMoved`, as is one of a prop that says `"grab": false`. A world's game rules (world.json `rules`) aren't
+on the wire: the host reads them from the world, and what it confirms goes out as the policy.
 
 Protocol 14 gave the host a physics world (server/physics, on Jolt Physics): props with gravity are simulated
 there, and those held move by their holder's `PropMove` (pushing what they meet). `PropPhysics` gained f32 friction
@@ -140,6 +217,20 @@ only say what they did and are told where things are.
   the admin) only.
 
 Protocol 4 added `PropPoses`, `PropUse` and the policy's prop scripts switch; 3 had added the world's messages.
+
+## Streams from the host's computer
+
+A screen's address `host://<port>/<path>` is what a program on the host's own computer serves at `127.0.0.1:<port>`.
+Only the admin (or the server's console) may put one up. Protocol 15 added what carries it:
+
+- `StreamToken` (S->C, after `Welcome`: 32 bytes), what this player's stream connections show the host;
+- `StreamOpen` (C->S: u32 version, the token, u16 port), the first message of a connection of its own to the host's
+  usual port, in place of `Hello`;
+- `StreamReady` (S->C, empty): let in. From here on the connection's bytes are that port's, both ways.
+
+The host lets in only a token it gave out to someone still there, and only a port some screen shows now; it closes the
+connections of a port no screen shows any more, and of a player who left. In the player's game a port is opened on the
+loopback for each address shown, which their browser is sent to (`src/common/stream_relay`).
 
 ## The host's rules
 

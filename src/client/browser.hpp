@@ -1,5 +1,7 @@
 #pragma once
-// A floating browser screen's page, drawn by Firefox (Gecko), not a browser of our own.
+// A floating browser screen's page, drawn by a browser of the player's choice (Settings > Browser): Firefox (Gecko),
+// or Raccoon, the ecosystem's own (a small program beside the game, tools/raccoon-screen: started for each screen, it
+// sends the page's pictures over the loopback and takes the clicks, the wheel and the keys).
 //
 // Firefox has no way to be embedded on the desktop, so each browser screen runs one of its own: headless (no window),
 // with a profile made for it (thrown away after), driven over Marionette, Firefox's remote protocol on the loopback:
@@ -7,6 +9,7 @@
 // a second), and clicks, the wheel and typing are sent to it. Its sound plays from Firefox itself, on this machine.
 // A screen for everyone has everyone's own Firefox open the same URL (what each one then clicks is theirs).
 #include <atomic>
+#include <cstdint>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -22,11 +25,17 @@ const std::vector<std::string>& knownSites();
 bool knownSite(const std::string& url);        // (its host one of them, or under one)
 std::string normaliseUrl(const std::string& typed);   // "youtube.com" -> https://youtube.com; words -> a search
 
+enum class BrowserKind : uint8_t { Firefox, Raccoon };
+const char* browserName(BrowserKind k);
+
 class Browser {
 public:
-    Browser(int width, int height);
+    Browser(int width, int height, BrowserKind kind);
     ~Browser();
-    static bool available();          // Firefox is installed
+    static bool available(BrowserKind kind);   // it is installed (Raccoon: its program is beside the game)
+    BrowserKind kind() const { return kind_; }
+    // a page that may be opened whatever its site is (the host's stream: "http://127.0.0.1:1234"; "" none)
+    void allow(const std::string& origin);
     void open(const std::string& url);
     const std::string& url() const { return url_; }
     // the page's latest picture, if a newer one came (RGBA, width x height, top row first)
@@ -44,9 +53,15 @@ public:
 
 private:
     void run();
+    void runFirefox();
+    void runRaccoon();
+    bool launch(std::vector<std::string> args, const std::vector<std::pair<std::string, std::string>>& env);
+    void finish(int patienceMs);   // (the program told to go, and made to if it doesn't)
+    bool allowed(const std::string& url) const;
     bool send(const std::string& cmd, const std::string& params, std::string* result);
     int w_, h_;
-    std::string url_;
+    BrowserKind kind_;
+    std::string url_, origin_;
     std::thread thread_;
     std::atomic<bool> quit_{false};
     mutable std::mutex mu_;
@@ -55,9 +70,9 @@ private:
     std::vector<uint8_t> frame_;
     bool fresh_ = false;
     int fw_ = 0, fh_ = 0;
-    std::string status_ = "starting Firefox ...";
+    std::string status_ = "starting ...";
     int pid_ = -1, sock_ = -1, msgId_ = 1;
-    void* proc_ = nullptr;   // (Windows: Firefox's process handle)
+    void* proc_ = nullptr;   // (Windows: its process handle)
     std::string profile_, inbox_, pageUrl_;
     std::atomic<bool> editing_{false};
     bool askFocus_ = false;   // (a click sent: the focus asked again soon)

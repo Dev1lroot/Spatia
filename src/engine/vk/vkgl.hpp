@@ -49,7 +49,8 @@ void externalWritten();
 // what is recorded so far, to the GPU now (and waited for): before the image is handed over
 void submit();
 bool active();
-void present();              // the frame onto the window (glfwSwapBuffers' place); the next frame begins
+void present(bool show = true);   // the frame onto the window (glfwSwapBuffers' place; !show: only finished, the window as it was); the next frame begins
+void finish();               // all handed in so far, done by the GPU
 // (for the performance test: how long present's steps took, ms all told, since last asked; what the frames asked of Vulkan)
 struct PresentStats { double submit = 0, acquire = 0, blit = 0, show = 0, fence = 0; int frames = 0; long draws = 0, pipelines = 0, renderings = 0, barriers = 0, descriptors = 0; };
 PresentStats takeStats();
@@ -62,13 +63,15 @@ bool vramBudget(int& usedMB, int& budgetMB);
 // DLSS (NVIDIA's, through its NGX library; SPATIA_DLSS builds): whether there is it here (an RTX GPU, its driver, the
 // library beside the game), and if not, why
 bool dlssAvailable();
+// its lighter model (NVIDIA's convolutional one, in place of the transformer): for VR, two big pictures a frame
+void dlssLight(bool on);
 std::string dlssStatus();
 // modes: 0 DLAA, 1 quality, 2 balanced, 3 performance, 4 ultra performance. The size to draw the scene at for a window's
 bool dlssRenderSize(int mode, int outW, int outH, int& w, int& h);
 // upscales (GL texture names): colour (HDR, the render size, its view nudged by jitter render pixels, right and up the
 // image), its depth and motion (RG16F: how many pixels back to where each was last frame) into output (the window's
-// size, RGBA16F). reset: nothing to take from the frames before
-bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned output, int mode, float jitterX, float jitterY, bool reset);
+// size, RGBA16F). reset: nothing to take from the frames before. view: 0 or 1, each with its history (VR's two eyes)
+bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned output, int mode, float jitterX, float jitterY, bool reset, int view = 0);
 
 // Ray tracing (VK_KHR_ray_query, where the GPU has it; SPATIA_NO_RT in the environment: as if it hadn't). A mesh's quads
 // (four corners each, xyz, as the chunks' index buffer lays them): those light can't pass, and those with holes in their

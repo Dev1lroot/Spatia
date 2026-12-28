@@ -82,6 +82,9 @@ struct RoundedQuad {
 class Renderer {
 public:
     bool init();
+    // a batch's vertices put elsewhere (as many as it has: common/avatar_stream's surfaces)
+    void reshape(GpuModel& g, size_t batch, const std::vector<ModelVertex>& verts);
+    bool cover = false;   // everything drawn leaves its cover in the alpha, foliage and cut-outs too (a picture to be cut out)
     // sharing: a model of the same materials (the same avatar at another height): its textures used, not made again
     std::shared_ptr<GpuModel> upload(Model&& m, std::shared_ptr<GpuModel> sharing = nullptr);
     void beginScene(const View& v, float time);
@@ -114,8 +117,9 @@ public:
     struct StrokeVertex {
         float pos[3], dir[3], corner[2], half;
         uint8_t color[4];
+        float normal[3] = {0, 0, 0};   // (painted on a wall: the way out of it, which it faces; none: it faces the eye)
     };
-    void strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot = 0);
+    void strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot = 0);   // (slots 2, 3: walls')
     // a mirror on a unit quad: tex is what its reflected view drew (the same size and projection as this view)
     void mirror(GLuint tex, const mat4& xf, Round rd = {});
     const View& view() const { return v_; }
@@ -146,9 +150,9 @@ private:
     float clip_[4] = {0, 0, 0, 0};
     bool clipOn_ = false;
     GLuint overlayProg_ = 0, overlayVao_ = 0, overlayVbo_ = 0;
-    GLuint strokeProg_ = 0, strokeVao_[2] = {0, 0}, strokeVbo_[2] = {0, 0}, strokeEbo_[2] = {0, 0};
-    uint32_t strokeRev_[2] = {~0u, ~0u};
-    GLsizei strokeCount_[2] = {0, 0};
+    GLuint strokeProg_ = 0, strokeVao_[4] = {}, strokeVbo_[4] = {}, strokeEbo_[4] = {};
+    uint32_t strokeRev_[4] = {~0u, ~0u, ~0u, ~0u};
+    GLsizei strokeCount_[4] = {};
     GLuint mirrorProg_ = 0, skyProg_ = 0, compositeProg_ = 0, floorProg_ = 0, panelProg_ = 0, white_ = 0, emptyVao_ = 0, quadVao_ = 0, quadVbo_ = 0;
     std::shared_ptr<GpuModel> cube_;
     View v_;

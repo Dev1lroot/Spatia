@@ -3,7 +3,7 @@
 #include "client/world.hpp"
 #include "engine/image.hpp"
 
-#ifdef SPATIA_VULKAN
+#if defined(SPATIA_VULKAN)
 #include "engine/vk/vkgl.hpp"
 #include "render/Camera.h"
 #include "render/Gpu.h"
@@ -16,11 +16,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
+#include <utility>
 #include <vector>
 
 namespace spatia {
 
-#ifdef SPATIA_VULKAN
+#if defined(SPATIA_VULKAN)
 
 namespace {
 
@@ -94,7 +95,7 @@ struct LevelRenderer::Impl {
     }
     bool make(Picture& p, int w, int h) {
         if (p.w == w && p.h == h && p.glColor) return true;
-        vkgl::submit();   // (what the GL calls recorded that might still read the old ones: done)
+        if (p.glColor) vkgl::finish();   // (what still reads the old ones, on the GPU: done with them)
         free(p);
         forma::gpu::TextureDesc d;
         d.width = w, d.height = h, d.target = true;
@@ -163,7 +164,7 @@ bool LevelRenderer::init(std::string& error) {
 
 void LevelRenderer::shutdown() {
     if (!d_ || !d_->dev) return;
-    if (vkgl::active()) vkgl::submit();
+    if (vkgl::active()) vkgl::finish();   // (Animus' device waits for ours as it goes: nothing may be using it then, the worker that shows frames neither)
     for (auto& p : d_->pictures) d_->free(p);
     d_->pictures.clear();
     if (d_->scene) d_->scene->cleanup();
@@ -204,7 +205,7 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
         st.ambientOcclusion = false;   // (Spatia's own, over the whole frame, when it is on: occlusionAfter)
         st.cinematic = st.cinematic && q.shadows >= 3;   // (light rays, ray-traced shadows: on High only)
         if (!st.cinematic) st.lightRays = 0;
-        st.antialiasing = q.antialias > 0;
+        st.antialiasing = q.antialias == 1;   // (its multisampling: TAA, DLAA, DLSS and supersampling smooth it already; both cost twice)
         const int side = q.shadows >= 3 ? 4096 : q.shadows == 2 ? 2048 : 1024;
         d.scene->setShadowMapSize(side, side);
         d.scene->setSoftShadows(q.shadows > 0 && q.softShadows, std::clamp(double(q.shadowDistance), 4.0, 200.0));
@@ -224,6 +225,7 @@ bool LevelRenderer::draw(World& world, const View& view, Renderer& r) {
     if (!d.dev->beginFrame(sw, sh)) return false;
     // (the level lent to our document while it is drawn: moved, not copied, and given back)
     std::swap(d.doc.state, *level);
+    d.scene->setSameMoment(std::exchange(sameMoment, false));
     d.scene->render(d.doc, cam, forma::Preview(), 1.0, {p.color, p.depth});
     std::swap(d.doc.state, *level);
     d.dev->endFrame();

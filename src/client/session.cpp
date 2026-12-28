@@ -1,5 +1,8 @@
 #include "client/session.hpp"
+#include "common/model.hpp"
+#include "engine/sockets.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace spatia {
@@ -32,7 +35,8 @@ bool Session::connect(const std::string& host, uint16_t port, const std::string&
     conn_->flush();
     state_ = State::Connecting;
     closedWhy.clear();
-    peers.clear(), props.clear();
+    peers.clear(), props.clear(), theirs_.clear();
+    box_.make();
     return true;
 }
 
@@ -42,6 +46,7 @@ void Session::close() {
     if (state_ != State::Idle) state_ = State::Closed;
     uploads_.clear();
     downloads_.clear();
+    doors_.clear(), streamToken_.clear();
 }
 
 void Session::reset() {
@@ -62,7 +67,8 @@ void Session::reset() {
     events.clear();
     myAvatarHash.clear();
     avatarProblem.clear();
-    mine_.clear();
+    mine_.clear(), placed_.clear(), theirs_.clear();
+    mySealed_ = false, serverId_.clear();
     missing_.clear();
     pendingProps_.clear();
 }
@@ -83,6 +89,7 @@ void Session::tick(double now) {
         state_ = State::Closed;
         return;
     }
+    pollSealed();
     // our models, a piece at a time
     while (!uploads_.empty() && conn_->queuedBytes() < SEND_WINDOW) {
         Upload& u = uploads_.front();
@@ -161,6 +168,7 @@ void Session::handle(const Packet& pk, double now) {
         const std::string serverId = r.str(128);
         const bool needsPassword = r.u8() != 0;
         if (!r.ok) break;
+        serverId_ = serverId;
         const Signature sig = id_.sign(authMessage(serverId, nonce, name_, id_.publicKey()));
         std::array<uint8_t, 32> proof{};
         if (needsPassword) proof = passwordProof(nonce, password_);
@@ -180,12 +188,14 @@ void Session::handle(const Packet& pk, double now) {
         state_ = State::Joined;
         lastSent_ = now;
         sendBlocks();
-        if (!myAvatarHash.empty()) {   // (what we bring, now that we may)
-            Writer a;
-            a.str(myAvatarHash);
-            a.u64(mine_[myAvatarHash].size());
-            conn_->send(Msg::AvatarOffer, a);
+        {
+            const Signature sig = id_.sign(seal::boxMessage(serverId_, box_.pub));
+            Writer b;
+            b.fixed(box_.pub.data(), box_.pub.size());
+            b.fixed(sig.data(), sig.size());
+            conn_->send(Msg::BoxKey, b);
         }
+        if (!myAvatarHash.empty()) sendOffer();   // (what we bring, now that we may)
         if (!levelHash.empty()) want(levelHash);
         events.push_back({Event::Info, "joined " + serverName, 0});
         break;
@@ -221,6 +231,7 @@ void Session::handle(const Packet& pk, double now) {
         PublicKey key{};
         r.fixed(key.data(), key.size());
         if (!r.ok || uuidFromKey(key) != p.uuid) break;   // (the uuid is the key's: never take one on its word)
+        p.key = key;
         const bool fresh = !peers.count(p.id);
         peers[p.id] = p;
         if (fresh) events.push_back({Event::Info, p.name + " is here", p.id});
@@ -232,6 +243,7 @@ void Session::handle(const Packet& pk, double now) {
         if (it != peers.end()) {
             events.push_back({Event::Info, it->second.name + " left", id});
             peers.erase(it);
+            theirs_.erase(id);
             if (std::erase_if(strokes, [&](const auto& s) { return s.second.author == id; })) ++strokesRevision;
         }
         break;
@@ -241,6 +253,7 @@ void Session::handle(const Packet& pk, double now) {
         const std::string hash = r.str(64);
         r.u64();
         const ModelStats s = readStats(r);
+        const bool sealed = r.u8() != 0;
         if (!r.ok) break;
         if (id == myId) {
             if (!hash.empty()) avatarProblem.clear();
@@ -248,8 +261,53 @@ void Session::handle(const Packet& pk, double now) {
         }
         auto it = peers.find(id);
         if (it == peers.end()) break;
+        if (auto t = theirs_.find(id); t != theirs_.end() && it->second.avatarHash != hash) t->second.erase(it->second.avatarHash);
         it->second.avatarHash = hash;
         it->second.avatarStats = s;
+        it->second.avatarSealed = sealed;
+        if (sealed) fetchSealed(it->second);
+        break;
+    }
+    case Msg::PeerBox: {
+        const uint32_t id = r.u32();
+        PublicKey box{};
+        Signature sig{};
+        r.fixed(box.data(), box.size());
+        r.fixed(sig.data(), sig.size());
+        auto it = peers.find(id);
+        if (!r.ok || it == peers.end() || !verifySignature(it->second.key, seal::boxMessage(serverId_, box), sig)) break;   // (not theirs)
+        it->second.box = box, it->second.hasBox = true, it->second.seesMine = it->second.seesStream = false;
+        shareAvatar();
+        break;
+    }
+    case Msg::AvatarKey: {
+        const uint32_t id = r.u32();
+        const std::string h = r.str(64);
+        const std::vector<uint8_t> wrapped = r.bytes(seal::WRAPPED);
+        auto it = peers.find(id);
+        seal::Key key{};
+        if (!r.ok || it == peers.end() || !it->second.hasBox || (!h.empty() && !assets::validHash(h)) || !seal::unwrap(wrapped, h, it->second.box, box_, key)) break;
+        if (h.empty()) {
+            it->second.streams = true, it->second.streamKey = key;
+            break;
+        }
+        auto& all = theirs_[id];
+        if (all.count(h)) break;
+        if (all.size() >= 4)   // (the one shown, and those offered since: never many)
+            if (auto old = std::find_if(all.begin(), all.end(), [&](const auto& t) { return t.first != it->second.avatarHash; }); old != all.end()) all.erase(old);
+        all[h].key = key;
+        fetchSealed(it->second);
+        break;
+    }
+    case Msg::AvatarStream: {
+        const uint32_t id = r.u32();
+        std::vector<uint8_t> b = r.bytes(1000 * 1024);
+        if (r.ok && peers.count(id) && peers[id].streams && peers[id].avatarSealed && onStream) onStream(id, std::move(b));
+        break;
+    }
+    case Msg::AvatarStreamAsk: {
+        const uint32_t id = r.u32();
+        if (r.ok && peers.count(id) && peers[id].seesStream && onStreamAsk) onStreamAsk(id);
         break;
     }
     case Msg::AvatarRejected: {
@@ -280,6 +338,10 @@ void Session::handle(const Packet& pk, double now) {
         std::vector<uint8_t> bytes = std::move(d.data);
         downloads_.erase(it);
         if (sha256Hex(bytes) != h) break;   // (not what it was named: never kept)
+        if (seal::isSealed(bytes)) {   // (a protected avatar: never on the disk, not even sealed)
+            openSealed(h, bytes);
+            break;
+        }
         assets::put(bytes);
         if (onAsset) onAsset(h);
         break;
@@ -364,6 +426,7 @@ void Session::handle(const Packet& pk, double now) {
         else pr.vel = {};
         pr.spin = {}, pr.movedAt = now;
         pr.xf = xf;
+        pr.refused = pr.holder == myId && myId && holder != myId;   // (our own moves aren't told back to us: this is a no)
         pr.holder = holder;
         break;
     }
@@ -442,20 +505,31 @@ void Session::handle(const Packet& pk, double now) {
         if (std::erase_if(strokes, [&](const auto& s) { return s.second.pen == id; })) ++strokesRevision;
         break;
     }
+    case Msg::StreamToken: {
+        streamToken_ = r.bytes(32);
+        break;
+    }
     case Msg::StrokeGrow: {
         const uint32_t id = r.u32(), pen = r.u32(), author = r.u32(), key = r.u32(), rgba = r.u32();
         const float width = r.f32();
+        const bool wall = r.u8() != 0;
         const uint32_t first = r.u32();
         const uint16_t n = r.u16();
         if (!r.ok || n > 1000) break;
-        std::vector<V3> pts(n);
-        for (V3& q : pts) q = readV3(r);
+        std::vector<V3> pts(n), normals(wall ? n : 0);
+        for (size_t i = 0; i < n; ++i) {
+            pts[i] = readV3(r);
+            if (wall) normals[i] = readV3(r);
+        }
         if (!r.ok) break;
         Stroke& s = strokes[id];
         s.pen = pen, s.author = author, s.key = key, s.rgba = rgba, s.width = std::clamp(width, 0.001f, 0.05f);
         if (first > s.pts.size() || s.pts.size() + n > 65536) break;   // (a gap, or too long: as it is)
-        s.pts.resize(first);
+        if (first && s.wall != wall) break;
+        s.wall = wall;
+        s.pts.resize(first), s.normals.resize(wall ? first : 0);
         s.pts.insert(s.pts.end(), pts.begin(), pts.end());
+        s.normals.insert(s.normals.end(), normals.begin(), normals.end());
         ++strokesRevision;
         break;
     }
@@ -469,6 +543,28 @@ void Session::handle(const Packet& pk, double now) {
     }
 }
 
+std::string Session::streamAddress(const std::string& url) {
+    uint16_t port = 0;
+    std::string path;
+    if (!parseStreamUrl(url, port, path) || !conn_ || state_ != State::Joined || streamToken_.size() != 32) return "";
+    auto& d = doors_[port];
+    if (!d) {
+        sockaddr_in a{};
+        socklen_t n = sizeof a;
+        if (getpeername(conn_->fd(), (sockaddr*)&a, &n) != 0 || a.sin_family != AF_INET) return "";
+        d = std::make_unique<StreamDoor>(a.sin_addr.s_addr, ntohs(a.sin_port), port, streamToken_);
+    }
+    return d->port() ? "http://127.0.0.1:" + std::to_string(d->port()) + path : "";
+}
+
+std::string Session::streamOrigin(const std::string& url) const {
+    uint16_t port = 0;
+    std::string path;
+    if (!parseStreamUrl(url, port, path)) return "";
+    auto it = doors_.find(port);
+    return it == doors_.end() || !it->second->port() ? "" : "http://127.0.0.1:" + std::to_string(it->second->port());
+}
+
 void Session::sendBlocks() {
     for (const std::string& u : blockList) {
         Writer w;
@@ -478,23 +574,151 @@ void Session::sendBlocks() {
     }
 }
 
-void Session::offerAvatar(const std::vector<uint8_t>& forma) {
-    if (forma.empty()) myAvatarHash.clear();
-    else {
+void Session::offerAvatar(const std::vector<uint8_t>& forma, bool protect, bool stream) {
+    if (!placed_.count(myAvatarHash)) mine_.erase(myAvatarHash);   // (the one before: no longer given to anyone who asks)
+    avatarProblem.clear();
+    myAvatarHash.clear();
+    mySealed_ = myStreams_ = false, myMadeCm_ = 0;
+    for (auto& [id, p] : peers) p.seesMine = p.seesStream = false;
+    if (!forma.empty() && protect) {
+        ModelStats s;
+        std::string err;
+        if (modelStats(forma, s, err)) {
+            myKey_ = seal::newKey();
+            std::vector<uint8_t> sealed = seal::close(forma, myKey_, id_.publicKey());
+            myAvatarHash = sha256Hex(sealed);
+            mine_[myAvatarHash] = std::move(sealed);
+            myStreams_ = stream, myStreamKey_ = seal::newKey();
+            mySealed_ = true, myMadeCm_ = s.size.y * 100;
+        } else {
+            avatarProblem = "the avatar can't be read: " + err;
+            events.push_back({Event::Error, "your avatar: " + avatarProblem, 0});
+        }
+    } else if (!forma.empty()) {
         myAvatarHash = sha256Hex(forma);
         mine_[myAvatarHash] = forma;
     }
-    avatarProblem.clear();
-    if (!conn_ || state_ != State::Joined) return;   // (offered when the host has let us in: Welcome)
+    if (conn_ && state_ == State::Joined) sendOffer();   // (else offered when the host has let us in: Welcome)
+}
+
+void Session::sendOffer() {
     Writer w;
     w.str(myAvatarHash);
-    w.u64(forma.size());
+    w.u64(myAvatarHash.empty() ? 0 : mine_[myAvatarHash].size());
+    w.u8(mySealed_);
+    w.f32(myMadeCm_);
     conn_->send(Msg::AvatarOffer, w);
+    shareAvatar();
+}
+
+bool Session::sendStream(const std::vector<uint32_t>& to, const std::vector<uint8_t>& sealed, bool whole) {
+    if (!conn_ || state_ != State::Joined || !mySealed_ || to.empty() || to.size() > 255) return false;
+    if (sealed.empty() || sealed.size() > 1000 * 1024 || conn_->queuedBytes() > (whole ? 1024u : 256u) * 1024u) return false;   // (voice and poses wait behind it)
+    Writer w;
+    w.u8(uint8_t(to.size()));
+    for (uint32_t id : to) w.u32(id);
+    w.u8(whole);
+    w.bytes(sealed);
+    conn_->send(Msg::AvatarStream, w);
+    return true;
+}
+
+void Session::askStream(uint32_t of) {
+    if (!conn_ || state_ != State::Joined) return;
+    Writer w;
+    w.u32(of);
+    conn_->send(Msg::AvatarStreamAsk, w);
+}
+
+void Session::shareAvatar() {
+    if (!conn_ || state_ != State::Joined || !mySealed_) return;
+    for (auto& [id, p] : peers) {
+        if (!p.hasBox || p.seesMine) continue;
+        const bool all = !mayShow || mayShow(p.uuid);
+        if (!all && (!myStreams_ || p.seesStream)) continue;
+        const std::string what = all ? myAvatarHash : "";
+        const std::vector<uint8_t> key = seal::wrap(all ? myKey_ : myStreamKey_, what, box_, p.box);
+        if (key.empty()) continue;
+        Writer w;
+        w.u32(id);
+        w.str(what);
+        w.bytes(key);
+        conn_->send(Msg::AvatarKey, w);
+        p.seesMine = all, p.seesStream = !all;
+    }
+}
+
+const Session::Theirs* Session::theirsOf(const Peer& p) const {
+    auto it = theirs_.find(p.id);
+    if (it == theirs_.end()) return nullptr;
+    auto t = it->second.find(p.avatarHash);
+    return t == it->second.end() ? nullptr : &t->second;
+}
+
+std::string Session::avatarWhyNot(const Peer& p) const {
+    if (!p.avatarSealed || p.avatarHash.empty()) return "";
+    const Theirs* t = theirsOf(p);
+    if (!t) return "protected: they haven't shown it to you";
+    if (!t->done) return "protected: on its way";
+    if (!t->avatar.ok) return "protected: " + t->avatar.error;
+    return checkAvatar(policy, t->avatar.stats);   // (the host couldn't count it: each of us does, by the host's rules)
+}
+
+std::string Session::avatarKey(const Peer& p) const {
+    if (!p.avatarSealed) return p.avatarHash;
+    return p.avatarHash.empty() || !avatarWhyNot(p).empty() ? "" : p.uuid + "/" + p.avatarHash;   // (theirs alone)
+}
+
+bool Session::avatarBytes(const Peer& p, std::vector<uint8_t>& out) const {
+    if (!p.avatarSealed) return assets::get(p.avatarHash, out);
+    const Theirs* t = theirsOf(p);
+    if (!t || !t->done || !t->avatar.ok) return false;
+    out = t->avatar.bytes;
+    return true;
+}
+
+float Session::avatarProgress(const Peer& p) const {
+    if (!p.avatarSealed) return progress(p.avatarHash);
+    const Theirs* t = theirsOf(p);
+    if (!t || t->done) return 1;   // (not shown to us: nothing to wait for)
+    return std::min(progress(p.avatarHash), 0.99f);
+}
+
+void Session::fetchSealed(const Peer& p) {
+    const Theirs* t = p.avatarSealed ? theirsOf(p) : nullptr;
+    if (t && !t->begun) want(p.avatarHash);
+}
+
+void Session::openSealed(const std::string& hash, const std::vector<uint8_t>& sealed) {
+    for (const auto& [id, p] : peers) {
+        auto all = theirs_.find(id);
+        if (!p.avatarSealed || p.avatarHash != hash || all == theirs_.end()) continue;
+        auto it = all->second.find(hash);
+        if (it == all->second.end() || it->second.begun) continue;
+        it->second.begun = true;
+        it->second.opening = std::async(std::launch::async, [sealed, key = it->second.key, owner = p.key] {
+            Opened o;
+            if (!seal::open(sealed, key, owner, o.bytes)) o.error = "it doesn't open with the key they gave";
+            else o.ok = modelStats(o.bytes, o.stats, o.error);
+            if (!o.ok) o.bytes.clear();
+            return o;
+        });
+    }
+}
+
+void Session::pollSealed() {
+    for (auto& [id, all] : theirs_)
+        for (auto& [hash, t] : all) {
+            if (!t.begun || t.done || t.opening.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+            t.avatar = t.opening.get();
+            t.done = true;
+            if (auto p = peers.find(id); p != peers.end() && p->second.avatarHash == hash && t.avatar.ok) p->second.avatarStats = t.avatar.stats;
+        }
 }
 
 uint32_t Session::placeProp(const std::vector<uint8_t>& forma, const Transform& xf) {
     const std::string h = sha256Hex(forma);
-    mine_[h] = forma;
+    mine_[h] = forma, placed_.insert(h);
     const uint32_t req = nextRequest_++;
     pendingProps_[req] = xf;
     if (!conn_) return req;
@@ -561,13 +785,17 @@ void Session::moveProp(uint32_t id, const Transform& xf, int hand) {
     conn_->send(Msg::PropMove, w);
 }
 
-void Session::drawStroke(uint32_t pen, uint32_t key, uint32_t rgba, float width, const std::vector<V3>& pts) {
+void Session::drawStroke(uint32_t pen, uint32_t key, uint32_t rgba, float width, const std::vector<V3>& pts, const std::vector<V3>& normals) {
     if (!conn_ || state_ != State::Joined || pts.empty()) return;
+    const bool wall = normals.size() == pts.size();
     for (size_t at = 0; at < pts.size(); at += 512) {
         const size_t n = std::min<size_t>(512, pts.size() - at);
         Writer w;
-        w.u32(pen), w.u32(key), w.u32(rgba), w.f32(width), w.u16(uint16_t(n));
-        for (size_t i = at; i < at + n; ++i) writeV3(w, pts[i]);
+        w.u32(pen), w.u32(key), w.u32(rgba), w.f32(width), w.u8(wall), w.u16(uint16_t(n));
+        for (size_t i = at; i < at + n; ++i) {
+            writeV3(w, pts[i]);
+            if (wall) writeV3(w, normals[i]);
+        }
         conn_->send(Msg::StrokeDraw, w);
     }
 }

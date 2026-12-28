@@ -1,3 +1,4 @@
+#include "common/game_rules.hpp"
 #include "common/forma_pack.hpp"
 #include "creator/creator.hpp"
 #include "common/library.hpp"
@@ -781,7 +782,7 @@ void Creator::packagePanel(Gui& g) {
     }
     const char* more = proj_.kind == PackKind::Avatar ? " (toggles, visemes, scripts ...)" : proj_.kind == PackKind::Prop ? " (name, materials, scripts ...)"
                                                                                                                   : " (scripts ...)";
-    if (proj_.kind == PackKind::World) worldPlaces(g);
+    if (proj_.kind == PackKind::World) worldRules(g), worldPlaces(g);
     if (g.button("Edit " + std::string(proj_.manifestFile()) + more)) editManifest();
 
     // the files in it
@@ -1298,6 +1299,58 @@ int Creator::poserHit(vec3 o, vec3 d, vec3* at) {
     float t;
     if (rayToSegment(o, d, s->tail, s->tail, t) < std::max(0.02f, s->len * 0.15f) && t < bestT) bestT = t, best = 4, *at = o + d * t;
     return best;
+}
+
+// ---- a world's game rules: what its game needs on or off; whoever hosts it is shown them, and may correct them -----
+void Creator::worldRules(Gui& g) {
+    g.separator();
+    static bool open = false;
+    json m = proj_.manifest();
+    json rules = m.contains("rules") && m.at("rules").is_object() ? m.at("rules") : json::object();
+    g.row(2);
+    g.label("Game rules (" + std::to_string(rules.size() - rules.count("note")) + ")");
+    if (g.button(open ? "Done" : "Set...")) open = !open;
+    g.endRow();
+    if (!open) return;
+    g.note("What your world's game needs. Whoever hosts it sees these first, and confirms or corrects them. Leave the rest to them.", theme::dim);
+    bool changed = false;
+    for (const GameRule& r : gameRules()) {
+        const bool set = rules.contains(r.key);
+        g.row(2);
+        g.label(r.label, set ? theme::text : theme::dim);
+        if (r.number) {
+            double v = set && rules.at(r.key).is_number() ? rules.at(r.key).get<double>() : 0;
+            // (0, or less than it may be: the host's choice)
+            if (g.number(std::string("rule/") + r.key, v, 0, r.hi)) {
+                if (v < r.lo || (v == 0 && r.lo > 0)) rules.erase(r.key);
+                else rules[r.key] = v;
+                changed = true;
+            }
+        } else {
+            const bool on = set && rules.at(r.key).is_boolean() && rules.at(r.key).get<bool>();
+            if (g.button(!set ? "The host's choice" : on ? "On" : "Off", true, !set ? theme::button : on ? theme::accent : Rgba{0.45f, 0.2f, 0.18f, 1})) {   // (the host's, on, off, and round again)
+                if (!set) rules[r.key] = true;
+                else if (on) rules[r.key] = false;
+                else rules.erase(r.key);
+                changed = true;
+            }
+        }
+        g.endRow();
+    }
+    g.note("Numbers: 0 leaves it to the host.", theme::dim);
+    std::string note = rules.contains("note") && rules.at("note").is_string() ? rules.at("note").get<std::string>() : "";
+    const std::string was = note;
+    g.field("rulesnote", note, false, "why, in a line: Hide and seek, no peeking");
+    if (note != was) {
+        note.resize(std::min<size_t>(note.size(), 500));
+        if (note.empty()) rules.erase("note");
+        else rules["note"] = note;
+        changed = true;
+    }
+    if (!changed) return;
+    if (rules.empty()) m.erase("rules");
+    else m["rules"] = rules;
+    proj_.setManifest(m);
 }
 
 // ---- a world's places: its spawn, its objects ------------------------------------------------------------------

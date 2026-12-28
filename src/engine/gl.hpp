@@ -16,7 +16,7 @@ struct GLFWwindow;
 namespace spatia::gl {
 
 // the frame onto the window, and whether to wait for the screen: Vulkan's (vk/vkgl.hpp) when the game draws through it
-void swapBuffers(GLFWwindow* window);
+void swapBuffers(GLFWwindow* window, bool show = true);   // (!show: the frame ended, the window left as it was)
 void swapInterval(int n);
 bool vulkan();
 bool rayTracing();   // (Vulkan, on a GPU that traces rays: vkgl::rtAvailable)

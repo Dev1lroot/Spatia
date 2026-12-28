@@ -9,7 +9,7 @@
 
 namespace spatia {
 
-constexpr uint32_t PROTOCOL_VERSION = 14;   // (14: the host's physics: PropStates, friction and bounce in PropPhysics. 13: each player's own abilities in their policy, the phys wand, PropPhysics. 12: the editor in the policy. 11: pens' strokes; mirrors, browsers and pens in the policy. 2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
+constexpr uint32_t PROTOCOL_VERSION = 17;   // (17: the Magnet. 16: protected avatars. 15: strokes on walls; streams from the host's computer. 14: the host's physics: PropStates, friction and bounce in PropPhysics. 13: each player's own abilities in their policy, the phys wand, PropPhysics. 12: the editor in the policy. 11: pens' strokes; mirrors, browsers and pens in the policy. 2: visemes and fingers in poses; avatar params; screens. 3: world scripts. 4: props' scripts and physics. 5: avatars' heights. 6: the world changed. 7: tracked fingers in poses. 8: screens pinned and locked. 9: poses' postures. 10: body trackers in poses)
 constexpr uint16_t DEFAULT_PORT = 27770;
 constexpr uint16_t LAN_DISCOVERY_PORT = 27771;
 constexpr size_t ASSET_CHUNK = 256 * 1024;   // an asset (an avatar, a prop, the level) goes in pieces this big
@@ -34,8 +34,9 @@ enum class Msg : uint8_t {
     AssetChunk,     // both  str hash, u64 total size, u64 offset, bytes (ASSET_CHUNK at most)
     AssetMissing,   // S->C  str hash: the host does not have it (no longer)
     // ---- avatars ----
-    AvatarOffer,    // C->S  str hash ("" = the default avatar), u64 size
-    AvatarSet,      // S->C  u32 id, str hash ("" = the default), u64 size, ModelStats (the host's own count)
+    AvatarOffer,    // C->S  str hash ("" = the default avatar), u64 size, u8 protected (sealed: common/avatar_seal), f32 cm as made (a protected one's)
+    AvatarSet,      // S->C  u32 id, str hash ("" = the default), u64 size, ModelStats (the host's own count), u8 protected
+                    //       (then the host can't count: only its size and its height as said; each player counts it)
     AvatarRejected, // S->C  str why (yours: you are shown with the default avatar)
     // ---- being there ----
     Pose,           // C->S  Pose
@@ -75,8 +76,9 @@ enum class Msg : uint8_t {
     PeerHeight,     // S->C  u32 id, f32 cm: how tall that avatar is shown (the host's limits applied; to its player too)
     LevelChange,    // S->C  str level hash ("" = the flat world), u64 its size: the admin changed the world
     // ---- 3D pens (props with "pen": true): lines drawn in the air with the one in hand ----
-    StrokeDraw,     // C->S  u32 pen prop id, u32 your stroke number, u32 rgba, f32 width, u16 n, n x V3: points added to it
-    StrokeGrow,     // S->C  u32 stroke id, u32 pen, u32 author, u32 their stroke number, u32 rgba, f32 width, u32 first, u16 n, n x V3
+    StrokeDraw,     // C->S  u32 pen prop id, u32 your stroke number, u32 rgba, f32 width, u8 on a wall, u16 n, n x V3
+                    //       (on a wall: each followed by the wall's normal there, V3): points added to it
+    StrokeGrow,     // S->C  u32 stroke id, u32 pen, u32 author, u32 their stroke number, u32 rgba, f32 width, u8 on a wall, u32 first, u16 n, n x V3 (as above)
     StrokeErase,    // C->S  u32 pen (in hand), u8 all (1: every stroke drawn with it), u16 n, n x u32 stroke ids (touched by its back)
     StrokeGone,     // S->C  u16 n, n x u32 stroke ids
     // ---- the phys wand (a prop with "wand": true): a prop made to fall, weigh and collide ----
@@ -86,6 +88,21 @@ enum class Msg : uint8_t {
     // ---- the host's physics (server/physics) ----
     PropStates,     // S->C  u16 n, n x (u32 prop id, transform, V3 velocity (m/s), V3 spin (rad/s, about each axis)):
                     //       the props that move on their own, as the host has them, 30 times a second; at rest: 0, 0
+    // ---- what runs on the host's computer, watched by all (common/stream_relay): screens at host://<port>/ ----
+    StreamToken,    // S->C  bytes (32): what a player's connections for streams show the host (after Welcome)
+    StreamOpen,     // C->S  the first (and only) message of a connection of its own: u32 version, bytes token, u16 port
+    StreamReady,    // S->C  nothing: let in; from here on the connection's bytes are that port's (else: closed)
+    // ---- protected avatars (common/avatar_seal): their keys, from player to player; the host can't read them ----
+    BoxKey,         // C->S  32 bytes X25519 public key, 64 bytes signature over seal::boxMessage (after Welcome, once)
+    PeerBox,        // S->C  u32 id, the same
+    AvatarKey,      // C->S  u32 to, str hash, bytes (seal::wrap): the key to my protected avatar, for that player ("" for
+                    //       the hash: to my avatar's stream, which is all they get)
+                    // S->C  u32 from, the same
+    // ---- streamed avatars (common/avatar_stream): what those who don't get the model see of it, sealed ----
+    AvatarStream,   // C->S  u8 n, n x u32 to, u8 whole (1: not to be left out when a player's line is slow), bytes
+                    // S->C  u32 from, bytes
+    AvatarStreamAsk,// C->S  u32 of: I haven't got your avatar's surface (or not this one): send it
+                    // S->C  u32 from
 };
 
 struct Writer {
@@ -172,6 +189,7 @@ public:
     bool receive(std::vector<Packet>& out);    // false if connection died
     bool isOpen() const { return fd_ >= 0; }
     int fd() const { return fd_; }
+    int release();                             // (the socket, no longer this one's)
     std::string peer() const { return peer_; }
     void close();
 
@@ -195,20 +213,26 @@ private:
     uint16_t port_ = 0;
 };
 
-// LAN games announce themselves with a UDP broadcast now and then (the host's name and port).
+// LAN games announce themselves with a UDP broadcast now and then: the host's name and port, and what a player
+// choosing one wants to know (the world, how many are there, whether it takes a password, the protocol it speaks).
 struct LanGame {
-    std::string host, motd;
+    std::string host, motd, world;
     uint16_t port = 0;
+    uint32_t players = 0, most = 0, protocol = 0;
+    bool password = false;
     double lastSeen = 0;
 };
 
 class LanAnnouncer {
 public:
     ~LanAnnouncer();
-    void announce(const std::string& motd, uint16_t port);
+    void announce(const LanGame& g);   // (its host: known from where it comes)
 private:
     int fd_ = -1;
 };
+
+std::string lanMessage(const LanGame& g);
+bool readLanMessage(const std::string& msg, LanGame& g);   // (false: not one; anyone on the network can send anything)
 
 class LanScanner {
 public:

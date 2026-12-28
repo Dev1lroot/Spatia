@@ -48,7 +48,7 @@ void App::updateLoading() {
             status = "can't host: " + err;
             startingHost_.reset();
             loading = {};
-            closeAll(), openWindow("play");
+            goHome();
             return;
         }
         host = std::move(startingHost_);
@@ -65,6 +65,10 @@ void App::updateLoading() {
             pendingJoin_.reset();
             worldReadyAt_ = -1, goInNow_ = false;
             if (!connectNow(pj.addr, pj.port, pj.password)) return;
+            noteJoin_.reset();
+            if (!host) noteJoin_ = pj;
+            if (host && !startingSingle_ && host->port() != startingCfg_.port)
+                chatLog.push_back("* port " + std::to_string(startingCfg_.port) + " is taken on this computer: yours is on port " + std::to_string(host->port()));
         } else {
             L.on = true, L.title = host ? ours : "Joining";
             L.step = host ? "Joining it" : "Reaching " + pendingJoin_->addr + ":" + std::to_string(pendingJoin_->port);
@@ -97,7 +101,7 @@ void App::updateLoading() {
         float sum = 0;
         for (const auto& [id, p] : session.peers) {
             if (id == session.myId || p.avatarHash.empty()) continue;
-            const float f = session.progress(p.avatarHash);
+            const float f = session.avatarProgress(p);
             ++n, had += f >= 1, sum += f;
         }
         if (had < n) {

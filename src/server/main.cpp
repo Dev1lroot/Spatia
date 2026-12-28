@@ -8,6 +8,7 @@
 // line overrides them.
 #include "common/store.hpp"
 #include "server/host.hpp"
+#include <filesystem>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -28,20 +29,21 @@ static void usage() {
 static const char* onOff(bool b) { return b ? "on" : "off"; }
 
 static void printAbilities(const char* who, const Abilities& a) {
-    std::printf("%s: interact %s, props %s, %u each, %u triangles, %.2f x %.2f x %.2f m; mirrors %s, browsers %s, pens %s, editor %s, wand %s\n",
+    std::printf("%s: interact %s, props %s, %u each, %u triangles, %.2f x %.2f x %.2f m; mirrors %s, browsers %s, pens %s, editor %s, wand %s, magnet %s\n",
                 who, onOff(a.interact), onOff(a.props), a.maxProps, a.maxPropTriangles, a.maxPropSize.z, a.maxPropSize.x, a.maxPropSize.y,
-                onOff(a.mirrors), onOff(a.browsers), onOff(a.pens), onOff(a.editor), onOff(a.physWand));
+                onOff(a.mirrors), onOff(a.browsers), onOff(a.pens), onOff(a.editor), onOff(a.physWand), onOff(a.magnet));
 }
 
 static void printPolicy(const Policy& p, const Abilities& defaults) {
     std::printf("name %s, players %u\n", p.serverName.c_str(), p.maxPlayers);
     std::printf("avatars %s, at most %s, %u triangles\n", p.customAvatars ? "own" : "default only", humanBytes(p.maxAvatarBytes).c_str(),
                 p.maxAvatarTriangles);
+    std::printf("protected avatars %s\n", onOff(p.protectedAvatars));
     std::printf("props' files at most %s\n", humanBytes(p.maxPropBytes).c_str());
     std::printf("custom shaders %s\n", onOff(p.customShaders));
     printAbilities("whoever joins", defaults);
-    std::puts("(set keys: name players avatars avatar-mb shaders prop-mb; and for whoever joins, or one player with\n"
-              " allow <id> <key> <value>: interact props prop-tris prop-size LxWxH prop-count mirrors browsers pens editor wand)");
+    std::puts("(set keys: name players avatars protected avatar-mb shaders prop-mb; and for whoever joins, or one player with\n"
+              " allow <id> <key> <value>: interact props prop-tris prop-size LxWxH prop-count mirrors browsers pens editor wand magnet)");
 }
 
 // a key of the world's (1), of what a player may do (2), or none (0)
@@ -51,6 +53,7 @@ static int setKey(Policy& p, Abilities& a, const std::string& k, const std::stri
         if (k == "name") p.serverName = v.substr(0, 64);
         else if (k == "players") p.maxPlayers = uint32_t(std::stoul(v));
         else if (k == "avatars") p.customAvatars = on();
+        else if (k == "protected") p.protectedAvatars = on();
         else if (k == "avatar-mb") p.maxAvatarBytes = uint64_t(std::stod(v) * 1024 * 1024);
         else if (k == "avatar-tris") p.maxAvatarTriangles = uint32_t(std::stoul(v));
         else if (k == "prop-mb") p.maxPropBytes = uint64_t(std::stod(v) * 1024 * 1024);
@@ -64,6 +67,7 @@ static int setKey(Policy& p, Abilities& a, const std::string& k, const std::stri
         else if (k == "pens") return a.pens = on(), 2;
         else if (k == "editor") return a.editor = on(), 2;
         else if (k == "wand") return a.physWand = on(), 2;
+        else if (k == "magnet") return a.magnet = on(), 2;
         else if (k == "prop-size") {   // L x W x H: length (depth, z), width (x), height (y)
             float l, w, h;
             if (std::sscanf(v.c_str(), "%fx%fx%f", &l, &w, &h) != 3 || !(l > 0 && w > 0 && h > 0)) return 0;
@@ -93,12 +97,29 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, [](int) { quitting = true; });
     std::signal(SIGTERM, [](int) { quitting = true; });
     Host host;
+    {   // (the assets: beside the program, else the source tree's)
+        std::error_code ec;
+        const std::string beside = (std::filesystem::absolute(argv[0], ec).parent_path() / "assets").string();
+        host.assetsDir = std::filesystem::exists(beside + "/avatars", ec) ? beside : SPATIA_SOURCE_ASSETS;
+    }
     host.log = [](const std::string& s) { std::printf("[%s] %s\n", nowText().c_str(), s.c_str()), std::fflush(stdout); };
     std::string err;
     if (!host.start(cfg, err)) {
         std::fprintf(stderr, "can't host: %s\n", err.c_str());
         return 1;
     }
+    auto worldAsks = [&](bool always) {   // (what the world's game needs: shown, and taken when its admin says so)
+        const GameRules asked = worldRules(host.config().level);
+        if (asked.set.empty()) return void(always && std::puts("this world asks for no game rules"));
+        if (!always && asked == host.config().rulesSeen) return;
+        std::puts("this world asks for these game rules (\"rules take\" sets them, \"rules skip\" keeps yours):");
+        if (!asked.note.empty()) std::printf("  %s\n", asked.note.c_str());
+        for (const GameRule& r : gameRules())
+            if (auto it = asked.set.find(r.key); it != asked.set.end())
+                std::printf("  %s: %s\n", r.label, r.number ? std::to_string(int(it->second)).c_str() : onOff(it->second != 0));
+        std::fflush(stdout);
+    };
+    worldAsks(false);
     std::mutex mu;
     std::vector<std::string> commands;
     std::thread console([&] {
@@ -127,7 +148,7 @@ int main(int argc, char** argv) {
             if (cmd == "players") {
                 for (const auto& p : host.peers())
                     std::printf("%u  %-20s %s  %s  avatar %s, %d props\n", p.id, p.name.c_str(), p.uuid.c_str(), p.address.c_str(),
-                                p.avatarHash.empty() ? "default" : (humanBytes(p.avatar.bytes) + ", " + std::to_string(p.avatar.triangles) + " tris").c_str(),
+                                p.avatarHash.empty() ? "default" : (humanBytes(p.avatar.bytes) + ", " + (p.sealed ? "protected" : std::to_string(p.avatar.triangles) + " tris")).c_str(),
                                 p.props),
                         printAbilities("  may", p.abilities);
             } else if (cmd == "allow") {   // allow <id> <key> <value>: what one player may do
@@ -165,6 +186,19 @@ int main(int argc, char** argv) {
                 std::puts(host.removeProp(uint32_t(std::atoi(rest.c_str()))) ? "removed" : "no such prop");
             } else if (cmd == "clear") {
                 host.clearProps(uint32_t(std::atoi(rest.c_str())));
+            } else if (cmd == "screens") {
+                for (const Screen& sc : host.screens())
+                    std::printf("%u  owner %u  %s  %.1f x %.1f m  %s\n", sc.id, sc.owner, sc.kind == ScreenKind::Browser ? "browser" : "mirror", sc.w, sc.h, sc.url.c_str());
+            } else if (cmd == "show") {   // show <screen> <address>: localhost:8080 is this computer's, for everyone there
+                std::istringstream rs(rest);
+                uint32_t id = 0;
+                std::string url;
+                rs >> id >> url;
+                const std::string stream = localToStreamUrl(url);
+                if (!stream.empty()) url = stream;
+                else if (url.find("://") == std::string::npos && !url.empty()) url = "https://" + url;
+                if (url.empty() || !host.setScreenUrl(id, url)) std::puts("show <screen> <address>: a browser screen's number (see screens), and what it shows");
+                else std::printf("screen %u shows %s%s\n", id, url.c_str(), stream.empty() ? "" : " (this computer's: every player may reach that port while it does)");
             } else if (cmd == "say") {
                 host.say(rest);
             } else if (cmd == "password") {
@@ -182,6 +216,10 @@ int main(int argc, char** argv) {
                 if (which == 2) host.setDefaultAbilities(d);
                 if (which) printPolicy(host.policy(), host.config().defaults);
                 else std::puts("set <key> <value>: see policy");
+            } else if (cmd == "rules") {
+                const GameRules asked = worldRules(host.config().level);
+                if (rest == "take" || rest == "skip") host.setRules(rest == "take" ? asked : GameRules{}, asked), printPolicy(host.policy(), host.config().defaults);
+                else worldAsks(true);
             } else if (cmd == "save") {
                 HostConfig c = host.config();
                 c.save();
@@ -189,7 +227,7 @@ int main(int argc, char** argv) {
             } else if (cmd == "quit" || cmd == "stop") {
                 quitting = true;
             } else if (!cmd.empty()) {
-                std::puts("players | allow | kick | ban | unban | bans | props | remove | clear | say | password | policy | set | save | quit");
+                std::puts("players | allow | kick | ban | unban | bans | props | remove | clear | screens | show | say | password | policy | set | rules | save | quit");
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

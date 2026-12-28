@@ -1,0 +1,52 @@
+{
+  "name": "The Classroom",
+  "author": "Dev1lroot",
+  "description": "A blackboard to paint on, before a class. The chalks on its tray are Paint Brushes: pick one up and draw on the board.",
+  "pens": [
+    {
+      "position": [
+        -1.0,
+        4.09,
+        0.8275
+      ],
+      "turn": 90
+    },
+    {
+      "position": [
+        -0.6,
+        4.09,
+        0.8275
+      ],
+      "turn": 90
+    },
+    {
+      "position": [
+        -0.2,
+        4.09,
+        0.8275
+      ],
+      "turn": 90
+    },
+    {
+      "position": [
+        0.2,
+        4.09,
+        0.8275
+      ],
+      "turn": 90
+    },
+    {
+      "position": [
+        0.6,
+        4.09,
+        0.8275
+      ],
+      "turn": 90
+    }
+  ],
+  "level": "world.scena",
+  "rules": {
+    "pens": true,
+    "note": "The blackboard is for the class: everyone needs a Paint Brush."
+  }
+}

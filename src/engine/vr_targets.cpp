@@ -29,4 +29,12 @@ void drop(unsigned& tex, unsigned& depth, unsigned& fbo) {
     tex = depth = fbo = 0;
 }
 
+// one's picture into the other, turned over (OpenGL's first row is the bottom one, the headset's the top)
+void turn(unsigned from, unsigned to, int w, int h) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+    glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 } // namespace spatia::vrtargets

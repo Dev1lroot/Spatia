@@ -32,6 +32,7 @@ public:
     // the player's own ambient occlusion runs over the whole frame after (Settings > Video): then the level leaves its
     // own out (else the file's, as Forma shows it), so corners are never darkened twice
     bool occlusionAfter = false;
+    bool sameMoment = false;   // (the next draw: the headset's other eye, a moment already drawn from the first)
     // the Video settings it draws by (Settings: shadows 0 off .. 3 high, their reach round you, soft, antialiasing):
     // a level is drawn as fast as they ask, never as richly as its file would like
     struct Quality {

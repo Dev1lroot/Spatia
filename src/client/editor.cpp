@@ -11,6 +11,8 @@
 // Its window (a tool's: open beside the game) floats with us while it is on: VR beside us, a little low on the left,
 // turning only when we turn well away; the desktop where it was put, Alt freeing the mouse to it.
 #include "client/app.hpp"
+#include "common/edit_shape.hpp"
+#include "common/edit_snap.hpp"
 #include "common/forma_state.hpp"
 #include "common/pack_check.hpp"
 #include "common/primitives.hpp"
@@ -19,6 +21,7 @@
 #include "core/Components.h"
 #include "core/Solids.h"
 #include "core/Triangulate.h"
+#include "core/Units.h"
 #include "engine/identity.hpp"
 #include "engine/vr.hpp"
 
@@ -38,8 +41,9 @@ namespace {
 constexpr float PI = 3.14159265f;
 constexpr float EDIT_REACH = 3;          // (metres each way from our feet: 6 m across)
 constexpr float PEN_TIP = 0.07f;         // (VR: the select pen's tip, ahead of the hand)
-constexpr float SNAP_VR = 0.035f;        // (VR: a point snaps to a corner or a middle this near the tip)
+constexpr float ERASE_VR = 0.02f, ERASE_ANGLE = 0.014f;   // (the eraser takes the edge this near the tip; aside of the ray)
 constexpr size_t MAX_SHAPE_TRIS = 60000; // (a model with more: not edited)
+constexpr size_t MERGE_TRIS = 6000;      // (a model of triangles with no more: its flat faces made whole)
 constexpr size_t MAX_STEPS = 40;         // (undo's memory)
 const float SURFACE[3] = {0.80f, 0.81f, 0.84f};
 
@@ -122,7 +126,8 @@ struct EditorState {
         std::vector<pick::Tri> tris;           // (the prop's own, Y up)
         std::vector<forma::Id> triFace;        // (each triangle's face)
         std::vector<vec3> edges;               // (drawn edges: pairs, the prop's own, Y up)
-        std::vector<vec3> corners, middles;    // (to snap to)
+        std::vector<forma::Id> edgeIds;        // (each pair's edge)
+        std::vector<vec3> corners, middles, centres;   // (to snap to: corners, drawn edges' middles, faces' middles)
         vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
     };
     std::map<std::string, std::shared_ptr<Shape>> shapes;   // by the prop's hash
@@ -151,6 +156,7 @@ struct EditorState {
     forma::Id pushFace = forma::kNone;
     vec3 pushFrom, pushNormal;
     float pushDist = 0, pushT = 0;
+    vec3 pushPlane;                            // (a corner of the face: how far it goes is from its plane)
     // Draw (Forma's Line): the chain's last point (world), whether one is started; lines drawn in the air before
     // they make a face (world, Forma's coordinates), the prop the chain draws on (0: the air)
     bool drawing = false;
@@ -159,9 +165,32 @@ struct EditorState {
     std::string drawOnHash;   // (the shape drawn on, made again: found by its model as it comes back)
     forma::Mesh sketch;
     vec3 sketchOrigin;
+    // Rectangle: its first corner, the way out of the face it is on (nought: in the air), what it is now
+    bool boxing = false;
+    vec3 boxFrom, boxNormal;
+    uint32_t boxOn = 0;
+    snap::Rect rect;
+    snap::Round round;                         // (Circle, Polygon: boxFrom is its middle)
+    double pushDeep = 0;                       // (Push/Pull: how far in till it comes out the back, in the world; 0: no telling)
+    // Eraser: the edge under it, those it has been over since pressed (each shape's; the lines in the air's: prop 0)
+    std::pair<uint32_t, forma::Id> eraseAt{0, forma::kNone};
+    std::set<std::pair<uint32_t, forma::Id>> erasing;
     // what is pointed at now (for the hint and the highlight)
     vec3 aim;
-    bool aimSnapped = false;
+    snap::Result snap;
+    // what is written in the room: lengths, what it snaps to; each on a picture of its own
+    struct Label {
+        std::string text;
+        vec3 at;
+        Rgba colour;
+    };
+    std::vector<Label> labels;
+    struct LabelPicture {
+        std::unique_ptr<Window> w;
+        std::string text;
+        Rgba colour;
+    };
+    std::vector<LabelPicture> pictures;
 };
 
 // ---- Place: the history, the primitives ----
@@ -204,12 +233,15 @@ void App::setEditor(bool on) {
     if (!ed_) ed_ = std::make_shared<EditorState>();
     editorOn = on;
     if (on) {
-        Window& w = window("editor", "Editor", 300, 600);
+        Window& w = window("editor", "Editor", 320, 560);
         w.tool = true;
+        const bool fresh = !w.placed && !inVr();
         openWindow("editor");
+        if (fresh) w.x = 16, w.y = 60, w.placed = true;   // (the desktop: aside, what is shaped is before us)
     } else {
         closeWindow("editor");
         ed_->tool = EditTool::None, ed_->sel.clear(), ed_->drawing = false, ed_->handle = -1, ed_->pushProp = 0;
+        ed_->boxing = false, ed_->erasing.clear(), ed_->labels.clear();
         ed_->sketch = forma::Mesh();
     }
 }
@@ -218,7 +250,7 @@ App::EditTool App::editTool() const { return ed_ ? ed_->tool : EditTool::None; }
 void App::setEditTool(EditTool t) {
     if (!ed_) return;
     ed_->tool = ed_->tool == t ? EditTool::None : t;   // (its button again: off)
-    ed_->drawing = false, ed_->handle = -1, ed_->pushProp = 0;
+    ed_->drawing = false, ed_->handle = -1, ed_->pushProp = 0, ed_->boxing = false, ed_->erasing.clear();
 }
 size_t App::editSelected() const { return ed_ ? ed_->sel.size() : 0; }
 bool App::editCanUndo() const { return ed_ && !ed_->undo.empty(); }
@@ -237,8 +269,16 @@ std::string App::editHint() const {
         return vr ? "Take a corner of the box with the trigger and move it; let go to scale." : "Drag a corner of the box; let go to scale.";
     case EditTool::Draw:
         return ed_->drawing ? "Click the next point; back on the first closes a face. Click the last point again to stop."
-                            : "Click where the line starts: corners and middles of shapes snap.";
-    case EditTool::PushPull: return "Take a face (the trigger, or a click) and move it in or out; let go to push or pull it.";
+                            : "Click where the line starts: corners, middles, edges and faces of shapes snap.";
+    case EditTool::Rectangle:
+        return ed_->boxing ? "Click the opposite corner." : "Click a corner: on a face it is cut into it, in the air it is a new face to push into a box.";
+    case EditTool::Circle:
+        return ed_->boxing ? "Click how wide it is." : "Click its middle: on a face it is cut into it; pushed through, it is a hole.";
+    case EditTool::Polygon:
+        return ed_->boxing ? "Click its first corner." : "Click its middle. Sides below; on a face it is cut into it.";
+    case EditTool::Erase:
+        return vr ? "Touch edges with the pen's tip, the trigger held: rubbed out as you let go." : "Click an edge, or drag over several: rubbed out as you let go.";
+    case EditTool::PushPull: return "Take a face (the trigger, or a click) and move it in or out; let go to push or pull it. Pushed to the back or past it, it cuts a hole.";
     default: break;
     }
     return "Choose a tool. Union and Split take two or more selected shapes.";
@@ -280,6 +320,7 @@ static std::shared_ptr<EditorState::Shape> makeShape(const std::vector<uint8_t>&
             next:;
             }
         }
+        if (n <= MERGE_TRIS) mergeFlat(s->mesh);
         have = s->mesh.aliveFaceCount() > 0;
     }
     if (!have) {
@@ -300,7 +341,13 @@ static std::shared_ptr<EditorState::Shape> makeShape(const std::vector<uint8_t>&
     for (const forma::Edge& e : m.edges) {
         if (!e.alive || e.v[0] < 0 || e.v[1] < 0) continue;
         const vec3 a = toS(m.vertices[size_t(e.v[0])].p), b = toS(m.vertices[size_t(e.v[1])].p);
-        if (!e.soft && !e.hidden) s->edges.push_back(a), s->edges.push_back(b), s->middles.push_back((a + b) * 0.5f);
+        if (!e.soft && !e.hidden) s->edges.push_back(a), s->edges.push_back(b), s->edgeIds.push_back(forma::Id(&e - m.edges.data())), s->middles.push_back((a + b) * 0.5f);
+    }
+    for (const forma::Face& f : m.faces) {   // (a mesh of triangles has no middles worth it)
+        if (!f.alive || f.outer.size() < 4) continue;
+        vec3 mid;
+        for (forma::Id i : f.outer) mid += toS(m.vertices[size_t(i)].p) * (1.0f / float(f.outer.size()));
+        s->centres.push_back(mid);
     }
     for (const forma::Vertex& vx : m.vertices)
         if (vx.alive) {
@@ -397,7 +444,7 @@ void App::updateEditor(double) {
         } else {
             P.o = v(p.headPos), P.d = qrot(p.headRot, {0, 0, -1});
             P.tip = P.o;
-            P.down = captured_ && !menusOpen() && glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+            P.down = editShot_ || (captured_ && !menusOpen() && glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
         }
         P.press = P.down && !E.downWas, P.release = !P.down && E.downWas;
         E.downWas = P.down;
@@ -464,44 +511,81 @@ void App::updateEditor(double) {
         }
         return pointAt(P.o, P.d, 12);
     };
-    // a point to draw at: a corner or an edge's middle near it (VR: near the tip; the desktop: near the ray), else a
-    // shape's surface the ray meets, else (VR) the tip, (desktop) as far along the ray as the chain is
-    auto snapPoint = [&](bool& snapped, uint32_t& on) {
-        snapped = false, on = 0;
-        float best = 1e9f;
-        vec3 got;
+    // what there is to snap to: the shapes' corners, middles and edges, those of the lines in the air
+    auto scene = [&](uint32_t but = 0) {
+        snap::Scene sc;
         for (const auto& [id, pr] : session.props) {
-            EditorState::Shape* s = editable(id, pr);
+            EditorState::Shape* s = id == but ? nullptr : editable(id, pr);
             if (!s) continue;
             const mat4 xf = transformMat(pr.xf);
-            auto consider = [&](const std::vector<vec3>& pts) {
-                for (const vec3& lp : pts) {
-                    const vec3 w = xf.transformPoint(lp);
-                    float d;
-                    if (P.vr) d = length(w - P.tip) <= SNAP_VR ? length(w - P.tip) : 1e9f;
-                    else {
-                        const float t = dot(w - P.o, P.d);
-                        d = t > 0.05f && length(P.o + P.d * t - w) <= 0.02f * t ? length(P.o + P.d * t - w) / t : 1e9f;
-                    }
-                    if (d < best) best = d, got = w, snapped = true, on = id;
-                }
-            };
-            consider(s->corners), consider(s->middles);
+            for (const vec3& p : s->corners) sc.points.push_back({xf.transformPoint(p), id, snap::Kind::Endpoint});
+            for (const vec3& p : s->middles) sc.points.push_back({xf.transformPoint(p), id, snap::Kind::Midpoint});
+            for (const vec3& p : s->centres) sc.points.push_back({xf.transformPoint(p), id, snap::Kind::Center});
+            for (size_t k = 0; k + 1 < s->edges.size(); k += 2) sc.edges.push_back({xf.transformPoint(s->edges[k]), xf.transformPoint(s->edges[k + 1]), id});
         }
-        if (E.sketch.aliveVertexCount() > 0)   // (the lines in the air: their corners too)
-            for (const forma::Vertex& vx : E.sketch.vertices) {
-                if (!vx.alive) continue;
-                const vec3 w = toS(vx.p);
-                const float d = P.vr ? (length(w - P.tip) <= SNAP_VR ? length(w - P.tip) : 1e9f)
-                                     : (dot(w - P.o, P.d) > 0.05f && length(P.o + P.d * dot(w - P.o, P.d) - w) <= 0.02f * dot(w - P.o, P.d) ? 0 : 1e9f);
-                if (d < best) best = d, got = w, snapped = true, on = 0;
-            }
-        if (snapped) return got;
-        if (P.vr) return P.tip;
-        const Hit h = pointAt(P.o, P.d, 12);
-        if (h.id) return on = h.id, P.o + P.d * h.t;
-        const float t = E.drawing ? std::max(0.3f, dot(E.drawFrom - P.o, P.d)) : 1.5f;
-        return P.o + P.d * t;
+        for (const forma::Edge& e : E.sketch.edges) {
+            if (!e.alive || e.v[0] < 0 || e.v[1] < 0) continue;
+            const vec3 a = toS(E.sketch.vertices[size_t(e.v[0])].p), b = toS(E.sketch.vertices[size_t(e.v[1])].p);
+            sc.points.push_back({a, 0, snap::Kind::Endpoint}), sc.points.push_back({b, 0, snap::Kind::Endpoint});
+            sc.points.push_back({(a + b) * 0.5f, 0, snap::Kind::Midpoint});
+            sc.edges.push_back({a, b, 0});
+        }
+        return sc;
+    };
+    // the way out of a shape's face, in the world
+    auto faceNormal = [&](uint32_t id, forma::Id face) -> vec3 {
+        auto it = session.props.find(id);
+        EditorState::Shape* s = it == session.props.end() ? nullptr : editable(id, it->second);
+        if (!s || face == forma::kNone) return {};
+        const mat4 T = transformMat(it->second.xf);
+        return normalize(T.transformPoint(toS(s->mesh.faces[size_t(face)].normal)) - T.transformPoint({0, 0, 0}));
+    };
+    // where the pointer draws, going on from `from` (if started), on a shape's own axes if it is drawn on one
+    auto query = [&](bool started, vec3 from, uint32_t on) {
+        snap::Query q;
+        q.p = {P.o, P.d, P.tip, P.vr};
+        q.drawing = started, q.from = from, q.step = settings.editStep;
+        const Hit h = P.vr ? pointAt(P.tip - P.d * 0.03f, P.d, 0.055f) : pointAt(P.o, P.d, 12);
+        if (h.id) {
+            q.surface = true, q.surfaceOn = h.id, q.surfaceN = faceNormal(h.id, h.face);
+            q.surfaceAt = P.vr ? P.tip - P.d * 0.03f + P.d * h.t : P.o + P.d * h.t;
+        }
+        if (auto it = session.props.find(on); on && it != session.props.end()) {
+            const Quat r = it->second.xf.rot;
+            q.axes[0] = qrot(r, {1, 0, 0}), q.axes[1] = qrot(r, {0, 0, -1}), q.axes[2] = qrot(r, {0, 1, 0});
+        }
+        return q;
+    };
+    // lengths, as the player reads them; what is written beside what is drawn
+    const animus::Units units = [&] {
+        animus::Units u;
+        u.unit = settings.editUnit == "mm" ? animus::LengthUnit::Millimeters : settings.editUnit == "m" ? animus::LengthUnit::Meters : animus::LengthUnit::Centimeters;
+        u.precision = settings.editUnit == "mm" ? 0 : settings.editUnit == "m" ? 3 : 1;
+        return u;
+    }();
+    auto say = [&](const std::string& text, vec3 at, Rgba colour = theme::text) {
+        if (!text.empty()) E.labels.push_back({text, at, colour});
+    };
+    auto snapColour = [](snap::Kind k) -> Rgba {
+        switch (k) {
+        case snap::Kind::AxisRed: return {1, 0.35f, 0.32f, 1};
+        case snap::Kind::AxisGreen: return {0.35f, 0.9f, 0.4f, 1};
+        case snap::Kind::AxisBlue: return {0.45f, 0.62f, 1, 1};
+        case snap::Kind::Parallel:
+        case snap::Kind::Perpendicular: return {1, 0.45f, 1, 1};
+        case snap::Kind::Midpoint: return {0.35f, 0.9f, 0.95f, 1};
+        default: return {0.5f, 0.95f, 0.5f, 1};
+        }
+    };
+    E.labels.clear();
+    // a shape changed where it stands, or lines put in the air: a face made there becomes a shape of its own
+    auto sketchToShape = [&](const std::string& what) {
+        forma::Mesh m = E.sketch;
+        Transform xf;
+        xf.pos = {E.sketchOrigin.x, E.sketchOrigin.y, E.sketchOrigin.z};
+        moveMesh(m, formaCi() * mat4::translate(-E.sketchOrigin) * formaC());
+        editPut(m, xf, what);
+        E.sketch = forma::Mesh();
     };
 
     // the selection's box in the first one's frame (Scale)
@@ -529,7 +613,7 @@ void App::updateEditor(double) {
         return any;
     };
 
-    E.aimSnapped = false;
+    E.snap = {}, E.eraseAt = {0, forma::kNone};
     switch (tool) {
     case EditTool::Select:
         if (P.press) {
@@ -599,26 +683,42 @@ void App::updateEditor(double) {
                 E.pushT = h.t;
                 const vec3 n = toS(s->mesh.faces[size_t(h.face)].normal);
                 E.pushNormal = normalize(T.transformPoint(n) - T.transformPoint({0, 0, 0}));
+                E.pushDeep = throughDepth(s->mesh, h.face) * double(it->second.xf.scale);
+                E.pushPlane = T.transformPoint(toS(s->mesh.vertices[size_t(s->mesh.faces[size_t(h.face)].outer[0])].p));
             }
         }
         if (E.pushProp && P.down) {
-            if (P.vr) E.pushDist = dot(P.tip - E.pushFrom, E.pushNormal);
-            else {   // (the desktop: the point of the normal's line nearest the eye's ray)
-                const vec3 w0 = E.pushFrom - P.o;
-                const float b = dot(E.pushNormal, P.d), dd = dot(E.pushNormal, w0), e = dot(P.d, w0), den = 1 - b * b;
-                if (den > 1e-4f) E.pushDist = std::clamp((b * e - dd) / den, -5.0f, 5.0f);
-            }
+            float d = E.pushDist;
+            if (P.vr) d = dot(P.tip - E.pushFrom, E.pushNormal);
+            else if (float t; snap::alongLine(P.o, P.d, E.pushFrom, E.pushNormal, t)) d = std::clamp(t, -5.0f, 5.0f);
+            // level with a point it is held to (a corner, a middle: of any shape), else in whole steps
+            snap::Query q = query(false, {}, 0);
+            q.surface = false;
+            const snap::Result at = snap::find(scene(), q);
+            const float level = dot(at.at - E.pushPlane, E.pushNormal);
+            if (snap::isPoint(at.kind) && std::fabs(level) > 1e-4f && std::fabs(level) < 5) E.snap = at, E.pushDist = level;
+            else E.pushDist = snap::stepped(d, settings.editStep);
+            // near its back or past it: just there, a hole (as Forma's: a face straight behind pulls it in)
+            const float deep = float(E.pushDeep), pull = P.vr ? 0.012f : 0.012f * std::max(0.5f, length(E.pushFrom - P.o));
+            const bool through = deep > 0 && E.pushDist < -(deep - std::min(pull, deep * 0.25f));
+            if (through) E.pushDist = -deep;
+            E.aim = E.pushFrom + E.pushNormal * E.pushDist;
+            // (in or out of a solid: its sign says which; a loose face has no inside)
+            const auto it = session.props.find(E.pushProp);
+            const EditorState::Shape* s = it == session.props.end() ? nullptr : editable(E.pushProp, it->second);
+            say(units.format(double(s && s->mesh.aliveFaceCount() == 1 ? std::fabs(E.pushDist) : E.pushDist)), E.aim);
+            if (through) say("Right through", E.pushFrom + E.pushNormal * 0.02f, {0.35f, 0.9f, 0.95f, 1});
+            if (E.snap.kind != snap::Kind::None) say(std::string("Level with ") + snap::label(E.snap.kind), E.snap.at, snapColour(E.snap.kind));
         }
         if (E.pushProp && P.release) {
             auto it = session.props.find(E.pushProp);
             EditorState::Shape* s = it == session.props.end() ? nullptr : editable(E.pushProp, it->second);
             const float dist = E.pushDist / std::max(1e-3f, it == session.props.end() ? 1.0f : it->second.xf.scale);
-            if (s && std::fabs(dist) > 0.002f) {
+            if (s && std::fabs(dist) > 5e-4f) {
                 forma::Mesh m = s->mesh;
-                if (m.pushPull(E.pushFace, dist) != forma::kNone) {
-                    m.removeDegenerateFaces();
-                    editReplace({{E.pushProp, std::move(m)}}, "pushed");
-                } else status = "That face can't be pushed or pulled so.";
+                const Pushed done = pushFace(m, E.pushFace, double(dist));
+                if (done != Pushed::No) editReplace({{E.pushProp, std::move(m)}}, done == Pushed::Through ? "cut through" : "pushed");
+                else status = "That face can't be pushed or pulled so.";
             }
             E.pushProp = 0, E.pushFace = forma::kNone, E.pushDist = 0;
         }
@@ -630,16 +730,17 @@ void App::updateEditor(double) {
                 if (pr.hash == E.drawOnHash && pr.owner == session.myId) E.drawOn = id;
             E.drawOnHash.clear();
         }
-        bool snapped = false;
-        uint32_t on = 0;
-        E.aim = snapPoint(snapped, on);
-        E.aimSnapped = snapped;
+        E.snap = snap::find(scene(), query(E.drawing, E.drawFrom, E.drawOn));
+        E.aim = E.snap.at;
+        const uint32_t on = E.snap.on;
+        if (E.drawing) say(units.format(double(length(E.aim - E.drawFrom))), (E.aim + E.drawFrom) * 0.5f);
+        say(snap::label(E.snap.kind), E.aim, snapColour(E.snap.kind));
         if (!P.press) break;
         if (!E.drawing) {   // the chain starts: on the shape it snapped to, else in the air
             E.drawing = true, E.drawFrom = E.aim, E.drawOn = on;
             break;
         }
-        if (length(E.aim - E.drawFrom) < 0.004f) {   // (the last point again: the chain stops)
+        if (length(E.aim - E.drawFrom) < 5e-4f || (P.vr && length(P.tip - E.drawFrom) < 0.004f)) {   // (the last point again: the chain stops)
             E.drawing = false;
             break;
         }
@@ -654,7 +755,7 @@ void App::updateEditor(double) {
             };
             forma::Mesh m = s->mesh;
             const int faces = m.aliveFaceCount();
-            m.drawLine(local(E.drawFrom), local(E.aim));
+            m.drawLine(settle(m, local(E.drawFrom)), settle(m, local(E.aim)));
             m.removeDegenerateFaces();
             const bool closed = m.aliveFaceCount() > faces;
             const size_t steps = E.undo.size();
@@ -668,16 +769,127 @@ void App::updateEditor(double) {
             const int faces = E.sketch.aliveFaceCount();
             E.sketch.drawLine(toF(E.drawFrom), toF(E.aim));
             E.drawFrom = E.aim;
-            if (E.sketch.aliveFaceCount() > faces) {   // a face in the air: it becomes a shape of its own, there
-                forma::Mesh m = E.sketch;
-                Transform xf;
-                xf.pos = {E.sketchOrigin.x, E.sketchOrigin.y, E.sketchOrigin.z};
-                moveMesh(m, formaCi() * mat4::translate(-E.sketchOrigin) * formaC());
-                editPut(m, xf, "drawn");
-                E.sketch = forma::Mesh();
-                E.drawing = false;
-            }
+            if (E.sketch.aliveFaceCount() > faces) sketchToShape("drawn"), E.drawing = false;   // a face in the air: a shape of its own, there
         }
+        break;
+    }
+    case EditTool::Circle:
+    case EditTool::Polygon:
+    case EditTool::Rectangle: {
+        const bool round = tool != EditTool::Rectangle;
+        snap::Query q = query(E.boxing, E.boxFrom, E.boxOn);
+        snap::Query free = q;
+        free.drawing = false;   // (its sides keep to the steps, not its diagonal)
+        E.snap = snap::find(scene(), free);
+        E.aim = E.snap.at;
+        if (!E.boxing) {
+            say(snap::label(E.snap.kind), E.aim, snapColour(E.snap.kind));
+            if (!P.press) break;
+            E.boxing = true, E.boxFrom = E.aim, E.boxOn = E.snap.on;
+            E.boxNormal = q.surface && E.snap.on == q.surfaceOn && std::fabs(dot(E.aim - q.surfaceAt, q.surfaceN)) < 2e-3f ? q.surfaceN : vec3();
+            if (length(E.boxNormal) < 0.5f) E.boxOn = 0;
+            E.rect = {}, E.round = {};
+            break;
+        }
+        std::vector<vec3> c;
+        if (round) {
+            E.round = snap::round(q, E.snap, E.boxNormal, tool == EditTool::Circle ? 32 : settings.editSides);
+            if (E.round.ok()) c = E.round.c;
+        } else {
+            E.rect = snap::rectangle(q, E.snap, E.boxNormal);
+            if (E.rect.ok()) c.assign(E.rect.c, E.rect.c + 4);
+        }
+        if (c.empty()) {
+            if (P.press) E.boxing = false;   // (its first corner again: given up)
+            break;
+        }
+        const std::string snapped = snap::isPoint(E.snap.kind) || E.snap.kind == snap::Kind::OnEdge ? snap::label(E.snap.kind) : "";
+        if (round) {
+            E.aim = c[0];
+            say("R " + units.format(double(E.round.radius)) + (tool == EditTool::Circle ? ", D " + units.format(2.0 * double(E.round.radius)) : ", " + std::to_string(c.size()) + " sides, " + units.format(double(length(c[1] - c[0])))), E.boxFrom);
+            say(snapped, c[0], snapColour(E.snap.kind));
+        } else {
+            E.aim = c[2];
+            say(units.format(double(E.rect.w)), (c[0] + c[1]) * 0.5f);
+            say(units.format(double(E.rect.h)), (c[1] + c[2]) * 0.5f);
+            say(E.rect.square ? "Square" : snapped, c[2], snapColour(E.snap.kind));
+        }
+        if (!P.press) break;
+        E.boxing = false;
+        auto it = E.boxOn ? session.props.find(E.boxOn) : session.props.end();
+        auto outline = [&](forma::Mesh& m, const std::vector<forma::Vec3>& pts) { m.drawPolyline(pts, true, tool == EditTool::Circle ? m.newCurveId() : forma::kNone); };
+        std::vector<forma::Vec3> pts;
+        if (EditorState::Shape* s = it != session.props.end() ? editable(E.boxOn, it->second) : nullptr) {   // cut into the face
+            const mat4 inv = formaCi() * inverseMat(transformMat(it->second.xf));
+            forma::Mesh m = s->mesh;
+            for (const vec3& at : c) {
+                const vec3 p = inv.transformPoint(at);
+                pts.push_back(settle(m, forma::Vec3(p.x, p.y, p.z)));
+            }
+            outline(m, pts);
+            m.removeDegenerateFaces();
+            editReplace({{E.boxOn, std::move(m)}}, "drawn");
+        } else {   // a face in the air: a shape of its own
+            forma::Mesh m;
+            for (const vec3& at : c) pts.push_back(toF(at - c[0]));
+            outline(m, pts);
+            Transform xf;
+            xf.pos = {c[0].x, c[0].y, c[0].z};
+            editPut(m, xf, "drawn");
+        }
+        break;
+    }
+    case EditTool::Erase: {
+        // the drawn edge nearest the pointer, not one hidden by what is looked at
+        const Hit h = P.vr ? Hit() : pointAt(P.o, P.d, 12);
+        float best = 1;
+        auto consider = [&](vec3 a, vec3 b, uint32_t id, forma::Id e) {
+            const vec3 ab = b - a;
+            const float len = length(ab);
+            if (len < 1e-5f) return;
+            float t = 0, d;
+            if (P.vr) {
+                t = std::clamp(dot(P.tip - a, ab) / (len * len), 0.0f, 1.0f);
+                d = length(a + ab * t - P.tip) / ERASE_VR;
+            } else {
+                if (!snap::alongLine(P.o, P.d, a, ab * (1 / len), t)) return;
+                const vec3 at = a + ab * std::clamp(t / len, 0.0f, 1.0f);
+                const float far = dot(at - P.o, P.d);
+                if (far < 0.05f || far > 12 || (h.id && far > h.t + 0.03f)) return;
+                d = length(P.o + P.d * far - at) / (far * ERASE_ANGLE);
+            }
+            if (d < best) best = d, E.eraseAt = {id, e};
+        };
+        for (const auto& [id, pr] : session.props) {
+            EditorState::Shape* s = editable(id, pr);
+            if (!s) continue;
+            const mat4 xf = transformMat(pr.xf);
+            for (size_t k = 0; k + 1 < s->edges.size(); k += 2) consider(xf.transformPoint(s->edges[k]), xf.transformPoint(s->edges[k + 1]), id, s->edgeIds[k / 2]);
+        }
+        for (forma::Id e = 0; e < forma::Id(E.sketch.edges.size()); ++e)
+            if (const forma::Edge& ed = E.sketch.edges[size_t(e)]; ed.alive && ed.v[0] >= 0 && ed.v[1] >= 0)
+                consider(toS(E.sketch.vertices[size_t(ed.v[0])].p), toS(E.sketch.vertices[size_t(ed.v[1])].p), 0, e);
+        if (P.press) E.erasing.clear();
+        if (P.down && E.eraseAt.second != forma::kNone) E.erasing.insert(E.eraseAt);
+        if (!P.release || E.erasing.empty()) break;
+        // let go: each out of its shape (two flat faces it was between: one again; else its faces go with it)
+        std::map<uint32_t, forma::Mesh> made;
+        for (const auto& [id, e] : E.erasing) {
+            if (id == 0) {
+                if (size_t(e) < E.sketch.edges.size() && E.sketch.edges[size_t(e)].alive) E.sketch.eraseEdge(e, true);
+                continue;
+            }
+            auto it = session.props.find(id);
+            EditorState::Shape* s = it == session.props.end() ? nullptr : editable(id, it->second);
+            if (!s) continue;
+            forma::Mesh& m = made.try_emplace(id, s->mesh).first->second;
+            if (size_t(e) < m.edges.size() && m.edges[size_t(e)].alive) m.eraseEdge(e, true);
+        }
+        E.erasing.clear(), E.eraseAt = {0, forma::kNone};
+        E.sketch.removeOrphanVertices();
+        std::vector<std::pair<uint32_t, forma::Mesh>> list;
+        for (auto& [id, m] : made) m.removeDegenerateFaces(), m.removeOrphanVertices(), list.push_back({id, std::move(m)});
+        if (!list.empty()) editReplace(list, "rubbed out");
         break;
     }
     default: break;
@@ -975,17 +1187,118 @@ void App::drawEditor() {
             renderer_.overlay(tris, pc);
         }
     }
-    // Draw: the lines in the air, the one being drawn, where it would go (snapped: a dot)
-    if (E.tool == EditTool::Draw) {
-        std::vector<vec3> ls, q;
+    // Draw, Rectangle: the lines in the air, the one being drawn in the colour of the axis it is on, where it would go
+    // (snapped: a dot); the eraser: the edges it takes
+    auto lines = [&](const std::vector<vec3>& ls, float width, const float* c) {
+        std::vector<vec3> q;
+        lineQuads(ls, eye, width, q);
+        renderer_.overlay(q, c);
+    };
+    if (E.sketch.aliveVertexCount() > 0) {
+        std::vector<vec3> ls;
         for (const forma::Edge& e : E.sketch.edges)
             if (e.alive && e.v[0] >= 0 && e.v[1] >= 0) ls.push_back(toS(E.sketch.vertices[size_t(e.v[0])].p)), ls.push_back(toS(E.sketch.vertices[size_t(e.v[1])].p));
-        if (E.drawing) ls.push_back(E.drawFrom), ls.push_back(E.aim);
-        lineQuads(ls, eye, 0.003f, q);
         const float lc[4] = {0.1f, 0.1f, 0.12f, 0.95f};
-        renderer_.overlay(q, lc);
-        const float dc[4] = {E.aimSnapped ? 0.2f : 0.9f, E.aimSnapped ? 0.9f : 0.9f, 0.3f, 1};
-        renderer_.box(mat4::translate(E.aim) * mat4::scale(E.aimSnapped ? 0.018f : 0.01f), dc, 0.6f);
+        lines(ls, 0.003f, lc);
+    }
+    const bool rounds = E.tool == EditTool::Circle || E.tool == EditTool::Polygon;
+    if (E.tool == EditTool::Draw || E.tool == EditTool::Rectangle || rounds || E.pushProp) {
+        const snap::Kind k = E.snap.kind;
+        const bool along = k == snap::Kind::AxisRed || k == snap::Kind::AxisGreen || k == snap::Kind::AxisBlue;
+        float lc[4] = {0.1f, 0.1f, 0.12f, 0.95f};
+        if (along) lc[0] = k == snap::Kind::AxisRed ? 0.95f : 0.1f, lc[1] = k == snap::Kind::AxisGreen ? 0.8f : 0.15f, lc[2] = k == snap::Kind::AxisBlue ? 1.0f : 0.15f;
+        if (k == snap::Kind::Parallel || k == snap::Kind::Perpendicular) lc[0] = 0.9f, lc[1] = 0.2f, lc[2] = 0.9f;
+        if (E.tool == EditTool::Draw && E.drawing) lines({E.drawFrom, E.aim}, along ? 0.005f : 0.003f, lc);
+        if (E.tool == EditTool::Rectangle && E.boxing && E.rect.ok()) {
+            const vec3* c = E.rect.c;
+            const float fill[4] = {0.25f, 0.55f, 1, 0.25f};
+            renderer_.overlay({c[0], c[1], c[2], c[0], c[2], c[3]}, fill);
+            lines({c[0], c[1], c[1], c[2], c[2], c[3], c[3], c[0]}, 0.003f, lc);
+        }
+        if (rounds && E.boxing && E.round.ok()) {
+            std::vector<vec3> fan, ring;
+            for (size_t i = 0; i < E.round.c.size(); ++i) {
+                const vec3 a = E.round.c[i], b = E.round.c[(i + 1) % E.round.c.size()];
+                fan.insert(fan.end(), {E.boxFrom, a, b}), ring.push_back(a), ring.push_back(b);
+            }
+            const float fill[4] = {0.25f, 0.55f, 1, 0.25f};
+            renderer_.overlay(fan, fill);
+            lines(ring, 0.003f, lc), lines({E.boxFrom, E.round.c[0]}, 0.002f, lc);
+        }
+        if (E.pushProp) lines({E.pushFrom, E.pushFrom + E.pushNormal * E.pushDist}, 0.003f, lc);
+        if (E.snap.guide) {   // (level with that corner: dashes to it)
+            std::vector<vec3> ls;
+            const vec3 to = E.snap.guideFrom - E.aim;
+            const int n = std::clamp(int(length(to) / 0.03f), 1, 60);
+            for (int i = 0; i < n; ++i) ls.push_back(E.aim + to * (float(i) / float(n))), ls.push_back(E.aim + to * ((float(i) + 0.5f) / float(n)));
+            const float gc[4] = {0.35f, 0.9f, 0.95f, 0.9f};
+            lines(ls, 0.0025f, gc);
+        }
+        const bool snapped = k != snap::Kind::None && k != snap::Kind::OnFace;
+        const float dc[4] = {snapped ? 0.2f : 0.9f, 0.9f, 0.3f, 1};
+        const float far = std::clamp(length(E.aim - eye), 0.4f, 3.0f);
+        if (!E.pushProp || snapped) renderer_.box(mat4::translate(E.pushProp ? E.snap.at : E.aim) * mat4::scale((snapped ? 0.012f : 0.007f) * far), dc, 0.6f);
+    }
+    if (E.tool == EditTool::Erase) {
+        std::vector<vec3> ls;
+        auto add = [&](const std::pair<uint32_t, forma::Id>& e) {
+            if (e.second == forma::kNone) return;
+            if (e.first == 0) {
+                if (size_t(e.second) >= E.sketch.edges.size() || !E.sketch.edges[size_t(e.second)].alive) return;
+                const forma::Edge& ed = E.sketch.edges[size_t(e.second)];
+                ls.push_back(toS(E.sketch.vertices[size_t(ed.v[0])].p)), ls.push_back(toS(E.sketch.vertices[size_t(ed.v[1])].p));
+                return;
+            }
+            auto it = session.props.find(e.first);
+            auto sh = it == session.props.end() ? E.shapes.end() : E.shapes.find(it->second.hash);
+            if (sh == E.shapes.end()) return;
+            const mat4 xf = transformMat(it->second.xf);
+            for (size_t n = 0; n < sh->second->edgeIds.size(); ++n)
+                if (sh->second->edgeIds[n] == e.second) ls.push_back(xf.transformPoint(sh->second->edges[n * 2])), ls.push_back(xf.transformPoint(sh->second->edges[n * 2 + 1]));
+        };
+        add(E.eraseAt);
+        for (const auto& e : E.erasing) add(e);
+        const float ec[4] = {1, 0.3f, 0.25f, 1};
+        lines(ls, 0.006f, ec);
+    }
+    // what is written: facing the eye, as big from near as from far, over everything
+    glDisable(GL_DEPTH_TEST);
+    for (size_t i = 0; i < std::min(E.labels.size(), E.pictures.size()); ++i) {
+        const Window* w = E.pictures[i].w.get();
+        if (!w || E.pictures[i].text != E.labels[i].text) continue;
+        const vec3 at = E.labels[i].at;
+        const float far = std::max(0.25f, length(at - eye)), high = 0.05f * far, wide = high * w->w / w->h;
+        const vec3 z = normalize(eye - at);
+        vec3 x = cross({0, 1, 0}, z);
+        x = length(x) < 1e-3f ? vec3(1, 0, 0) : normalize(x);
+        const vec3 y = cross(z, x), c = at + y * (high * (0.9f + 1.1f * float(i > 0 && length(at - E.labels[i - 1].at) < high)));
+        mat4 m;
+        m(0, 0) = x.x, m(1, 0) = x.y, m(2, 0) = x.z, m(0, 1) = y.x, m(1, 1) = y.y, m(2, 1) = y.z;
+        m(0, 2) = z.x, m(1, 2) = z.y, m(2, 2) = z.z, m(0, 3) = c.x, m(1, 3) = c.y, m(2, 3) = c.z;
+        renderer_.panel(w->texture(), m * mat4::scale(vec3(wide, high, 1)), 1, {wide, high, high * 0.3f, 15});
+    }
+    glEnable(GL_DEPTH_TEST);
+}
+
+void App::drawEditLabels() {
+    if (!editorOn || !ed_) return;
+    EditorState& E = *ed_;
+    if (E.pictures.size() < E.labels.size()) E.pictures.resize(E.labels.size());
+    int sw = 1280, sh = 760;
+    glfwGetWindowSize(win_, &sw, &sh);
+    for (size_t i = 0; i < E.labels.size(); ++i) {
+        const EditorState::Label& l = E.labels[i];
+        EditorState::LabelPicture& p = E.pictures[i];
+        if (p.w && p.text == l.text && p.colour.r == l.colour.r && p.colour.g == l.colour.g && p.colour.b == l.colour.b) continue;
+        if (!p.w) p.w = std::make_unique<Window>("editlabel#" + std::to_string(i), "", 100, 30);
+        p.text = l.text, p.colour = l.colour;
+        p.w->w = std::round(painter_.font().width(l.text) + 20), p.w->h = std::round(painter_.lineH() + 8);
+        p.w->bind();
+        painter_.begin(int(p.w->w), int(p.w->h));
+        painter_.rect(0, 0, p.w->w, p.w->h, {0.07f, 0.08f, 0.10f, 1});
+        painter_.text(10, 4, l.text, l.colour);
+        painter_.end();
+        p.w->unbind(sw, sh);
     }
 }
 

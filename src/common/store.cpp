@@ -463,6 +463,7 @@ void PeerBook::load() {
         take(v, "shaders", p.shaders);
         take(v, "scripts", p.scripts);
         take(v, "blocked", p.blocked);
+        take(v, "showAvatar", p.showAvatar);
         p.volume = std::clamp(p.volume, 0.0f, 2.0f);
         peers_[uuid] = p;
     }
@@ -472,7 +473,7 @@ void PeerBook::save() const {
     json j = json::object();
     for (const auto& [uuid, p] : peers_)
         j[uuid] = {{"name", p.name}, {"volume", p.volume}, {"muted", p.muted}, {"hideAvatar", p.hideAvatar}, {"shaders", p.shaders}, {"scripts", p.scripts},
-                   {"blocked", p.blocked}};
+                   {"blocked", p.blocked}, {"showAvatar", p.showAvatar}};
     writeJson(dataDir() + "/peers.json", j);
 }
 
@@ -494,6 +495,13 @@ void Settings::load() {
     if (!readJson(dataDir() + "/settings.json", j)) return;
     take(j, "lastCharacter", lastCharacter);
     take(j, "joinHost", joinHost);
+    if (auto it = j.find("played"); it != j.end() && it->is_array())
+        for (const auto& p : *it)
+            if (p.is_object() && played.size() < 6 && p.contains("host") && p["host"].is_string()) {
+                Played g;
+                take(p, "host", g.host), take(p, "name", g.name), take(p, "port", g.port);
+                played.push_back(g);
+            }
     take(j, "joinPort", joinPort);
     take(j, "hostPort", hostPort);
     take(j, "hostLevel", hostLevel);
@@ -514,15 +522,24 @@ void Settings::load() {
     take(j, "speakerDevice", speakerDevice);
     take(j, "vsync", vsync);
     take(j, "mouseSpeed", mouseSpeed);
-    take(j, "unknownSources", unknownSources);
+    take(j, "unknownSources", unknownSources), take(j, "penWalls", penWalls), take(j, "browser", browser), take(j, "hostStreams", hostStreams);
+    take(j, "avatarProtection", avatarProtection);
+    avatarProtection = std::clamp(avatarProtection, 0, 4);
+    take(j, "editUnit", editUnit), take(j, "editStep", editStep), take(j, "editSides", editSides);
+    editSides = std::clamp(editSides, 3, 24);
+    if (editUnit != "mm" && editUnit != "m") editUnit = "cm";
+    editStep = std::isfinite(editStep) ? std::clamp(editStep, 0.0f, 1.0f) : 0.01f;
+    if (browser != "raccoon") browser = "firefox";
     take(j, "fov", fov), take(j, "fullscreen", fullscreen), take(j, "maxFps", maxFps), take(j, "brightness", brightness), take(j, "gamma", gamma);
     take(j, "shadows", shadows), take(j, "shadowDistance", shadowDistance), take(j, "softShadows", softShadows), take(j, "lighting", lighting);
     take(j, "reflections", reflections), take(j, "globalIllumination", globalIllumination);
     globalIllumination = std::clamp(globalIllumination, 0, 3);
     reflections = std::clamp(reflections, 0, 3);
     take(j, "avatarLights", avatarLights), take(j, "fog", fog), take(j, "mirrorQuality", mirrorQuality), take(j, "textureQuality", textureQuality);
-    take(j, "anisotropy", anisotropy), take(j, "invertY", invertY), take(j, "vrSmoothTurn", vrSmoothTurn), take(j, "lasers", lasers), take(j, "keyboardDesktop", keyboardDesktop), take(j, "titleBarBelow", titleBarBelow), take(j, "cornerRadius", cornerRadius), take(j, "antialias", antialias), take(j, "sharpen", sharpen), take(j, "ambientOcclusion", ambientOcclusion), take(j, "bloom", bloom), take(j, "aoStrength", aoStrength), take(j, "bloomStrength", bloomStrength), take(j, "vrTurnDegrees", vrTurnDegrees);
+    take(j, "anisotropy", anisotropy), take(j, "invertY", invertY), take(j, "vrTurnsSmoothly", vrSmoothTurn), take(j, "lasers", lasers), take(j, "keyboardDesktop", keyboardDesktop), take(j, "titleBarBelow", titleBarBelow), take(j, "cornerRadius", cornerRadius), take(j, "antialias", antialias), take(j, "sharpen", sharpen), take(j, "ambientOcclusion", ambientOcclusion), take(j, "bloom", bloom), take(j, "aoStrength", aoStrength), take(j, "bloomStrength", bloomStrength), take(j, "vrTurnDegrees", vrTurnDegrees);
     take(j, "taaBlend", taaBlend), take(j, "aoRadius", aoRadius), take(j, "cameraRes", cameraRes);
+    take(j, "renderScale", renderScale), take(j, "vrScale", vrScale), take(j, "vrMirror", vrMirror), take(j, "keepSmooth", keepSmooth);
+    renderScale = std::clamp(renderScale, 50, 150), vrScale = std::clamp(vrScale, 50, 150), vrMirror = std::clamp(vrMirror, 0, 2);
     taaBlend = std::isfinite(taaBlend) ? std::clamp(taaBlend, 0.03f, 0.3f) : 0.1f;
     aoRadius = std::isfinite(aoRadius) ? std::clamp(aoRadius, 0.15f, 1.5f) : 0.45f;
     cameraRes = std::clamp(cameraRes, 0, 2);
@@ -545,10 +562,10 @@ void Settings::load() {
             if (v.is_array() && v.size() == 2 && v[0].is_number_integer() && v[1].is_number_integer()) binds[k] = {v[0].get<int>(), v[1].get<int>()};
 }
 
-int Settings::profile() const {
+int Settings::profile(bool dlss) const {
     for (int p = 0; p < PROFILES; ++p) {
         Settings t = *this;
-        t.setProfile(p);
+        t.setProfile(p, dlss);
         if (t.shadows == shadows && t.shadowDistance == shadowDistance && t.softShadows == softShadows && t.lighting == lighting &&
             t.reflections == reflections && t.globalIllumination == globalIllumination &&
             t.mirrorQuality == mirrorQuality && t.textureQuality == textureQuality && t.anisotropy == anisotropy && t.avatarLights == avatarLights &&
@@ -558,7 +575,7 @@ int Settings::profile() const {
     return -1;
 }
 
-void Settings::setProfile(int p) {
+void Settings::setProfile(int p, bool dlss) {
     static const struct {
         int shadows, dist;
         bool soft;
@@ -573,19 +590,28 @@ void Settings::setProfile(int p) {
     anisotropy = q.aniso, avatarLights = q.lights, antialias = q.aa, ambientOcclusion = q.ao, bloom = q.bloom;
     reflections = std::clamp(p, 0, 3);   // (off, low, medium, high: as the profile)
     globalIllumination = std::clamp(p, 0, 3);
+    if (dlss && p < 3) antialias = p == 0 ? 9 : p == 1 ? 8 : 7;   // (performance, balanced, quality: faster than the pixels it stands in for)
+}
+void Settings::nowPlayed(const std::string& host, uint16_t port, const std::string& name) {
+    std::erase_if(played, [&](const Played& p) { return p.host == host && p.port == port; });
+    played.insert(played.begin(), {host, name, port});
+    if (played.size() > 6) played.resize(6);
+    save();
 }
 void Settings::save() const {
+    json games = json::array();
+    for (const Played& p : played) games.push_back({{"host", p.host}, {"port", p.port}, {"name", p.name}});
     writeJson(dataDir() + "/settings.json",
-              {{"lastCharacter", lastCharacter}, {"joinHost", joinHost}, {"joinPort", joinPort}, {"hostPort", hostPort},
+              {{"lastCharacter", lastCharacter}, {"joinHost", joinHost}, {"joinPort", joinPort}, {"played", games}, {"hostPort", hostPort},
                {"hostLevel", hostLevel}, {"showCustomShaders", showCustomShaders}, {"avatarScripts", avatarScripts}, {"masterVolume", masterVolume},
                {"voiceVolume", voiceVolume}, {"micGain", micGain}, {"pushToTalk", pushToTalk}, {"micOn", micOn},
                {"micDevice", micDevice}, {"speakerDevice", speakerDevice},
                {"echoCancel", echoCancel}, {"echoGuard", echoGuard}, {"voiceOnly", voiceOnly}, {"denoise", denoise}, {"autoGain", autoGain}, {"noiseDb", noiseDb}, {"gateDb", gateDb},
                {"eq", {eq[0], eq[1], eq[2], eq[3], eq[4]}}, {"vsync", vsync}, {"mouseSpeed", mouseSpeed},
-               {"unknownSources", unknownSources}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
+               {"unknownSources", unknownSources}, {"penWalls", penWalls}, {"editUnit", editUnit}, {"editStep", editStep}, {"editSides", editSides}, {"browser", browser}, {"hostStreams", hostStreams}, {"avatarProtection", avatarProtection}, {"fov", fov}, {"fullscreen", fullscreen}, {"maxFps", maxFps}, {"brightness", brightness},
                {"gamma", gamma}, {"shadows", shadows}, {"shadowDistance", shadowDistance}, {"softShadows", softShadows}, {"lighting", lighting},
                {"reflections", reflections}, {"globalIllumination", globalIllumination}, {"avatarLights", avatarLights}, {"fog", fog}, {"mirrorQuality", mirrorQuality}, {"textureQuality", textureQuality},
-               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrSmoothTurn", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"taaBlend", taaBlend}, {"aoRadius", aoRadius}, {"cameraRes", cameraRes}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
+               {"anisotropy", anisotropy}, {"invertY", invertY}, {"vrTurnsSmoothly", vrSmoothTurn}, {"lasers", lasers}, {"keyboardDesktop", keyboardDesktop}, {"titleBarBelow", titleBarBelow}, {"cornerRadius", cornerRadius}, {"antialias", antialias}, {"sharpen", sharpen}, {"ambientOcclusion", ambientOcclusion}, {"bloom", bloom}, {"aoStrength", aoStrength}, {"bloomStrength", bloomStrength}, {"vrTurnDegrees", vrTurnDegrees}, {"taaBlend", taaBlend}, {"aoRadius", aoRadius}, {"cameraRes", cameraRes}, {"renderScale", renderScale}, {"vrScale", vrScale}, {"vrMirror", vrMirror}, {"keepSmooth", keepSmooth}, {"horizon", horizon}, {"apiOn", apiOn}, {"apiLan", apiLan}, {"apiPort", apiPort}, {"apiToken", apiToken}, {"oscOn", oscOn}, {"oscLan", oscLan}, {"oscPort", oscPort},
                {"controls", [&] {
                     json c = json::object();
                     for (const auto& [k, v] : binds) c[k] = {v[0], v[1]};
@@ -632,7 +658,7 @@ void HostConfig::fromJson(const json& j) {
         const json& p = *it;
         take(p, "serverName", policy.serverName);
         take(p, "maxPlayers", policy.maxPlayers);
-        take(p, "customAvatars", policy.customAvatars);
+        take(p, "customAvatars", policy.customAvatars), take(p, "protectedAvatars", policy.protectedAvatars);
         take(p, "maxAvatarBytes", policy.maxAvatarBytes);
         take(p, "maxAvatarTriangles", policy.maxAvatarTriangles);
         take(p, "minAvatarCm", policy.minAvatarCm), take(p, "maxAvatarCm", policy.maxAvatarCm);
@@ -651,6 +677,11 @@ void HostConfig::fromJson(const json& j) {
         take(p, "mirrors", policy.mirrors), take(p, "browsers", policy.browsers), take(p, "pens", policy.pens);
         take(p, "editor", policy.editor);
     }
+    {
+        std::vector<std::string> wrong;
+        if (j.contains("rulesSeen")) rulesSeen = readGameRules(j.at("rulesSeen"), wrong);
+        if (j.contains("ownRules")) ownRules = readGameRules(j.at("ownRules"), wrong);
+    }
     // what players may do: the defaults, and each one the admin set (by signature)
     auto abilities = [](const json& o, Abilities& a) {
         take(o, "interact", a.interact), take(o, "props", a.props), take(o, "maxProps", a.maxProps);
@@ -659,7 +690,7 @@ void HostConfig::fromJson(const json& j) {
         take(o, "maxPropSize", sz);
         if (sz.size() == 3) a.maxPropSize = {sz[0], sz[1], sz[2]};
         take(o, "mirrors", a.mirrors), take(o, "browsers", a.browsers), take(o, "pens", a.pens);
-        take(o, "editor", a.editor), take(o, "physWand", a.physWand);
+        take(o, "editor", a.editor), take(o, "physWand", a.physWand), take(o, "magnet", a.magnet);
     };
     if (auto it = j.find("abilities"); it != j.end() && it->is_object()) {
         if (auto d = it->find("defaults"); d != it->end() && d->is_object()) abilities(*d, defaults);
@@ -678,7 +709,7 @@ json HostConfig::abilitiesJson() const {
     auto one = [](const Abilities& a) {
         return json{{"interact", a.interact}, {"props", a.props}, {"maxProps", a.maxProps}, {"maxPropTriangles", a.maxPropTriangles},
                     {"maxPropSize", {a.maxPropSize.x, a.maxPropSize.y, a.maxPropSize.z}}, {"mirrors", a.mirrors}, {"browsers", a.browsers},
-                    {"pens", a.pens}, {"editor", a.editor}, {"physWand", a.physWand}};
+                    {"pens", a.pens}, {"editor", a.editor}, {"physWand", a.physWand}, {"magnet", a.magnet}};
     };
     json ps = json::object();
     for (const auto& [uuid, k] : players) {
@@ -692,13 +723,13 @@ json HostConfig::toJson() const {
     const Policy& p = policy;
     return {{"password", password}, {"port", port}, {"level", level}, {"lan", lan},
             {"policy",
-             {{"serverName", p.serverName}, {"maxPlayers", p.maxPlayers}, {"customAvatars", p.customAvatars},
+             {{"serverName", p.serverName}, {"maxPlayers", p.maxPlayers}, {"customAvatars", p.customAvatars}, {"protectedAvatars", p.protectedAvatars},
               {"maxAvatarBytes", p.maxAvatarBytes}, {"maxAvatarTriangles", p.maxAvatarTriangles},
               {"minAvatarCm", p.minAvatarCm}, {"maxAvatarCm", p.maxAvatarCm}, {"props", p.props},
               {"maxPropBytes", p.maxPropBytes}, {"maxPropTriangles", p.maxPropTriangles},
               {"maxPropSize", {p.maxPropSize.x, p.maxPropSize.y, p.maxPropSize.z}}, {"maxPropsPerPlayer", p.maxPropsPerPlayer},
               {"customShaders", p.customShaders}, {"avatarScripts", p.avatarScripts}, {"propScripts", p.propScripts}, {"screens", p.screens},
-              {"maxScreensPerPlayer", p.maxScreensPerPlayer}, {"mirrors", p.mirrors}, {"browsers", p.browsers}, {"pens", p.pens}, {"editor", p.editor}}}, {"abilities", abilitiesJson()}};
+              {"maxScreensPerPlayer", p.maxScreensPerPlayer}, {"mirrors", p.mirrors}, {"browsers", p.browsers}, {"pens", p.pens}, {"editor", p.editor}}}, {"abilities", abilitiesJson()}, {"rulesSeen", rulesSeen.toJson()}, {"ownRules", ownRules.toJson()}};
 }
 void HostConfig::load() {
     json j;

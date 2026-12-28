@@ -2,6 +2,7 @@
 // its own for the browsers' grids (the selected one turning), and kept for the characters' circle. Those not asked for
 // for a while are let go.
 #include "client/app.hpp"
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -184,6 +185,9 @@ void App::drawCharacters(const View& in) {
             v.view = mat4::lookDir(v.eye, vec3(tx, ty, -2.4f) - v.eye, {0, 1, 0});
         }
         v.proj = mat4::perspective(0.85f, float(v.width) / float(std::max(1, v.height)), 0.05f, 500);
+        int sw = 1280, sh = 760;   // (to the right, clear of the menu)
+        glfwGetWindowSize(win_, &sw, &sh);
+        v.proj(0, 2) -= menuSide(float(sw)) / float(std::max(1, sw));
         renderer_.beginScene(v, float(now));
         renderer_.sky();
         renderer_.floor();
@@ -209,12 +213,13 @@ void App::drawCharacters(const View& in) {
         }
         Avatar* a = previewAvatar(chars[size_t(i)].avatarPath());
         if (!a || !a->gpu) continue;
+        a->config = a->gpu->model.avatar;               // (one avatar may be several characters')
         a->setParams(chars[size_t(i)].avatarParams);   // (its menu as its player left it)
-        // as tall as it is made, unless it is very tall or very small (then shown as a person is)
-        const float h = a->gpu->model.max.y - a->gpu->model.min.y;
-        const float s = h > 2.6f ? 2.0f / h : h < 0.5f && h > 0.01f ? 1.0f / h : 1.0f;
+        // as tall as its player made it (else as it is made), within what hosts allow
+        const float h = std::max(0.01f, a->gpu->model.stats.size.y);
+        const float s = avatarHeightCm(Policy{}, h * 100, chars[size_t(i)].heightCm) / 100 / h;
         Pose p = desktopPose(*a, {0, 0, 0}, 0, 0, false);
-        mat4 M = place * mat4::scale(vec3(s, s, s));
+        mat4 M = place * mat4::translate({0, 0.05f, 0}) * mat4::scale(vec3(s, s, s));   // (on its floor, not in it)
         static const float walkShot = std::getenv("SPATIA_SHOT_WALK") ? float(std::atof(std::getenv("SPATIA_SHOT_WALK"))) : 0;
         if (front && walkShot > 0 && !renderer_.shadowPass()) {   // (dev aid: walking on the spot, at this many m/s)
             static float walked = 0;

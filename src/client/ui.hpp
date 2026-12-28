@@ -101,6 +101,11 @@ public:
     float vrPos[3] = {0, 1.4f, -1.2f};
     float vrRot[4] = {0, 0, 0, 1};
     float vrWidth = 0.9f, vrScale = 1;
+    // VR: windows opened from one another hang in one place, a pile (0: none): the newest (the highest order) in front, the
+    // others behind it by `back` steps (gliding there: a spring, backV its speed). shown: how far it has opened (0 to 1),
+    // out of the spot pressed for it (fromX, fromY: metres from its middle)
+    int pile = 0, order = 0;
+    float back = 0, backV = 0, shown = 0, fromX = 0, fromY = 0;
     bool open = true, placed = false, closable = true, resizable = true;
     bool frameless = false;     // no title bar, no frame, see-through: an overlay (the characters' screen)
     bool tool = false;          // a tool's (the editor's): open beside the game, the mouse still looks; closeAll leaves it
@@ -121,7 +126,8 @@ enum class Icon { None, Plus, Pen, Left, Right, Mirror, Browser, Globe, Import, 
                   // the poses (a figure from the side): standing, the built-in ones in their order (model.hpp builtinPoses)
                   Stand, Crouch, Sit, SitFloor, LieUp, LieDown, Crawl,
                   // faces (an emotion's tile, by its name: emotionIcon), a switch (a toggle's), a camera, a photo
-                  FaceSad, FaceAngry, FaceSurprised, FaceWink, FaceTongue, FaceCalm, Switch, Camera, Photo };
+                  FaceSad, FaceAngry, FaceSurprised, FaceWink, FaceTongue, FaceCalm, Switch, Camera, Photo,
+                  Circle, Polygon, Magnet };
 // a face for an emotion, by what its name says ("Happy", "sad", "Blep" ...): Face where nothing fits
 Icon emotionIcon(const std::string& name);
 // a built-in pose's figure (posture 1 .. builtinPoses().size()); 0: standing
@@ -156,6 +162,7 @@ public:
     void note(const std::string& s, Rgba c = theme::dim);   // (wraps)
     // a progress bar, the column's width: done 0 .. 1; < 0 how far isn't known (a piece of it sweeps across)
     void progress(float done, float height = 12);
+    void plate(float x, float y, float w, float h, Rgba c);   // a rounded panel behind what is put on it next (an overlay's)
     void backdrop(Rgba c);   // the whole window filled (an overlay's background)
     bool button(const std::string& s, bool enabled = true, Rgba face = theme::button);
     // a big button (the menus'): easy to see, easy to hit with a ray; its label and, under it, what it does

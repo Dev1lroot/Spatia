@@ -5,6 +5,7 @@ compile_commands.json
 # own avatars go in tests/private (compiled in only where it is)
 assets/avatars/*
 !assets/avatars/default.forma
+!assets/avatars/default/
 !assets/avatars/sample/
 tests/private/
 refs/*

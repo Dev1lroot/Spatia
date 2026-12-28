@@ -1,4 +1,5 @@
 #include "client/browser.hpp"
+#include "engine/identity.hpp"
 #include "engine/image.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <thread>
 #include "engine/sockets.hpp"
+#include "common/net.hpp"
 #ifdef _WIN32
 #include <windows.h>
 #include <process.h>
@@ -105,7 +107,23 @@ std::wstring commandLine(const std::vector<std::string>& args) {
 #endif
 } // namespace
 
-Browser::Browser(int w, int h) : w_(w), h_(h) { thread_ = std::thread([this] { run(); }); }
+// beside the game (or where SPATIA_RACCOON says)
+static std::string raccoonPath() {
+    std::error_code ec;
+    if (const char* e = std::getenv("SPATIA_RACCOON"); e && *e) return fs::exists(e, ec) ? e : "";
+#ifdef _WIN32
+    wchar_t buf[2048];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, 2048);
+    const fs::path p = fs::path(std::wstring(buf, n)).parent_path() / "spatia-raccoon.exe";
+#else
+    const fs::path p = fs::read_symlink("/proc/self/exe", ec).parent_path() / "spatia-raccoon";
+#endif
+    return fs::exists(p, ec) ? p.string() : "";
+}
+
+const char* browserName(BrowserKind k) { return k == BrowserKind::Raccoon ? "Raccoon" : "Firefox"; }
+
+Browser::Browser(int w, int h, BrowserKind kind) : w_(w), h_(h), kind_(kind) { thread_ = std::thread([this] { run(); }); }
 
 Browser::~Browser() {
     quit_ = true;
@@ -113,12 +131,24 @@ Browser::~Browser() {
     if (thread_.joinable()) thread_.join();
 }
 
-bool Browser::available() { return !firefoxPath().empty(); }
+bool Browser::available(BrowserKind k) { return !(k == BrowserKind::Raccoon ? raccoonPath() : firefoxPath()).empty(); }
+
+void Browser::allow(const std::string& origin) {
+    std::lock_guard<std::mutex> l(mu_);
+    origin_ = origin;
+}
+
+bool Browser::allowed(const std::string& u) const {
+    if (anySite || u.empty() || u == "about:blank" || knownSite(u)) return true;
+    std::lock_guard<std::mutex> l(mu_);
+    return !origin_.empty() && (u == origin_ || u.rfind(origin_ + "/", 0) == 0);
+}
 
 void Browser::open(const std::string& url) {
     std::lock_guard<std::mutex> l(mu_);
     url_ = url;
-    queue_.push_back({"WebDriver:Navigate", json{{"url", url}}.dump()});
+    if (kind_ == BrowserKind::Raccoon) queue_.push_back({"N", url});
+    else queue_.push_back({"WebDriver:Navigate", json{{"url", url}}.dump()});
     cv_.notify_all();
 }
 
@@ -145,8 +175,21 @@ static std::string pointerAt(int x, int y, const char* tail) {
 // came, not the window asked for: Firefox keeps some of that for itself), in its CSS pixels
 static int pageX(float u, int frameW, int w) { return std::clamp(int(u * float(frameW > 0 ? frameW : w)), 0, std::max(0, (frameW > 0 ? frameW : w) - 1)); }
 
+// numbers as Raccoon's program reads them
+static std::string floats(std::initializer_list<float> v) {
+    std::string s;
+    for (float f : v) {
+        char b[4];
+        std::memcpy(b, &f, 4);
+        s.append(b, 4);
+    }
+    return s;
+}
+
 void Browser::click(float u, float v) {
     std::lock_guard<std::mutex> l(mu_);
+    cv_.notify_all();
+    if (kind_ == BrowserKind::Raccoon) return void(queue_.push_back({"C", floats({float(pageX(u, fw_, w_)), float(pageX(v, fh_, h_))})}));
     queue_.push_back({"WebDriver:PerformActions",
                       pointerAt(pageX(u, fw_, w_), pageX(v, fh_, h_), ",{\"type\":\"pointerDown\",\"button\":0},{\"type\":\"pointerUp\",\"button\":0}")});
     askFocus_ = true;
@@ -155,6 +198,8 @@ void Browser::click(float u, float v) {
 
 void Browser::scroll(float u, float v, float dy) {
     std::lock_guard<std::mutex> l(mu_);
+    cv_.notify_all();
+    if (kind_ == BrowserKind::Raccoon) return void(queue_.push_back({"W", floats({float(pageX(u, fw_, w_)), float(pageX(v, fh_, h_)), dy})}));
     const json a = {{"actions",
                      {{{"type", "wheel"},
                        {"id", "wheel"},
@@ -165,6 +210,8 @@ void Browser::scroll(float u, float v, float dy) {
 
 void Browser::key(const std::string& k) {
     std::lock_guard<std::mutex> l(mu_);
+    cv_.notify_all();
+    if (kind_ == BrowserKind::Raccoon) return void(queue_.push_back({"K", k}));
     const json a = {{"actions", {{{"type", "key"}, {"id", "keyboard"}, {"actions", {{{"type", "keyDown"}, {"value", k}}, {{"type", "keyUp"}, {"value", k}}}}}}}};
     queue_.push_back({"WebDriver:PerformActions", a.dump()});
     cv_.notify_all();
@@ -250,6 +297,7 @@ std::string normaliseUrl(const std::string& typed) {
     while (!t.empty() && t.back() == ' ') t.pop_back();
     if (t.empty()) return "";
     if (t.rfind("https://", 0) == 0 || t.rfind("http://", 0) == 0) return t;
+    if (t.rfind("localhost", 0) == 0 && t.find(' ') == std::string::npos && (t.size() == 9 || t[9] == ':' || t[9] == '/')) return "http://" + t;
     if (t.find(' ') == std::string::npos && t.find('.') != std::string::npos) return "https://" + t;
     std::string q;   // words: a search
     for (unsigned char c : t) {
@@ -270,6 +318,11 @@ std::string Browser::pageUrl() const {
 }
 
 void Browser::run() {
+    if (kind_ == BrowserKind::Raccoon) runRaccoon();
+    else runFirefox();
+}
+
+void Browser::runFirefox() {
     auto fail = [&](const std::string& why) {
         std::lock_guard<std::mutex> l(mu_);
         status_ = why;
@@ -300,24 +353,7 @@ void Browser::run() {
     }
     std::vector<std::string> args = {ff, "--headless", "--marionette", "--no-remote", "--new-instance", "--profile", profile_,
                                      "--width", std::to_string(w_), "--height", std::to_string(h_), "about:blank"};
-#ifdef _WIN32
-    {   // (no window of its own: it is headless, and no console)
-        std::wstring cl = commandLine(args);
-        STARTUPINFOW si{};
-        si.cb = sizeof si;
-        PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-            return fail("Firefox wouldn't start");
-        CloseHandle(pi.hThread);
-        proc_ = pi.hProcess;
-    }
-    sock::startup();
-#else
-    std::vector<char*> argv;
-    for (std::string& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    if (posix_spawn(&pid_, ff.c_str(), nullptr, nullptr, argv.data(), environ) != 0) return fail("Firefox wouldn't start");
-#endif
+    if (!launch(args, {})) return fail("Firefox wouldn't start"), void(fs::remove_all(profile_, ec));
     // its Marionette: tried for up to 20 s (a first start is slow)
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (!quit_ && std::chrono::steady_clock::now() < until) {
@@ -382,7 +418,7 @@ void Browser::run() {
                         std::lock_guard<std::mutex> l(mu_);
                         pageUrl_ = at;
                     }
-                    if (!anySite && !at.empty() && at != "about:blank" && !knownSite(at)) {
+                    if (!allowed(at)) {
                         send("WebDriver:Navigate", json{{"url", "about:blank"}}.dump(), nullptr);
                         std::lock_guard<std::mutex> l(mu_);
                         status_ = "stopped: " + at + " is an unknown source (Settings > Browser lets them load)";
@@ -408,19 +444,174 @@ void Browser::run() {
     if (sock_ >= 0) send("Marionette:Quit", "{}", nullptr);   // (asked to go: Windows has no SIGTERM)
 #endif
     if (sock_ >= 0) sock::closeSocket(sock_);
+    finish(1500);
+    fs::remove_all(profile_, ec);
+}
+
+// the program started, with no window or console of its own, and what env adds to our environment
+bool Browser::launch(std::vector<std::string> args, const std::vector<std::pair<std::string, std::string>>& env) {
+    sock::startup();
 #ifdef _WIN32
-    if (proc_) {
-        if (WaitForSingleObject(proc_, 1500) != WAIT_OBJECT_0) TerminateProcess(proc_, 1), WaitForSingleObject(proc_, 3000);
-        CloseHandle(proc_);
-        proc_ = nullptr;
+    auto wide = [](const std::string& s) {
+        std::wstring w(size_t(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0)), L'\0');
+        if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), int(w.size())), w.pop_back();
+        return w;
+    };
+    std::wstring block;   // (ours, less what env sets anew, then env's)
+    if (wchar_t* ours = GetEnvironmentStringsW()) {
+        for (const wchar_t* e = ours; *e; e += std::wcslen(e) + 1) {
+            const std::wstring one = e;
+            if (std::none_of(env.begin(), env.end(), [&](const auto& kv) { return one.rfind(wide(kv.first + "="), 0) == 0; })) block += one, block += L'\0';
+        }
+        FreeEnvironmentStringsW(ours);
     }
+    for (const auto& [k, v] : env) block += wide(k + "=" + v), block += L'\0';
+    block += L'\0';
+    std::wstring cl = commandLine(args);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block.data(), nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    proc_ = pi.hProcess;
+    return true;
 #else
-    if (pid_ > 0) {
-        kill(pid_, SIGTERM);
-        for (int k = 0; k < 30 && waitpid(pid_, nullptr, WNOHANG) == 0; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        if (waitpid(pid_, nullptr, WNOHANG) == 0) kill(pid_, SIGKILL), waitpid(pid_, nullptr, 0);
-    }
+    std::vector<std::string> vars;
+    for (const auto& [k, v] : env) vars.push_back(k + "=" + v);
+    std::vector<char*> argv, envp;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    for (char** e = environ; *e; ++e)
+        if (std::none_of(env.begin(), env.end(), [&](const auto& kv) { return std::string(*e).rfind(kv.first + "=", 0) == 0; })) envp.push_back(*e);
+    for (std::string& v : vars) envp.push_back(v.data());
+    envp.push_back(nullptr);
+    return posix_spawn(&pid_, args[0].c_str(), nullptr, nullptr, argv.data(), envp.data()) == 0;
 #endif
+}
+
+void Browser::finish(int patience) {
+#ifdef _WIN32
+    if (!proc_) return;
+    if (WaitForSingleObject(proc_, DWORD(patience)) != WAIT_OBJECT_0) TerminateProcess(proc_, 1), WaitForSingleObject(proc_, 3000);
+    CloseHandle(proc_);
+    proc_ = nullptr;
+#else
+    if (pid_ <= 0) return;
+    kill(pid_, SIGTERM);
+    bool gone = false;
+    for (int k = 0; k < patience / 50 && !gone; ++k) {
+        gone = waitpid(pid_, nullptr, WNOHANG) != 0;
+        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!gone) kill(pid_, SIGKILL), waitpid(pid_, nullptr, 0);
+    pid_ = -1;
+#endif
+}
+
+// Raccoon (tools/raccoon-screen/src/main.rs says what goes over the line)
+void Browser::runRaccoon() {
+    auto say = [&](const std::string& s) {
+        std::lock_guard<std::mutex> l(mu_);
+        status_ = s;
+    };
+    const std::string exe = raccoonPath();
+    if (exe.empty()) return say("Raccoon isn't here: its program (spatia-raccoon) goes beside the game");
+    sock::startup();
+    const int ls = int(socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in a{};
+    a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(INADDR_LOOPBACK), a.sin_port = 0;
+    socklen_t al = sizeof a;
+    if (ls < 0 || bind(ls, (sockaddr*)&a, sizeof a) != 0 || listen(ls, 4) != 0 || getsockname(ls, (sockaddr*)&a, &al) != 0) {
+        if (ls >= 0) sock::closeSocket(ls);
+        return say("Raccoon can't be reached");
+    }
+    std::string token;   // (whoever calls back must say it: no other program on this computer can be the page)
+    for (uint8_t b : randomBytes(32)) token += "0123456789abcdef"[b >> 4], token += "0123456789abcdef"[b & 15];
+    profile_ = (fs::temp_directory_path() / ("spatia-raccoon-" + token.substr(0, 16))).string();   // (and nothing of the player's own Raccoon's)
+    std::error_code ec;
+    fs::create_directories(profile_, ec);
+    const bool started = launch({exe, std::to_string(ntohs(a.sin_port)), std::to_string(w_), std::to_string(h_)},
+                                {{"SPATIA_SCREEN_TOKEN", token}, {"RACCOON_CONFIG_DIR", profile_}, {"RACCOON_CACHE_DIR", profile_}});
+    if (!started) say("Raccoon wouldn't start");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (started && sock_ < 0 && !quit_ && std::chrono::steady_clock::now() < until) {
+        sock::Poll p{};
+        p.fd = decltype(p.fd)(ls), p.events = POLLIN;
+        if (sock::poll(&p, 1, 50) <= 0) continue;
+        const int c = int(::accept(ls, nullptr, nullptr));
+        if (c < 0) continue;
+        std::string got;
+        for (int k = 0; k < 40 && got.size() < token.size(); ++k) {   // (2 s to say it)
+            sock::Poll q{};
+            q.fd = decltype(q.fd)(c), q.events = POLLIN;
+            if (sock::poll(&q, 1, 50) <= 0) continue;
+            char b[64];
+            const int n = int(::recv(c, b, int(token.size() - got.size()), 0));
+            if (n <= 0) break;
+            got.append(b, size_t(n));
+        }
+        if (got == token) sock_ = c;
+        else sock::closeSocket(c);
+    }
+    sock::closeSocket(ls);
+    if (started && sock_ < 0 && !quit_) say("Raccoon didn't answer");
+    auto tell = [&](char what, const std::string& body) {
+        std::string out(1, what);
+        const uint32_t n = uint32_t(body.size());
+        for (int k = 0; k < 4; ++k) out += char(n >> (8 * k) & 255);
+        out += body;
+        for (size_t at = 0; at < out.size();) {
+            const int m = int(::send(sock_, out.data() + at, int(out.size() - at), sock::NO_SIGPIPE));
+            if (m <= 0) return false;
+            at += size_t(m);
+        }
+        return true;
+    };
+    std::vector<uint8_t> in;
+    std::vector<char> buf(1 << 18);
+    bool alive = sock_ >= 0;
+    while (alive && !quit_) {
+        std::deque<std::pair<std::string, std::string>> todo;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            todo.swap(queue_);
+        }
+        for (const auto& [what, body] : todo) alive = alive && tell(what[0], body);
+        sock::Poll p{};
+        p.fd = decltype(p.fd)(sock_), p.events = POLLIN;
+        if (!alive || sock::poll(&p, 1, 8) <= 0) continue;
+        const int n = int(::recv(sock_, buf.data(), int(buf.size()), 0));
+        if (n <= 0) break;
+        in.insert(in.end(), buf.begin(), buf.begin() + n);
+        size_t at = 0;
+        while (in.size() - at >= 5) {
+            const uint32_t len = uint32_t(in[at + 1]) | uint32_t(in[at + 2]) << 8 | uint32_t(in[at + 3]) << 16 | uint32_t(in[at + 4]) << 24;
+            if (len > (80u << 20)) { alive = false; break; }
+            if (in.size() - at - 5 < len) break;
+            const char what = char(in[at]);
+            const uint8_t* b = in.data() + at + 5;
+            at += 5 + size_t(len);
+            if (what == 'F' && len >= 8) {
+                uint32_t fw, fh;
+                std::memcpy(&fw, b, 4), std::memcpy(&fh, b + 4, 4);
+                if (fw == 0 || fh == 0 || fw > 4096 || fh > 4096 || size_t(fw) * fh * 4 != len - 8) continue;
+                std::lock_guard<std::mutex> l(mu_);
+                frame_.assign(b + 8, b + len), fw_ = int(fw), fh_ = int(fh), fresh_ = true;
+            } else if (what == 'U') {
+                const std::string u(reinterpret_cast<const char*>(b), len);
+                {
+                    std::lock_guard<std::mutex> l(mu_);
+                    pageUrl_ = u, status_.clear();
+                }
+                if (!allowed(u)) tell('N', "about:blank"), say("stopped: " + u + " is an unknown source (Settings > Browser lets them load)");
+            } else if (what == 'E' && len == 1) editing_ = b[0] != 0;
+            else if (what == 'S') say(std::string(reinterpret_cast<const char*>(b), len));
+        }
+        in.erase(in.begin(), in.begin() + long(at));
+    }
+    if (started && sock_ >= 0 && !quit_) say("Raccoon stopped");
+    if (sock_ >= 0) sock::closeSocket(sock_), sock_ = -1;   // (it goes when the line does)
+    finish(1500);
     fs::remove_all(profile_, ec);
 }
 

@@ -530,6 +530,8 @@ void Gui::progress(float done, float height) {
     advance(height + 8);
 }
 
+void Gui::plate(float x, float y, float w, float h, Rgba c) { p_.roundRect(x, y, w, h, c, theme::corner); }
+
 void Gui::backdrop(Rgba c) {
     if (win_) p_.rect(0, 0, win_->w, win_->h, c);
 }
@@ -1022,6 +1024,26 @@ void Gui::icon(Icon ic, float x, float y, float S, Rgba c) {
         line(0.66f, 0.36f, 0.72f, 0.50f), line(0.72f, 0.50f, 0.66f, 0.64f), line(0.78f, 0.26f, 0.88f, 0.50f), line(0.88f, 0.50f, 0.78f, 0.74f);
         break;
     case Icon::Screen: box(0.10f, 0.18f, 0.90f, 0.70f), line(0.50f, 0.70f, 0.50f, 0.84f), line(0.30f, 0.86f, 0.70f, 0.86f); break;
+    case Icon::Circle:
+        for (int k = 0; k < 32; ++k) {
+            const float a = float(k) / 32 * 6.2832f, b = float(k + 1) / 32 * 6.2832f;
+            line(0.5f + 0.38f * std::cos(a), 0.5f + 0.38f * std::sin(a), 0.5f + 0.38f * std::cos(b), 0.5f + 0.38f * std::sin(b));
+        }
+        break;
+    case Icon::Polygon:
+        for (int k = 0; k < 6; ++k) {
+            const float a = float(k) / 6 * 6.2832f, b = float(k + 1) / 6 * 6.2832f;
+            line(0.5f + 0.40f * std::cos(a), 0.5f + 0.40f * std::sin(a), 0.5f + 0.40f * std::cos(b), 0.5f + 0.40f * std::sin(b));
+        }
+        break;
+    case Icon::Magnet:   // (a horseshoe, its poles up)
+        line(0.22f, 0.12f, 0.22f, 0.55f), line(0.40f, 0.12f, 0.40f, 0.55f), line(0.60f, 0.12f, 0.60f, 0.55f), line(0.78f, 0.12f, 0.78f, 0.55f);
+        line(0.22f, 0.12f, 0.40f, 0.12f), line(0.60f, 0.12f, 0.78f, 0.12f), line(0.22f, 0.28f, 0.40f, 0.28f), line(0.60f, 0.28f, 0.78f, 0.28f);
+        for (int k = 0; k < 12; ++k) {
+            const float a = float(k) / 12 * 3.1416f, b = float(k + 1) / 12 * 3.1416f;
+            for (const float w : {0.28f, 0.10f}) line(0.5f + w * std::cos(a), 0.55f + w * 1.1f * std::sin(a), 0.5f + w * std::cos(b), 0.55f + w * 1.1f * std::sin(b));
+        }
+        break;
     case Icon::Shapes:
         box(0.12f, 0.14f, 0.46f, 0.48f);
         for (int k = 0; k < 28; ++k) {

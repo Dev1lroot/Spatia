@@ -65,6 +65,9 @@ public:
     // how far along a ray (from + dir * t; dir need not be of unit length) it first meets anything solid: the
     // level's triangles, walls too, its moving parts (their triangles), the flat world's floor. -1: nothing within reach
     float rayHit(vec3 from, vec3 dir, float reach) const;
+    // what paint can go on: the level, where it never moves, if nothing moving is before it. How far (-1 nothing), and
+    // the way out of it there (towards the ray)
+    float surfaceAt(vec3 from, vec3 dir, float reach, vec3& normal) const;
     // a walking body (its feet, radius, height) moved out of the walls it is in (the level's, its moving parts'):
     // sideways, so it slides along them. Steps (lower than 40 cm) and what doesn't collide are not walls
     void keepOutOfWalls(V3& feet, float radius, float height) const;
@@ -122,7 +125,7 @@ private:
     std::vector<Part> parts_;
     void placePart(Part& p);
     float partHit(const Part& p, vec3 o, vec3 d, float reach) const;   // (-1: missed)
-    float levelHit(vec3 o, vec3 d, float reach) const;                 // (the level alone, its parts aside)
+    float levelHit(vec3 o, vec3 d, float reach, vec3* normal = nullptr) const;   // (the level alone, its parts aside)
     std::shared_ptr<GpuModel> partModel(Renderer& r, const forma::Mesh& mesh, Part& p);
 };
 

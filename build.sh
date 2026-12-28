@@ -38,7 +38,7 @@ cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="$TYPE" -DSPATIA_RUN_DIR="$RUN_DIR
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 if [ "$WINDOWS" = 0 ]; then ln -sfn "$BUILD_DIR/compile_commands.json" compile_commands.json; fi   # (for clangd)
 if [ "$TEST" = 1 ]; then
-  ctest --test-dir "$BUILD_DIR" --output-on-failure
+  ctest --test-dir "$BUILD_DIR" --output-on-failure -j"$(( ($(nproc) + 1) / 2 ))"   # (half the cores: sessions keep time)
 fi
 if [ "$RUN" = 1 ]; then
   if [ "$WINDOWS" = 1 ]; then exec wine "$RUN_DIR/spatia.exe" "$@"; fi

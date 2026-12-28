@@ -40,6 +40,7 @@ std::vector<LibItem> list(LibKind k, const std::string& assetsDir, const std::st
             const std::string ext = lower(e.path().extension().string());
             if (!e.is_regular_file(ec) || (ext != extension(k) && !(k == LibKind::World && isFormaName(ext)))) continue;
             LibItem it{e.path().string(), e.path().stem().string(), builtIn};
+            if (builtIn && k == LibKind::Avatar && it.name == "default") continue;   // (its own cell: "Default")
             if (!q.empty() && lower(it.name).find(q) == std::string::npos) continue;
             found.push_back(it);
         }

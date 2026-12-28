@@ -3,6 +3,7 @@
 #endif
 #include "engine/vr.hpp"
 #include "common/hand_joints.hpp"
+#include "common/xr_runtimes.hpp"
 #include <cmath>
 #include <string>
 #include <array>
@@ -12,6 +13,7 @@
 #ifdef _WIN32
 // (Windows: OpenXR on this window's WGL context; GL through the game's loader, engine/gl.hpp above)
 #include <windows.h>
+#include <tlhelp32.h>
 #include <unknwn.h>   // (IUnknown: openxr_platform.h's Windows parts, which WIN32_LEAN_AND_MEAN leaves out)
 #undef near
 #undef far
@@ -49,7 +51,12 @@
 
 namespace spatia {
 
-bool VR::flipY = false;
+// (vr_targets.cpp: what the eyes are drawn into, made with the game's own GL calls: this file's may be the system's)
+namespace vrtargets {
+void make(int w, int h, unsigned& tex, unsigned& depth, unsigned& fbo);
+void drop(unsigned& tex, unsigned& depth, unsigned& fbo);
+void turn(unsigned from, unsigned to, int w, int h);
+}
 
 mat4 VR::projection(const float fov[4], float n, float f) {
     const float l = fov[0], r = fov[1], u = fov[2], d = fov[3];   // tangents: left and down are negative
@@ -57,7 +64,6 @@ mat4 VR::projection(const float fov[4], float n, float f) {
     mat4 m;
     m.m[0] = 2 / w, m.m[4] = 0, m.m[8] = (r + l) / w, m.m[12] = 0;
     m.m[1] = 0, m.m[5] = 2 / h, m.m[9] = (u + d) / h, m.m[13] = 0;
-    if (flipY) m.m[5] = -m.m[5], m.m[9] = -m.m[9];
     m.m[2] = 0, m.m[6] = 0, m.m[10] = -(f + n) / (f - n), m.m[14] = -2 * f * n / (f - n);
     m.m[3] = 0, m.m[7] = 0, m.m[11] = -1, m.m[15] = 0;
     return m;
@@ -112,34 +118,37 @@ bool VR::simStart(int pw, int ph) {
         E.fov[0] = e ? -1.0f : -1.2f, E.fov[1] = e ? 1.2f : 1.0f, E.fov[2] = 1.15f, E.fov[3] = -1.25f;
         if (const char* zoom = std::getenv("SPATIA_VR_SIM_ZOOM"))
             for (float& f : E.fov) f /= float(std::atof(zoom));
-        E.width = 1008, E.height = 1100;
-        if (const char* big = std::getenv("SPATIA_VR_SIM_SIZE")) E.width = std::atoi(big), E.height = E.width * 11 / 10;
-        glGenTextures(1, &simTex_[e]);
-        glBindTexture(GL_TEXTURE_2D, simTex_[e]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, E.width, E.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glGenRenderbuffers(1, &simDepth_[e]);
-        glBindRenderbuffer(GL_RENDERBUFFER, simDepth_[e]);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, E.width, E.height);
-        glGenFramebuffers(1, &simFbo_[e]);
-        glBindFramebuffer(GL_FRAMEBUFFER, simFbo_[e]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, simTex_[e], 0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, simDepth_[e]);
+    }
+    simImages();
+    return simOn_ = true;
+}
+
+void VR::simImages() {
+    const char* big = std::getenv("SPATIA_VR_SIM_SIZE");
+    const float w = big ? float(std::atoi(big)) : 1008;
+    for (int e = 0; e < 2; ++e) {
+        Eye& E = eyes[e];
+        E.width = std::clamp(int(w * scale_), 64, 8192), E.height = E.width * 11 / 10;
+        vrtargets::make(E.width, E.height, simTex_[e], simDepth_[e], simFbo_[e]);
         E.fbo = simFbo_[e];
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    return simOn_ = true;
 }
 
 void VR::simStop() {
     if (!simOn_) return;
     simOn_ = false;
-    glDeleteFramebuffers(2, simFbo_), glDeleteRenderbuffers(2, simDepth_), glDeleteTextures(2, simTex_);
+    for (int e = 0; e < 2; ++e) vrtargets::drop(simTex_[e], simDepth_[e], simFbo_[e]);
 }
 
 #ifndef SPATIA_VR
 
+void VR::setScale(float k) {
+    if (k == scale_) return;
+    scale_ = k;
+    if (simOn_) simStop(), simImages(), simOn_ = true;
+}
 struct VR::Impl {};
+double VR::period() const { return simOn_ ? 1.0 / 90 : 0; }
 VR::VR() = default;
 VR::~VR() = default;
 bool VR::built() { return false; }
@@ -178,16 +187,15 @@ XrVector3f qrotate(const XrQuaternionf& q, const XrVector3f& v) {   // q v q*
 }
 }
 
-namespace vrtargets {
-void make(int w, int h, unsigned& tex, unsigned& depth, unsigned& fbo);
-void drop(unsigned& tex, unsigned& depth, unsigned& fbo);
-}
 
 struct VR::Impl {
     XrInstance instance = XR_NULL_HANDLE;
     XrSystemId system = XR_NULL_SYSTEM_ID;
     XrSession session = XR_NULL_HANDLE;
-    XrSpace local = XR_NULL_HANDLE;
+    XrSpace local = XR_NULL_HANDLE, stage = XR_NULL_HANDLE;   // (the second: its height 0 is the floor, where the runtime knows it)
+    float floorY = 0;          // (the floor's height in the first)
+    bool floorKnown = false;
+    bool centreAtFocus = true;
     bool sessionRunning = false, lost = false, began = false, acquired = false;
     bool vulkan = false;   // (the session on the game's Vulkan: XR_KHR_vulkan_enable2)
 #ifdef SPATIA_VULKAN
@@ -199,6 +207,7 @@ struct VR::Impl {
         int w = 0, h = 0;
         std::vector<uint64_t> vkImages;          // (Vulkan: the swapchain's images; drawn into our own, then copied)
         unsigned tex = 0, rb = 0, fbo = 0;       // (Vulkan: our own, behind the game's GL)
+        unsigned turned = 0, turnedRb = 0, turnedFbo = 0;   // (Vulkan: it turned over, as the headset's images lie: their first row is the top)
         std::vector<XrSwapchainImageOpenGLKHR> images;
         std::vector<GLuint> fbos;
         GLuint depth = 0;
@@ -209,7 +218,9 @@ struct VR::Impl {
     XrActionSet actions = XR_NULL_HANDLE;
     XrAction aimAction = XR_NULL_HANDLE, triggerAction = XR_NULL_HANDLE, gripAction = XR_NULL_HANDLE, lowerAction = XR_NULL_HANDLE,
              upperAction = XR_NULL_HANDLE, stickClickAction = XR_NULL_HANDLE, stickAction = XR_NULL_HANDLE;
+    XrResult syncWas = XR_ERROR_RUNTIME_FAILURE;
     XrPath handPath[2] = {XR_NULL_PATH, XR_NULL_PATH};
+    uint64_t aimWas[2] = {99, 99};
     XrSpace aimSpace[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
     // finger tracking (XR_EXT_hand_tracking): a tracker each hand, where the runtime has it
     bool handExt = false;
@@ -301,6 +312,7 @@ struct VR::Impl {
             xrEnumerateSwapchainImages(c.handle, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(im.data()));
             for (const auto& x : im) c.vkImages.push_back(reinterpret_cast<uint64_t>(x.image));
             vrtargets::make(w, h, c.tex, c.rb, c.fbo);
+            vrtargets::make(w, h, c.turned, c.turnedRb, c.turnedFbo);
             return true;
         }
 #endif
@@ -322,8 +334,19 @@ struct VR::Impl {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         return true;
     }
+    int64_t format = 0;
+    int wantW[2] = {}, wantH[2] = {}, maxW[2] = {}, maxH[2] = {};   // (each eye's size as the headset asks, and its most)
+    bool makeEyes(float k) {
+        for (size_t e = 0; e < 2; ++e) {
+            k = std::min(k, std::min(float(maxW[e]) / float(std::max(1, wantW[e])), float(maxH[e]) / float(std::max(1, wantH[e]))));   // (never over its most, its shape kept)
+        }
+        for (size_t e = 0; e < 2; ++e)
+            if (!makeChain(eye[e], format, std::max(64, int(float(wantW[e]) * k)), std::max(64, int(float(wantH[e]) * k)), true)) return false;
+        std::cout << "VR: each eye " << eye[0].w << " x " << eye[0].h << " (the headset asks for " << wantW[0] << " x " << wantH[0] << ")\n";
+        return true;
+    }
     void dropChain(Chain& c) {
-        if (vulkan && c.fbo) vrtargets::drop(c.tex, c.rb, c.fbo);
+        if (vulkan && c.fbo) vrtargets::drop(c.tex, c.rb, c.fbo), vrtargets::drop(c.turned, c.turnedRb, c.turnedFbo);
         if (!c.fbos.empty()) glDeleteFramebuffers(GLsizei(c.fbos.size()), c.fbos.data());
         if (c.depth) glDeleteRenderbuffers(1, &c.depth);
         if (c.handle) xrDestroySwapchain(c.handle);
@@ -375,7 +398,7 @@ struct VR::Impl {
             XrInteractionProfileSuggestedBinding is{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             is.interactionProfile = path(profile);
             is.countSuggestedBindings = uint32_t(sb.size()), is.suggestedBindings = sb.data();
-            xrSuggestInteractionProfileBindings(instance, &is);
+            if (const XrResult r = xrSuggestInteractionProfileBindings(instance, &is); XR_FAILED(r)) std::cout << "VR: no bindings for " << profile << " (" << int(r) << ")\n";
         };
         suggest("/interaction_profiles/oculus/touch_controller",
                 {{&aimAction, "/user/hand/left/input/aim/pose"}, {&aimAction, "/user/hand/right/input/aim/pose"},
@@ -408,11 +431,11 @@ struct VR::Impl {
             XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
             ci.action = aimAction, ci.subactionPath = handPath[h];
             ci.poseInActionSpace.orientation.w = 1;
-            xrCreateActionSpace(session, &ci, &aimSpace[h]);
+            if (const XrResult r = xrCreateActionSpace(session, &ci, &aimSpace[h]); XR_FAILED(r)) std::cout << "VR: no aim (" << int(r) << ")\n";
         }
         XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         at.countActionSets = 1, at.actionSets = &actions;
-        xrAttachSessionActionSets(session, &at);
+        if (const XrResult r = xrAttachSessionActionSets(session, &at); XR_FAILED(r)) std::cout << "VR: no controllers (" << int(r) << ")\n";
     }
     // the controllers now: synced (only while the headset is on us and the game has the focus), placed in the room
     void readHands(VR& vr) {
@@ -421,7 +444,9 @@ struct VR::Impl {
         XrActiveActionSet active{actions, XR_NULL_PATH};
         XrActionsSyncInfo sy{XR_TYPE_ACTIONS_SYNC_INFO};
         sy.countActiveActionSets = 1, sy.activeActionSets = &active;
-        if (XR_FAILED(xrSyncActions(session, &sy))) return;
+        const XrResult synced = xrSyncActions(session, &sy);
+        if (synced != syncWas) std::cout << "VR: controllers " << int(synced) << "\n", syncWas = synced;
+        if (XR_FAILED(synced)) return;
         for (int h = 0; h < 2; ++h) {
             Hand& hand = vr.hands[h];
             auto pressed = [&](XrAction a) {
@@ -441,7 +466,17 @@ struct VR::Impl {
             }
             if (!aimSpace[h]) continue;
             XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-            if (XR_FAILED(xrLocateSpace(aimSpace[h], local, frame.predictedDisplayTime, &loc))) continue;
+            const XrResult located = xrLocateSpace(aimSpace[h], local, frame.predictedDisplayTime, &loc);
+            if (const uint64_t s = uint64_t(loc.locationFlags) | (XR_FAILED(located) ? 1u << 16 : 0); s != aimWas[h]) {   // (what became of each, in the log)
+                aimWas[h] = s;
+                XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
+                xrGetCurrentInteractionProfile(session, handPath[h], &ps);
+                char name[XR_MAX_PATH_LENGTH] = "none";
+                uint32_t n = 0;
+                if (ps.interactionProfile) xrPathToString(instance, ps.interactionProfile, sizeof name, &n, name);
+                std::cout << "VR: hand " << h << ": " << int(located) << ", flags " << loc.locationFlags << ", as " << name << "\n";
+            }
+            if (XR_FAILED(located)) continue;
             const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
             if ((loc.locationFlags & need) != need) continue;
             XrVector3f p;
@@ -467,19 +502,49 @@ bool VR::handTracking() const { return impl_->tracker[0] || impl_->tracker[1] ||
 void VR::recenter() { impl_->wantCentre = true; }
 
 // ---- which OpenXR runtime ----
-// The loader only ever reads the one active_runtime.json, which WiVRn writes while it runs and SteamVR doesn't unless
-// told to (so "SteamVR running" could mean no runtime at all). So we look at what is running and name it to the loader
-// ourselves (XR_RUNTIME_JSON, which it reads each time an instance is made); an XR_RUNTIME_JSON already set is obeyed.
+// The loader only ever reads the one active runtime, which WiVRn makes itself while it runs and SteamVR doesn't unless
+// told to (so "SteamVR running" could mean another runtime, or none). So we look at what is running, and has a headset,
+// and name it to the loader ourselves (XR_RUNTIME_JSON, which it reads each time an instance is made); an
+// XR_RUNTIME_JSON already set is obeyed. The order: common/xr_runtimes.
 namespace {
 namespace fs = std::filesystem;
-
-struct Runtime { std::string name, manifest; };   // (manifest empty: the system's active runtime, as the loader finds it)
+using State = XrRuntimeFound::State;
 
 #ifdef _WIN32
-// (Windows: the loader finds the runtime the registry names, as SteamVR, Meta's or WMR set it; nothing to look for)
-std::vector<Runtime> runtimesToTry() { return {{"the active OpenXR runtime", ""}}; }
 int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
 int unsetenv(const char* name) { return _putenv_s(name, ""); }
+
+bool processRunning(std::initializer_list<const wchar_t*> names) {
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof e;
+    bool found = false;
+    for (BOOL ok = Process32FirstW(all, &e); ok && !found; ok = Process32NextW(all, &e))
+        for (const wchar_t* n : names) found = found || _wcsicmp(e.szExeFile, n) == 0;
+    CloseHandle(all);
+    return found;
+}
+
+// the runtimes that have put themselves in the registry; which is the active one the loader knows
+std::vector<XrRuntime> runtimesToTry() {
+    XrRuntimeFound steam{"SteamVR", {}, processRunning({L"vrserver.exe"}) ? State::Running : State::Installed};
+    XrRuntimeFound meta{"Meta Quest Link", {}, State::Installed}, others{"another runtime", {}, State::Installed};
+    HKEY key;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes", 0, KEY_READ | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS) {
+        for (DWORD i = 0;; ++i) {
+            char path[1024];
+            DWORD n = sizeof path, off = 0, size = sizeof off, type = 0;
+            if (RegEnumValueA(key, i, path, &n, nullptr, &type, reinterpret_cast<BYTE*>(&off), &size) != ERROR_SUCCESS) break;
+            if (type == REG_DWORD && off) continue;   // (switched off)
+            const std::string m(path, n);
+            (m.find("steamxr") != std::string::npos ? steam : m.find("oculus") != std::string::npos ? meta : others).manifests.push_back(m);
+        }
+        RegCloseKey(key);
+    }
+    if (steam.manifests.empty()) steam.state = State::Installed;   // (not to be taken for the active one)
+    return xrRuntimeOrder({steam, meta, others});
+}
 #else
 bool processRunning(std::initializer_list<const char*> names) {
     std::error_code ec;
@@ -533,24 +598,50 @@ std::vector<std::string> wivrnManifests() {
     return out;
 }
 
-// what to try, in order: what is running now, then the system's active one, then what is installed
-std::vector<Runtime> runtimesToTry() {
-    std::vector<Runtime> steam, wivrn, monado;
-    for (const std::string& m : steamVRManifests()) steam.push_back({"SteamVR", m});
-    for (const std::string& m : wivrnManifests()) wivrn.push_back({"WiVRn", m});
+// WiVRn's server runs on with no headset on it; it says on the session's bus whether one is (an older one, or no bus:
+// taken as on)
+State wivrnState() {
+    if (!processRunning({"wivrn-server"})) return State::Installed;
+    FILE* p = popen("busctl --user --auto-start=no --timeout=2 get-property io.github.wivrn.Server /io/github/wivrn/Server io.github.wivrn.Server HeadsetConnected 2>/dev/null", "r");
+    char said[64] = {};
+    if (p) {
+        if (!std::fgets(said, sizeof said, p)) said[0] = 0;
+        pclose(p);
+    }
+    const std::string s = said;
+    return s.rfind("b true", 0) == 0 ? State::Connected : s.rfind("b false", 0) == 0 ? State::Idle : State::Running;
+}
+
+// the runtime the system calls active, by the file the loader would read (empty: none)
+std::string activeRuntime() {
+    const char* c = std::getenv("XDG_CONFIG_HOME");
+    const char* h = std::getenv("HOME");
+    const fs::path mine = c && *c ? fs::path(c) : fs::path(h ? h : "") / ".config";
+    std::error_code ec;
+    for (const fs::path& dir : {mine, fs::path("/etc/xdg"), fs::path("/usr/local/etc"), fs::path("/etc")})
+        for (const char* name : {"active_runtime.x86_64.json", "active_runtime.json"}) {
+            const fs::path f = dir / "openxr/1" / name;
+            if (!fs::exists(f, ec)) continue;
+            std::ifstream in(f);
+            std::string text(4096, '\0');
+            in.read(text.data(), std::streamsize(text.size()));
+            text.resize(size_t(in.gcount()));
+            return fs::weakly_canonical(f, ec).string() + "\n" + text;
+        }
+    return "";
+}
+
+std::vector<XrRuntime> runtimesToTry() {
+    std::vector<std::string> monado;
     for (const char* m : {"/usr/share/openxr/1/openxr_monado.json", "/usr/local/share/openxr/1/openxr_monado.json"})
-        if (std::error_code ec; fs::exists(m, ec)) monado.push_back({"Monado", m});
-    std::vector<Runtime> out;
-    auto add = [&](const std::vector<Runtime>& rs) { out.insert(out.end(), rs.begin(), rs.end()); };
-    const bool steamUp = processRunning({"vrserver", "vrcompositor"}), wivrnUp = processRunning({"wivrn-server"}), monadoUp = processRunning({"monado-service"});
-    if (wivrnUp) out.push_back({"WiVRn", ""}), add(wivrn);   // (its own active_runtime.json first: it writes that as it starts)
-    if (steamUp) add(steam);
-    if (monadoUp) add(monado);
-    if (!(wivrnUp || steamUp || monadoUp) || out.empty()) out.push_back({"the active OpenXR runtime", ""});
-    if (!wivrnUp) add(wivrn);
-    if (!steamUp) add(steam);
-    if (!monadoUp) add(monado);
-    return out;
+        if (std::error_code ec; fs::exists(m, ec)) monado.push_back(m);
+    const State wivrn = wivrnState();
+    const std::string active = activeRuntime();
+    const bool activeWaits = wivrn == State::Idle && active.find("wivrn") != std::string::npos;
+    return xrRuntimeOrder({{"SteamVR", steamVRManifests(), processRunning({"vrserver"}) ? State::Running : State::Installed},
+                           {"WiVRn", wivrnManifests(), wivrn},
+                           {"Monado", monado, processRunning({"monado-service"}) ? State::Running : State::Installed}},
+                          !active.empty() && !activeWaits);
 }
 #endif
 }   // namespace
@@ -559,41 +650,44 @@ std::vector<Runtime> runtimesToTry() {
 static bool openInstance(XrInstance& instance, XrSystemId& system, const char* ext, std::string& error, bool* handTracking = nullptr) {
     struct { XrInstance instance; XrSystemId system; } vv{XR_NULL_HANDLE, XR_NULL_SYSTEM_ID};
     auto& v = vv;
-    const char* exts[] = {ext, XR_EXT_HAND_TRACKING_EXTENSION_NAME};
-    uint32_t nExt = 1;
+    std::vector<const char*> exts{ext};
+    const uint32_t base = uint32_t(exts.size());
+    exts.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    uint32_t nExt = base;
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(ici.applicationInfo.applicationName, "Spatia", XR_MAX_APPLICATION_NAME_SIZE - 1);
     std::strncpy(ici.applicationInfo.engineName, "Spatia", XR_MAX_ENGINE_NAME_SIZE - 1);
     ici.applicationInfo.applicationVersion = 1;
     ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-    ici.enabledExtensionCount = nExt, ici.enabledExtensionNames = exts;
+    ici.enabledExtensionCount = nExt, ici.enabledExtensionNames = exts.data();
     XrSystemGetInfo sgi{XR_TYPE_SYSTEM_GET_INFO};
     sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     // each runtime in turn, till one has a headset for us
     const bool named = std::getenv("XR_RUNTIME_JSON") != nullptr;
     std::string tried;
     bool found = false;
-    std::vector<Runtime> runtimes;
+    std::vector<XrRuntime> runtimes;
     if (named) runtimes.push_back({"XR_RUNTIME_JSON", ""});
     else runtimes = runtimesToTry();
-    for (const Runtime& r : runtimes) {
+    for (const XrRuntime& r : runtimes) {
         if (!named) {
             if (r.manifest.empty()) unsetenv("XR_RUNTIME_JSON");
             else setenv("XR_RUNTIME_JSON", r.manifest.c_str(), 1);
         }
         {   // finger tracking: asked for where this runtime has it
-            nExt = 1;
+            nExt = base;
             uint32_t n = 0;
             xrEnumerateInstanceExtensionProperties(nullptr, 0, &n, nullptr);
             std::vector<XrExtensionProperties> props(n, {XR_TYPE_EXTENSION_PROPERTIES});
             xrEnumerateInstanceExtensionProperties(nullptr, n, &n, props.data());
             for (const auto& p : props)
-                if (std::strcmp(p.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0) nExt = 2;
+                if (std::strcmp(p.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0) nExt = base + 1;
             ici.enabledExtensionCount = nExt;
-            if (handTracking) *handTracking = nExt == 2;
+            if (handTracking) *handTracking = nExt > base;
         }
         tried += (tried.empty() ? "" : ", ") + r.name;
         if (XR_FAILED(xrCreateInstance(&ici, &v.instance))) {
+            tried += " (didn't start)";
             v.instance = XR_NULL_HANDLE;
             continue;
         }
@@ -604,11 +698,12 @@ static bool openInstance(XrInstance& instance, XrSystemId& system, const char* e
             found = true;
             break;
         }
+        tried += " (no headset on it)";
         xrDestroyInstance(v.instance);
         v.instance = XR_NULL_HANDLE;
     }
     if (!found && !named) unsetenv("XR_RUNTIME_JSON");   // (the next try searches them all again)
-    if (!found) return error = ("no headset through any OpenXR runtime (tried " + (tried.empty() ? std::string("none: none installed") : tried) + "): start SteamVR or WiVRn with the headset on"), false;
+    if (!found) return error = ("no headset through any OpenXR runtime (tried " + (tried.empty() ? std::string("none: none has one, or none is installed") : tried) + "): connect the headset to SteamVR or WiVRn first"), false;
     instance = v.instance, system = v.system;
     return true;
 }
@@ -663,7 +758,6 @@ bool VR::prepareVulkan(std::string& error) {
         return int(r);
     };
     v.vulkan = true;
-    flipY = true;
     return true;
 #endif
 }
@@ -741,6 +835,8 @@ bool VR::start(GLFWwindow* window, int pw, int ph, std::string& error) {
     rci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;   // seated: the room round where the head was at the start
     rci.poseInReferenceSpace.orientation.w = 1;
     if (XR_FAILED(xrCreateReferenceSpace(v.session, &rci, &v.local))) return fail("no seated space");
+    rci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    if (XR_FAILED(xrCreateReferenceSpace(v.session, &rci, &v.stage))) v.stage = XR_NULL_HANDLE;
     v.makeActions();   // (no controllers is fine: the keyboard and mouse still play)
     v.makeTrackers();  // (and the fingers, where the runtime tracks them)
 
@@ -764,13 +860,36 @@ bool VR::start(GLFWwindow* window, int pw, int ph, std::string& error) {
         if (v.vulkan && !format && std::find(formats.begin(), formats.end(), want) != formats.end()) format = want;
 #endif
     if (!format && !formats.empty()) format = formats[0];
-    for (int e = 0; e < 2; ++e)
-        if (!v.makeChain(v.eye[e], format, int(cfg[size_t(e)].recommendedImageRectWidth), int(cfg[size_t(e)].recommendedImageRectHeight), true))
-            return fail("couldn't make the eyes' images");
+    v.format = format;
+    for (size_t e = 0; e < 2; ++e) {
+        v.wantW[e] = int(cfg[e].recommendedImageRectWidth), v.wantH[e] = int(cfg[e].recommendedImageRectHeight);
+        v.maxW[e] = int(cfg[e].maxImageRectWidth), v.maxH[e] = int(cfg[e].maxImageRectHeight);
+    }
+    if (!v.makeEyes(scale_)) return fail("couldn't make the eyes' images");
     panelW = pw, panelH = ph;
     panelHeight = panelWidth * float(ph) / float(std::max(1, pw));
     for (int e = 0; e < 2; ++e) eyes[e].width = v.eye[e].w, eyes[e].height = v.eye[e].h;
     return true;
+}
+
+void VR::setScale(float k) {
+    if (k == scale_ || !std::isfinite(k)) return;
+    scale_ = std::clamp(k, 0.25f, 2.0f);
+    if (simOn_) {
+        simStop(), simImages(), simOn_ = true;
+        return;
+    }
+    Impl& v = *impl_;
+    if (!v.session || v.lost || v.began) return;
+#ifdef SPATIA_VULKAN
+    if (v.vulkan) vkgl::finish();   // (nothing on its way to the old ones)
+#endif
+    for (auto& c : v.eye) v.dropChain(c);
+    if (!v.makeEyes(scale_)) {   // (it wouldn't: as the headset asks)
+        for (auto& c : v.eye) v.dropChain(c);
+        if (!v.makeEyes(1)) { v.lost = true; return; }
+    }
+    for (int e = 0; e < 2; ++e) eyes[e].width = v.eye[e].w, eyes[e].height = v.eye[e].h;
 }
 
 void VR::stop() {
@@ -783,12 +902,14 @@ void VR::stop() {
     for (XrHandTrackerEXT& t : v.tracker)
         if (t && v.destroyTracker) v.destroyTracker(t);
     if (v.actions) xrDestroyActionSet(v.actions);   // (its actions with it)
+    if (v.stage) xrDestroySpace(v.stage);
     if (v.local) xrDestroySpace(v.local);
     if (v.session) xrDestroySession(v.session);
     if (v.instance) xrDestroyInstance(v.instance);
     *impl_ = Impl{};
-    flipY = false;
 }
+
+double VR::period() const { return simOn_ ? 1.0 / 90 : double(impl_->frame.predictedDisplayPeriod) * 1e-9; }
 
 bool VR::beginFrame(bool& draw) {
     if (simOn_) {   // (the head moving about, slowly, as a real one is never still)
@@ -842,13 +963,16 @@ bool VR::beginFrame(bool& draw) {
     while (xrPollEvent(v.instance, &ev) == XR_SUCCESS) {
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             const auto& sc = *reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+            std::cout << "VR: session state " << int(sc.state) << "\n";
             v.focused = sc.state == XR_SESSION_STATE_FOCUSED;
             if (sc.state == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
                 bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                 v.sessionRunning = XR_SUCCEEDED(xrBeginSession(v.session, &bi));
+                v.centreAtFocus = true;
             } else if (sc.state == XR_SESSION_STATE_FOCUSED) {   // the headset put on: where you look now is ahead
-                v.wantCentre = true;
+                if (v.centreAtFocus) v.wantCentre = true;   // (not each time its own menu closes)
+                v.centreAtFocus = false;
             } else if (sc.state == XR_SESSION_STATE_STOPPING) {
                 xrEndSession(v.session);
                 v.sessionRunning = false;
@@ -882,13 +1006,21 @@ bool VR::beginFrame(bool& draw) {
     const XrVector3f mid{(v.views[0].pose.position.x + v.views[1].pose.position.x) / 2,
                          (v.views[0].pose.position.y + v.views[1].pose.position.y) / 2,
                          (v.views[0].pose.position.z + v.views[1].pose.position.z) / 2};
+    if (v.stage) {   // where the floor is (it may be set anew while we play)
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        if (XR_SUCCEEDED(xrLocateSpace(v.stage, v.local, v.frame.predictedDisplayTime, &loc)) && (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+            v.floorY = loc.pose.position.y, v.floorKnown = true;
+    }
     if (v.wantCentre) {   // here and this way (about the vertical only) become the middle and ahead
         const XrVector3f f = qrotate(v.views[0].pose.orientation, {0, 0, -1});
         v.centreYaw = std::atan2(-f.x, -f.z);
         v.centre = mid;
+        if (!v.floorKnown) v.floorY = mid.y - 1.6f;   // (unknown: as if standing now)
+        ++centred;
         v.wantCentre = false;
         v.panelPlaced = false;
     }
+    v.centre.y = v.floorY;   // (heights: above the floor)
     XrPosef headPose{v.views[0].pose.orientation, mid};
     XrVector3f p;
     XrQuaternionf q;
@@ -939,8 +1071,11 @@ void VR::endFrame() {
     if (v.acquired) {
 #ifdef SPATIA_VULKAN
         if (v.vulkan) {   // our eyes' images into the headset's (each acquired one), and all of it to the GPU before they go
-            for (auto& c : v.eye)
-                if (c.index < c.vkImages.size()) vkgl::copyToExternal(c.tex, c.vkImages[c.index], c.w, c.h);
+            for (auto& c : v.eye) {
+                if (c.index >= c.vkImages.size()) continue;
+                vrtargets::turn(c.fbo, c.turnedFbo, c.w, c.h);
+                vkgl::copyToExternal(c.turned, c.vkImages[c.index], c.w, c.h);
+            }
             vkgl::submit();
         }
 #endif

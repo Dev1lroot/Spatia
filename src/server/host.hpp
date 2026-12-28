@@ -14,6 +14,7 @@
 //   * kicks and bans (by signature: a ban holds whatever name they come back with)
 #include "common/net.hpp"
 #include "common/store.hpp"
+#include "common/stream_relay.hpp"
 #include "common/types.hpp"
 #include "common/world_scripts.hpp"
 #include "common/ground.hpp"
@@ -38,6 +39,7 @@ public:
         uint32_t id;
         std::string name, uuid, address, avatarHash;
         ModelStats avatar;
+        bool sealed = false;   // (protected: only its size known)
         int props = 0;
         bool admin = false;
         Abilities abilities;   // (what they may do now: the admin's, unlimited)
@@ -63,6 +65,8 @@ public:
     // ---- the admin's (the hosting player's menu, or the server's console) ----
     void setPolicy(const Policy& p);
     void setPassword(const std::string& pw);
+    // a world's game rules, as the admin confirmed them, for everyone there (common/game_rules)
+    void setRules(const GameRules& confirmed, const GameRules& asked);
     // the world changed for everyone there ("" the flat world); false (and nothing changed) if it can't be read
     bool setLevel(const std::string& path, std::string& error);
     bool kick(uint32_t id, const std::string& reason);
@@ -87,12 +91,14 @@ public:
     void forgetAbilities(const std::string& uuid);     // (back to the defaults)
 
     std::function<void(const std::string&)> log;  // what happens (joins, kicks, refusals ...)
+    std::string assetsDir;                        // (where the default avatar is: its height; "" = the built-in one's)
     std::string bansFile;                         // ("" = the data folder's bans.json; tests use their own)
 
 private:
     struct Upload {
         uint64_t total = 0;
         std::vector<uint8_t> data;
+        bool sealed = false;   // (a protected avatar)
     };
     struct Send {
         std::string hash;
@@ -115,8 +121,13 @@ private:
         PublicKey key{};
         std::string avatarHash;                    // "" the default
         ModelStats avatarStats;
+        bool avatarSealed = false;                 // (protected: avatarStats has its size and the height they said)
         float wantCm = 0, heightCm = 0;            // the height asked for (0: as made), and the one shown
         std::string wantedAvatar;                  // offered, being sent
+        bool wantedSealed = false;
+        double streamBudget = 0, streamAt = 0;     // (bytes of their avatar's stream they may still send now)
+        float wantedMadeCm = 0;
+        std::vector<uint8_t> box;                  // their box key and its signature, for others to send them keys
         std::set<std::string> blocks;              // the uuids this one blocked
         bool posed = false;
         Pose pose;
@@ -126,6 +137,7 @@ private:
         std::vector<PendingProp> pendingProps;     // waiting for their asset
         std::deque<Send> sends;                    // assets going to them
         double since = 0, lastHeard = 0;
+        std::vector<uint8_t> streamToken;          // (theirs, for the host's streams: Msg::StreamOpen)
         bool closing = false;
     };
     struct Prop {
@@ -171,7 +183,16 @@ private:
     void onPropPlace(Peer& p, Reader& r);
     void assetArrived(Peer& p, const std::string& hash);
     bool statsOf(const std::string& hash, ModelStats& out, std::string& error);
-    void setAvatar(Peer& p, const std::string& hash, const ModelStats& s);
+    void setAvatar(Peer& p, const std::string& hash, const ModelStats& s, bool sealed = false);
+    // protected avatars, as they came: only in memory, only while someone wears them
+    std::map<std::string, std::vector<uint8_t>> sealed_;
+    void sealedArrived(Peer& p, const std::string& hash);
+    void forgetSealed();
+    void sendBox(Peer& to, const Peer& who);
+    void onBoxKey(Peer& p, Reader& r);
+    void onAvatarKey(Peer& p, Reader& r);
+    void onAvatarStream(Peer& p, Reader& r, double now);
+    void onAvatarStreamAsk(Peer& p, Reader& r);
     void spawnProp(Peer& p, const PendingProp& pp, const ModelStats& s);
     void refuse(Peer& p, const std::string& why);
     void drop(Peer& p, Msg type, const std::string& why);
@@ -209,11 +230,20 @@ public:
 private:
     uint32_t nextScreen_ = 1;
     void sendScreen(Peer& to, const Screen& sc);
-    // pens' strokes: lines drawn in the air with a pen prop, kept while the pen is
+    // a world's own things (world.json "screens" and "pens": common/world_extras), put up with it, owned by no one
+    std::set<uint32_t> worldScreens_, worldProps_;
+    void placeWorldThings();
+    void clearWorldThings();
+    // streams from this computer (common/stream_relay)
+    StreamRelay relay_;
+    void onStreamOpen(Peer& p, Reader& r);
+    void checkStreams();                           // (those whose player or screen is gone: closed)
+    // pens' strokes: lines drawn in the air, or on a wall, with a pen prop, kept while the pen is
     struct Stroke {
         uint32_t id = 0, pen = 0, author = 0, key = 0, rgba = 0;
         float width = 0.006f;
-        std::vector<V3> pts;
+        bool wall = false;             // (painted on a wall: normals, one a point)
+        std::vector<V3> pts, normals;
     };
     std::map<uint32_t, Stroke> strokes_;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> strokeOf_;   // (pen, author, their number) -> id
@@ -227,6 +257,11 @@ public:
     // limits: points a stroke, a pen, the host
     static constexpr size_t MAX_STROKE_POINTS = 4096, MAX_PEN_POINTS = 15000, MAX_ALL_POINTS = 60000;
     size_t strokeCount() const { return strokes_.size(); }
+    // may players watch this port of this computer: a screen up now shows it (host://port/...). Only the admin (or the
+    // server's console: setScreenUrl) can put such an address on one
+    bool streamPort(uint16_t port) const;
+    size_t streamCount() const { return relay_.count(); }
+    bool setScreenUrl(uint32_t screenId, const std::string& url);
 private:
     BanList bans_;
     std::map<std::string, ModelStats> statsCache_;

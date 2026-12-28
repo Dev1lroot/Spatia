@@ -12,6 +12,7 @@
 //   settings.json                   this player's settings
 //   host.json, bans.json            what a host remembers: its policy and settings, whom it banned
 // and in $XDG_CACHE_HOME/spatia/assets/<sha256>.forma: models met on hosts (avatars, props, levels), by their hash.
+#include "common/game_rules.hpp"
 #include "common/types.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
@@ -70,6 +71,7 @@ struct PeerPrefs {
     bool hideAvatar = false;   // shown as the default avatar
     bool shaders = true;       // their models' own shaders (where the host allows them at all)
     bool scripts = true;       // their avatar's own scripts
+    bool showAvatar = false;   // they may see my avatar (where Settings::avatarProtection is 2)
     bool blocked = false;      // neither of you sees or hears the other (the host is told)
 };
 
@@ -91,6 +93,9 @@ struct Settings {
     std::string lastCharacter;
     std::string joinHost = "127.0.0.1";
     uint16_t joinPort = DEFAULT_PORT;
+    struct Played { std::string host, name; uint16_t port = DEFAULT_PORT; };
+    std::vector<Played> played;   // others' games joined, the last first (the Join menu)
+    void nowPlayed(const std::string& host, uint16_t port, const std::string& name);
     uint16_t hostPort = DEFAULT_PORT;
     std::string hostLevel;        // a .forma level ("" = the flat world)
     bool showCustomShaders = true;   // anyone's (each player's own switch is in PeerPrefs)
@@ -125,6 +130,10 @@ struct Settings {
     // world drawn 1.5 times as big and filtered down, 3 twice, 4 twice and FXAA, 5 TAA, 6 DLAA, 7 .. 9 DLSS quality,
     // balanced, performance: NVIDIA's, RTX cards, the desktop; else TAA), sharpening after TAA and DLSS (0 .. 1),
     // ambient occlusion (corners and creases darkened, so much), bloom (what is brightest glows, so much)
+    int renderScale = 100;        // % of the window's size the world is drawn at (DLSS has its own)
+    int vrScale = 100;            // % of the size the headset asks for, each eye
+    bool keepSmooth = true;       // (common/ease: drawn plainer by itself when the graphics card or its memory runs short)
+    int vrMirror = 0;             // VR: what the computer's window shows: 0 nothing, 1 the left eye, 2 the right
     int antialias = 7;            // (DLSS quality: where it can't run, TAA takes its place)
     float sharpen = 0.2f;
     bool ambientOcclusion = false, bloom = false;
@@ -134,13 +143,13 @@ struct Settings {
     int cameraRes = 1;            // the camera prop's pictures and videos: 0 1280 x 720, 1 1920 x 1080, 2 2560 x 1440
     int textureQuality = 2;       // 0 a quarter, 1 half, 2 full size (models loaded after it changes)
     int anisotropy = 8;           // texture filtering at an angle: 1 (off) .. 16
-    int profile() const;          // the profile these match (-1: custom)
-    void setProfile(int p);       // 0 low, 1 medium, 2 high, 3 ultra
+    int profile(bool dlss = false) const;       // the profile these match (-1: custom)
+    void setProfile(int p, bool dlss = false);  // 0 low, 1 medium, 2 high, 3 ultra (dlss: it runs here: all of them upscale with it)
     static constexpr int PROFILES = 4;
     // controls: each action's two keys (keys and mouse buttons: client/binds.hpp), and the rest
     std::map<std::string, std::array<int, 2>> binds;   // (by action's name; missing: its default)
     bool invertY = false;
-    bool vrSmoothTurn = false;    // VR: the right stick turns smoothly, else by steps
+    bool vrSmoothTurn = true;     // VR: the right stick turns smoothly, else by steps
     bool lasers = true;           // VR: in a world, each hand's laser always shown (else only while windows are open)
     // Settings > UI: the floating screens' title bars above or below them; windows' and screens' corners (pixels of a
     // window; a screen counts 320 to its metre)
@@ -158,6 +167,14 @@ struct Settings {
     // Spatia OSC (docs/osc.md): body trackers turning the avatar's bones; off unless turned on
     bool oscOn = false, oscLan = false;
     uint16_t oscPort = 9100;
+    std::string editUnit = "cm";  // the editor's lengths: "mm", "cm" or "m"; and their step (metres; 0: any length)
+    float editStep = 0.01f;
+    int editSides = 6;            // (the editor's Polygon)
+    bool penWalls = true;         // the Paint Brush paints the walls it touches (else: in the air only)
+    std::string browser = "firefox";   // what draws the browser screens: "firefox" or "raccoon"
+    bool hostStreams = false;     // browser screens may show what runs on the host's computer (host://)
+    int avatarProtection = 1;     // my avatar: 0 sent as it is, 1 protected (all who are here see it), 2 protected, only those I chose see it; 3, 4: the rest
+                                  // see it streamed: 3 as pictures, 4 its moving surface (client/avatar_streams)
     bool unknownSources = false;  // browser screens may open any site (else only well-known ones: client/browser.hpp)
     void load();
     void save() const;
@@ -185,7 +202,10 @@ struct HostConfig {
     std::map<std::string, Known> players;
     std::string password;
     uint16_t port = DEFAULT_PORT;
+    bool portMayMove = false;     // the port taken: one of the 20 after it instead (the game's instances; not saved)
     std::string level;
+    // the world's game rules (common/game_rules): as it asked them when they were last confirmed; and what they took the place of
+    GameRules rulesSeen, ownRules;
     bool lan = true;              // announced on the LAN
     void load();
     void save() const;

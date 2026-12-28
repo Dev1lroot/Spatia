@@ -6,12 +6,14 @@ content see [avatars.md](avatars.md) and [packaging.md](packaging.md).
 ## How it goes
 
 1. **Intro.** The Dev1lroot Software logo glitches up out of the dark, as in Strata.
-2. **Characters.** They stand in a circle: Left and Right (or the arrow keys; VR: the right stick) turn it, each
-   one's nickname over its head, **Play** and **Edit** (the pen) under it. One place in the circle is always
-   **New Character**: **Import Character** (a `.character` file) or **Create new Character** (a nickname, then an
-   avatar from the avatar browser). A character has:
+2. **The main menu.** What to do is at the left (**Create a world**, **Load a world**, **Join someone**, **Settings**,
+   **Quit**); beside it your characters stand in a circle, and the one in front is who you play as. Left and Right (or
+   the arrow keys; VR: the right stick) turn it, and so does a click on a name along the bottom; the last one you played
+   as is in front when the game starts. Under the one in front, **Avatar** changes how it looks and **Edit** its name.
+   One place in the circle is always **New Character**: **Import** (a `.character` file) or **Create new** (a nickname,
+   then an avatar from the avatar browser). A character has:
    - a **name**;
-   - an **avatar**: any rigged model, as an `.avatar` (none: the default avatar, a head and two hands);
+   - an **avatar**: any rigged model, as an `.avatar` (none: the default avatar);
    - a **signature**: an Ed25519 key made with the character that is never sent to any host (Strata's identity). A
      player is their signature, so the same name with another key is another player, and bans hold whatever name
      they come back under.
@@ -24,12 +26,11 @@ content see [avatars.md](avatars.md) and [packaging.md](packaging.md).
 3. **The avatar browser** is a grid of turning 3D previews: the default avatar, the character's own, and your
    avatars (`~/.local/share/spatia/avatars/`) with those the game comes with. It has a search bar and **Import**
    (an `.avatar`, checked; or any model, packed into one), and for the one chosen **Delete** and **Export**.
-4. **Play.**
-   - **Create Instance**: its name, port and password, then a world from the world browser (a grid of previews: the
+4. **Playing.**
+   - **Create a world**: its name, port and password, then a world from the world browser (a grid of previews: the
      flat world, your `.world`s, the game's), then **Start Instance**. It is kept for Load Instance.
-   - **Load Instance**: one made before, started again as it was left (its limits and world too).
-   - **Join Instance** by address and port, or pick one from the LAN list.
-   - **Settings**, **Quit**.
+   - **Load a world**: an instance made before, started again as it was left (its limits and world too).
+   - **Join someone** by address and port, or pick one from the LAN list.
 
    Import and Export open the system's file dialog (zenity or kdialog), else the game's own file browser.
 
@@ -87,11 +88,16 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 **Place** in the quick panel is a ring of its own: **Tools** (up), **Models** (right), **Editor** (down) and
 **Primitives** (left).
 
-- **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera or the **Phys Wand**, put up before you.
+- **Tools**: a mirror, a browser, a paint brush (the 3D pen), a camera, the **Phys Wand** or the **Magnet**, put up before you.
   Holding the wand, its window floats beside you: a mass, **Gravity** (it falls, rolls, bounces and is knocked
   about), **Collision** (without gravity: fixed, solid; the others land on it and players walk against it),
   **Friction** and **Bounce**. Point the wand at a model (desktop: look at it) and pull the trigger (click) to give
   it those. Only where the host lets you (off by default), and only to what you could move.
+  Holding the **Magnet**, point it at something out of reach (a pen on the floor, up to 15 m off; near enough will do) and
+  hold the trigger (click): it flies to you and hangs before the magnet. The right stick (the wheel) moves it farther
+  or nearer; let go and it drops, or flies on as you swung it; your other hand can take it off the magnet. It takes
+  nothing through walls, nothing somebody holds, and only what you could move by hand. The host may switch magnets off.
+  A hand holding the wand or the magnet shows that tool's beam, not its own laser, except over a window.
 - **Models**: a spiral whose first place is **+** (a window only you see, the game's own model browser, so it
   shows in a headset too: choose a `.prop` or any model Spatia reads; it goes into your props and up before you),
   then the models you have placed, as pictures, the most used first. A click places one; held (the click or the
@@ -109,10 +115,24 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
   - **Union**: the selected shapes made one prop, grabbed as one (closed solids are joined as Forma joins them).
   - **Split** (two selected): Forma's Split, three shapes: the first without the second, what they share, the
     second without the first.
-  - **Draw**: Forma's Line. Click point after point; corners and edges' middles snap. A line drawn on a shape
+  - **Draw**: Forma's Line. Click point after point; its length is written beside it, and it snaps as Forma's does:
+    to corners, middles, the middles of faces, edges and where they cross, along the red, green and blue axes (the
+    shape's own, drawing on one), parallel or square to an edge at its start, and level with a corner elsewhere (a
+    dashed line shows which). What it has snapped to is written there, and the line takes the axis' colour. A line drawn on a shape
     becomes part of it, and a closed outline makes a face (lines in the air become a shape of their own as soon
     as they close a face). Click the last point again to stop.
-  - **Push/Pull**: take a face and move it in or out; let go to push or pull it, as in Forma.
+  - **Rectangle**: click one corner, then the opposite one; its width and height are written on its sides, and it says
+    when it is a square. On a face it is cut into it (push or pull what is inside); in the air it is a face of its
+    own, to be pulled into a box.
+  - **Circle** and **Polygon**: click the middle, then how far out; the radius is written beside it (and the circle's
+    diameter, the polygon's sides: 3 to 24, chosen in the window). On a face they are cut into it.
+  - **Push/Pull**: take a face and move it in or out; let go to push or pull it, as in Forma. Pushed to the back or past it,
+    what is drawn on a face cuts a **hole** right through (it says "Right through"). How far is written beside
+    it, and pointing at a corner or a middle of any shape brings the face level with that.
+  - **Eraser**: click an edge, or drag over several (VR: touch them with the tip, the trigger held); they turn red, and go
+    when you let go. An edge between two flat faces makes them one again; any other takes its faces with it.
+  - **mm**, **cm**, **m**: what lengths are written in. **Step**: what they go in, from 1 mm to 1 m with - and +
+    (click it: off, any length). Snapping to a corner or a middle goes there exactly, whatever the step.
   - **Undo** and **Redo**: your own steps, kept by your game only.
   - **Save**: the selected shapes (none selected: all you may edit here) as one `.prop` in your props, with its
     `.forma` beside it; Place > Models has it.
@@ -131,12 +151,15 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
   Settings > Video > Detail > Camera resolution says (720p, 1080p, 1440p). On the desktop it is held ahead of you, where you look, and a right click turns it round
   (a picture of yourself). A recording goes on while it is there, held or not; F9 stops it as any recording. Any
   `.prop` with `"camera": true` works the same way (docs/packaging.md).
-- **3D pens.** Place > 3D Pen puts up a pen anyone may pick up and draw in the air with; everyone sees the lines.
+- **3D pens.** Place > 3D Pen puts up a pen anyone may pick up and draw with, in the air or on the walls; everyone
+  sees the lines. Near a wall (a floor, a table, a blackboard: anything of the world that stands still) the paint stays
+  on it, lying flat; on the desktop, what you look at within reach. The palette's last cell switches that off, to draw
+  in the air right before one. Doors, lifts and props take no paint.
   Holding it, the tip draws (desktop: click and move the view, the tip at the crosshair; VR: the trigger of the hand
   that holds it). Its back rubs out what it touches: on the desktop hold the right button (the pen turns round), in VR
   pull the trigger with the back on a line. Three quick clicks (the right button; VR: the trigger) rub out all the pen
   drew (the admin's: everything drawn). The lines are flat ribbons that turn to face whoever looks at them, light to
-  draw however many there are. While you hold one a palette of colours and three widths floats with you, low on your
+  draw however many there are. While you hold one a palette of colours and widths (up to a 5 cm brush, for walls) floats with you, low on your
   left at first: a little window, moved by its title bar (VR: point either hand at the bar and hold the trigger;
   desktop: aim at the bar and drag), and it stays where you put it as you walk and turn. Choose a colour by touching
   it with the tip (VR) or aiming at it and clicking (desktop). A pen's lines go when the pen does. Any `.prop` with
@@ -183,10 +206,18 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
     - **the pin**: pinned, it can't be moved or sized (by its bar, its glass, its edges or a grip) until unpinned;
   - Settings > UI puts the title bar above or below the screen, and rounds the corners of screens and windows;
   - from behind it is a plain board (nothing of the page or the reflection shows).
-  - A **browser** screen is a real Firefox (Gecko), running headless and driven over Marionette. Click it to browse
-    (Esc leaves); in VR, point and pull the trigger.
-  - A screen with its eye open shares its URL: each player watches the page in their own Firefox. What one player
+  - A **browser** screen is a real browser running unseen. Settings > Browser says which: **Firefox** (the one you have
+    installed, driven over Marionette: every site, video and sound) or **Raccoon** (Dev1lroot Software's own, which comes
+    with the game: light and quick to start, but not every site works in it). Changing it opens the pages again.
+    Click a screen to browse (Esc leaves); in VR, point and pull the trigger.
+  - A screen with its eye open shares its URL: each player watches the page in their own browser. What one player
     clicks inside a page isn't shared, so video playback isn't kept in step.
+  - **From the host's computer.** Whoever hosts can put up what a program on their own computer serves: type its address
+    (`localhost:8080`) on a screen everyone sees. It goes to the others through the game's connection, so no port needs
+    opening. Only the host may, and only the ports it puts up are reachable. The others see it once they have
+    switched **Show the host's streams** on in Settings > Browser (off at first: it is a page from someone's computer).
+    A dedicated server's console does it with `screens` (their numbers) and `show <number> localhost:8080`.
+  - **From a browser you have open**: a screen's list offers to show there the page any of your other screens is on.
 - **Light**: everything is lit as Forma lights it (Animus' shared shading): the sun, which casts shadows, the sky
   above and the ground's bounce, and the level's lights. Plain materials take Forma's plain look; materials with maps,
   a surface, cut-outs or a shader of their own are physically based and reflect the sky. A level made in Forma brings
@@ -210,6 +241,15 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 
   Settings > Sound and voice has the devices, meters of what the microphone hears and what is sent, the gate's
   level (dragged on the meter), and the equaliser drawn over your voice's live spectrum: drag its points.
+- **Avatar protection** (Settings > Avatars) encrypts your avatar before it leaves your computer, so the host never has
+  the model and nobody's game keeps it on disk. It is on, for everyone who is there. Whoever gets the avatar still has it in
+  their computer's memory, and a hacked game could copy it. So you can give it only to those you choose (tick **They may
+  have my avatar** in Menu > Players), and pick what the rest see:
+  - **the default avatar**;
+  - **your avatar's surface**: they see it in 3D, but get only the faces they can see from where they stand, as they
+    move. Its rig, blend shapes, scripts and hidden parts stay with you. It costs you upload for each of them;
+  - **pictures** of it, drawn by your computer for each of them: nothing of the model leaves, but it is flat (it shows in VR
+    and on slow connections) and costs you more frames.
 - **Per-player settings** (Menu > Players): volume, mute, hide their avatar (you see the default instead), turn
   their shaders off, block. They are kept by signature, so they hold on every host. Blocking needs no admin: from
   then on neither of you sees or hears the other, nor the other's models.
@@ -220,13 +260,20 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
     have up stays;
   - **Props**: whether they may place models; **How many**, the most **triangles** each, the largest **L x W x H**
     in millimetres (by default 3 models, 1000 triangles, 500 x 500 x 500 mm);
-  - **Mirrors**, **Browsers** (off by default), **Pens**, the **Editor** (off by default) and the **Phys wand**
-    (off by default).
+  - **Mirrors**, **Browsers** (off by default), **Pens**, the **Editor** (off by default), the **Phys wand**
+    (off by default) and the **Magnet**. Without a magnet nobody takes others' things from more than a few steps off.
 
   A change applies at once: what is over it comes down (a pen's lines with it; what the editor made stays). What
   is set for a player is kept by their signature in host.json, so it holds when they come back.
+- **Game rules.** A world may say what its game needs: things on or off (the Magnet, pens, the editor, placing, players'
+  own avatars ...), how many models each, how tall and how many players. Before it starts, its host sees them all, may
+  change any, and chooses **Use these rules** or **Keep my settings**. They hold for everyone who joins; the host may
+  always do anything, and players set apart keep what they were given. With the next world the host's own settings
+  come back. An instance isn't asked again, unless its world's rules have changed. The server's console: `rules` shows
+  them, `rules take` sets them, `rules skip` keeps yours. Making a world, they are set in the Creator Companion
+  (Game rules > Set...).
 - **The host's admin tools** (World > World settings, or the server's console):
-  - avatars: allow players' own (or only the default), the largest file, the most triangles, the shortest and
+  - avatars: allow players' own (or only the default), protected ones or not, the largest file, the most triangles, the shortest and
     tallest (100 to 200 cm unless changed);
   - models placed: the largest file (the rest is each player's: above);
   - custom shaders (Forma's surface shaders) and avatar scripts on or off;
@@ -238,6 +285,8 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
   New limits apply at once to everything already there.
 - **UI.** In VR every menu is a floating window in the room, pointed at with a controller's ray and clicked with
   its trigger. On the desktop the same windows sit over the screen. Each has a title bar and a close box:
+  - in VR a window opened from another takes its place, and the other goes back behind it, dimmed; closing the front one
+    brings it forward again. Pull the trigger on one behind to bring it to the front; move one away and it stands alone;
   - hold it by the title bar, or by its content where nothing else is, to move it (in VR it stays where it was in
     your hand and turns on every axis as the hand turns, as a held prop does; the holding controller's thumbstick
     pushes it away or draws it near, and left or right rolls it);
@@ -254,10 +303,14 @@ doesn't stop the game: on the desktop the keys walk on while it is open, and a c
 
 Settings > Controls rebinds every desktop action (two keys or mouse buttons each), inverts the mouse, and sets VR
 turning (steps or smooth). Settings > Video has a profile (Low, Medium, High, Ultra) and each setting on its own (Effects: anti-aliasing off,
-FXAA, supersampling 1.5x / 2x, TAA (with Sharpen), DLAA or DLSS Quality / Balanced / Performance on NVIDIA RTX cards
-(TAA in VR, and where DLSS can't run), ambient occlusion and bloom with their strengths, for strong graphics cards):
+FXAA, supersampling 1.5x / 2x, TAA (with Sharpen), DLAA or DLSS Quality / Balanced / Performance / Ultra Performance on NVIDIA RTX cards,
+in VR too (TAA where DLSS can't run), ambient occlusion and bloom with their strengths, for strong graphics cards):
 field of view, fullscreen (F11), vsync, max FPS, brightness, gamma, fog, shadows (off to high) and their distance and
 softness, lighting (simple or full), avatars' lights, texture quality and filtering, mirror quality.
+
+Which VR runtime: `--vr` finds it by itself. It plays through the one your headset is connected to, SteamVR or WiVRn (or
+Monado), whichever the system calls its active OpenXR runtime; a WiVRn server left running with no headset on it is
+passed over. To choose one yourself, set `XR_RUNTIME_JSON` to its file.
 
 Finger tracking: where the VR runtime tracks fingers (a Quest's hands through SteamVR or Steam Link, Index
 controllers), each of your avatar's fingers bends and spreads as yours do, and everyone sees it. Holding no
@@ -277,9 +330,15 @@ boxes), and only when nothing solid is before them: what the laser shows green i
 Screenshots and videos: what the window shows, without the menus' 2D windows over it (or, with a camera in hand, what its
 lens sees, named `..._camera`).
 
-**Settings > Video** has four pages: Picture, Shadows and light, **Effects** and Detail. Effects holds anti-aliasing
-(Off, FXAA, SSAA 1.5x / 2x / 2x + FXAA, TAA, NVIDIA DLAA, NVIDIA DLSS Quality / Balanced / Performance: on RTX cards,
-TAA where they can't run, and in VR; DLSS Quality from the start, the Medium preset DLSS and High DLAA), the sharpening after TAA, DLAA and DLSS, TAA's steadiness (smoother and steadier,
+**Settings > Video > Keep it smooth**: when the graphics card can't keep up with your screen or headset, or memory
+runs short, Spatia lowers its settings step by step (DLSS or resolution first, then effects, shadows and reflections,
+global illumination last) and brings them back when there is room again. Your own settings aren't changed; the page
+says what is lowered.
+
+**Settings > Video** has five pages: Picture, Lighting, **Effects**, Detail and **Headset** (the resolution of
+its eyes, and what the computer's window shows meanwhile: nothing, which is fastest, or one eye). Effects holds anti-aliasing
+(Off, FXAA, SSAA 1.5x / 2x / 2x + FXAA, TAA, NVIDIA DLAA, NVIDIA DLSS Quality / Balanced / Performance / Ultra Performance: on RTX
+cards, in VR too; TAA where they can't run; DLSS Quality from the start, the Medium preset DLSS and High DLAA), the sharpening after TAA, DLAA and DLSS, TAA's steadiness (smoother and steadier,
 or quicker to follow), and ambient occlusion (its strength and reach) and bloom (its glow). Screenshots are PNGs in your
 Pictures folder (Pictures/Spatia), videos are AVIs in Videos/Spatia: 30 pictures a second (at most 1920 wide) with the
 sound, what your speakers play and what you say as it is sent (a browser screen's own sound isn't in it). Every player
@@ -311,6 +370,7 @@ and the hips bob; on the desktop the arms swing too.
 | emotions, poses, toggles (the quick panel) | Q (P: on the poses), 1 .. 9 the first emotions | right lower button (A) |
 | a held camera | click: a photo; hold: record; right click: turn it round | the holding hand's trigger: a photo; hold: record |
 | a held phys wand | click: give what you look at the window's physics | trigger: give what it points at the window's physics |
-| a held 3D pen | click: draw; hold right: rub out (3 quick: all); click the palette: a colour; drag its bar: move it | trigger: draw (its back on a line: rub out; 3 quick: all); the tip on the palette: a colour; a ray on its bar, trigger held: move it |
+| a held magnet | hold the click: what you look at comes; the wheel: farther, nearer | hold the trigger: what it points at comes; the stick: farther, nearer |
+| a held 3D pen | click: draw (on the wall you look at, within reach); hold right: rub out (3 quick: all); click the palette: a colour; drag its bar: move it | trigger: draw (its back on a line: rub out; 3 quick: all); the tip on the palette: a colour; a ray on its bar, trigger held: move it |
 | level the view (lying down, reclining) | | hold the right thumbstick pressed 1 s (the left one: put it back) |
-| the characters' circle | Left / Right | right stick |
+| the main menu's characters | Left / Right | right stick |

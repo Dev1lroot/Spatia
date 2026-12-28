@@ -756,7 +756,8 @@ std::vector<uint8_t> Avatar::params() const {
 }
 
 void Avatar::setParams(const std::vector<uint8_t>& b) {
-    if (b.size() < 9) return;
+    // (another number of sliders: another avatar's menu, as the default's saved before it was changed; then as it is made)
+    if (b.size() < 9 || b[8] != std::min<size_t>(config.sliders.size(), 64)) return;
     for (size_t i = 0; i < config.toggles.size() && i < 64; ++i) config.toggles[i].on = (b[i / 8] >> (i % 8)) & 1;
     const size_t ns = std::min<size_t>(b[8], b.size() - 9);
     for (size_t i = 0; i < config.sliders.size() && i < ns; ++i) config.sliders[i].value = b[9 + i] / 255.0f;

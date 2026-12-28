@@ -94,6 +94,7 @@ uniform vec4 uEmission;
 uniform vec4 uHasMaps;         // normal, roughness, metallic, occlusion maps: there (1) or not
 uniform vec4 uPbr;             // metallic, roughness, the normal map's strength, the occlusion's
 uniform float uHasTex;
+uniform float uCover;         // (Renderer::cover)
 uniform float uFoliage;       // shaded as facing up from either side (Forma's baked grass: lit as its ground)
 uniform float uBaseMix;        // -1: the picture times the colour; 0 .. 1: the colour mixed towards the picture (Forma's)
 uniform float uHasEmission;
@@ -236,7 +237,7 @@ void main() {
     // them out: thin blades in its depth would shimmer, dark patches coming and going as the view moves). Nothing
     // else is drawn with an alpha this low: blending leaves at least three quarters of what was there.
     bool foliage = layer || s.part > 2.5 || uFoliage > 0.5 || uCutout > 0.5;
-    fragColor = vec4(c, foliage ? 0.0 : alpha);
+    fragColor = vec4(c, foliage && uCover < 0.5 ? 0.0 : alpha);
 }
 )";
 
@@ -413,14 +414,19 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aDir;
 layout(location = 2) in vec3 aCorner;   // (across, along, half the width)
 layout(location = 3) in vec4 aColor;
+layout(location = 4) in vec3 aNormal;
 uniform mat4 uViewProj;
 uniform vec4 uClip;
 uniform vec3 uEye;
 out vec2 vUv;
 out vec4 vColor;
-void main() {   // a ribbon (or a dot) turned to face the eye
+flat out float vEdge;
+void main() {   // a ribbon (or a dot) turned to face the eye; on a wall, flat on it (a little off it, more from afar)
     vec3 toEye = uEye - aPos;
-    toEye = length(toEye) > 1e-5 ? normalize(toEye) : vec3(0.0, 0.0, 1.0);
+    float far = length(toEye), lift = 0.0005;
+    toEye = far > 1e-5 ? toEye / far : vec3(0.0, 0.0, 1.0);
+    vEdge = 0.18;
+    if (dot(aNormal, aNormal) > 0.25) toEye = aNormal, lift = 0.0015 + 0.0012 * far, vEdge = 0.0;
     vec3 along, across;
     if (dot(aDir, aDir) > 1e-10) {
         along = normalize(aDir);
@@ -431,7 +437,7 @@ void main() {   // a ribbon (or a dot) turned to face the eye
         across = normalize(across);
         along = cross(toEye, across);
     }
-    vec3 p = aPos + (across * aCorner.x + along * aCorner.y) * aCorner.z + toEye * 0.0005;
+    vec3 p = aPos + (across * aCorner.x + along * aCorner.y) * aCorner.z + toEye * lift;
     vUv = aCorner.xy;
     vColor = aColor;
     gl_ClipDistance[0] = dot(vec4(p, 1.0), uClip);
@@ -441,11 +447,12 @@ void main() {   // a ribbon (or a dot) turned to face the eye
 const char* STROKE_FS = R"(#version 330 core
 in vec2 vUv;
 in vec4 vColor;
+flat in float vEdge;
 out vec4 fragColor;
-void main() {   // flat, the colour chosen; a dot round; the edges a touch darker, so a line over a line still shows
+void main() {   // flat, the colour chosen; a dot round; the edges in the air a touch darker, so a line over a line still shows
     float r = dot(vUv, vUv);
     if (r > 1.0) discard;
-    fragColor = vec4(vColor.rgb * (1.0 - 0.18 * r * r), 1.0);
+    fragColor = vec4(vColor.rgb * (1.0 - vEdge * r * r), 1.0);
 }
 )";
 
@@ -592,6 +599,7 @@ GpuModel::~GpuModel() {
 bool Renderer::init() {
     skyProg_ = tryProgram(SKY_VS, skyFragmentSource());
     compositeProg_ = tryProgram(SKY_VS, COMPOSITE_FS);
+    updateShading();   // (day in the menus too: no world has set its sky yet)
     floorProg_ = tryProgram(FLOOR_VS, FLOOR_FS);
     panelProg_ = tryProgram(PANEL_VS, PANEL_FS);
     mirrorProg_ = tryProgram(MIRROR_VS, MIRROR_FS);
@@ -841,6 +849,14 @@ std::shared_ptr<GpuModel> Renderer::upload(Model&& m, std::shared_ptr<GpuModel> 
     m.masks = forma::MaskAtlas();   // (on the GPU now)
     g->model = std::move(m);
     return g;
+}
+
+void Renderer::reshape(GpuModel& g, size_t batch, const std::vector<ModelVertex>& verts) {
+    if (batch >= g.batches.size()) return;
+    GpuModel::Batch& b = g.batches[batch];
+    b.still = false;   // (it moves: its box isn't kept)
+    glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(ModelVertex)), verts.data(), GL_DYNAMIC_DRAW);
 }
 
 void Renderer::setLights(const std::vector<ModelLight>& lights, const ModelSky& sky) {
@@ -1144,6 +1160,7 @@ void Renderer::draw(const GpuModel& g, const mat4& xf, const DrawState& st) {
             glUniform4f(glGetUniformLocation(p, "uColor"), c ? c[0] : 0.9f, c ? c[1] : 0.9f, c ? c[2] : 0.9f, a);
             glUniform4f(glGetUniformLocation(p, "uEmission"), m ? m->emission[0] : 0, m ? m->emission[1] : 0, m ? m->emission[2] : 0, 0);
             glUniform1f(glGetUniformLocation(p, "uCutout"), m && m->cutout ? 1.0f : 0.0f);
+            if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uCover"), cover ? 1.0f : 0.0f);
             if (!shadowPass_) glUniform1f(glGetUniformLocation(p, "uFoliage"), m && m->foliage ? 1.0f : 0.0f);
             if (!shadowPass_) glUniform1i(glGetUniformLocation(p, "uMatte"), m && m->foliage ? 1 : 0);   // (Animus' shading: no shine)
             if (!shadowPass_) {
@@ -1314,7 +1331,7 @@ void Renderer::overlay(const std::vector<vec3>& tris, const float color[4]) {
 }
 
 void Renderer::strokes(const std::vector<StrokeVertex>& verts, const std::vector<uint32_t>& tris, uint32_t revision, int slot) {
-    if (shadowPass_ || !strokeProg_ || slot < 0 || slot > 1) return;
+    if (shadowPass_ || !strokeProg_ || slot < 0 || slot > 3) return;
     if (!strokeVao_[slot]) {
         glGenVertexArrays(1, &strokeVao_[slot]);
         glGenBuffers(1, &strokeVbo_[slot]);
@@ -1331,6 +1348,8 @@ void Renderer::strokes(const std::vector<StrokeVertex>& verts, const std::vector
         glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(StrokeVertex, corner));   // (corner, half)
         glEnableVertexAttribArray(3);
         glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, st, (void*)offsetof(StrokeVertex, color));
+        glEnableVertexAttribArray(4);
+        glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, st, (void*)offsetof(StrokeVertex, normal));
         glBindVertexArray(0);
     }
     if (revision != strokeRev_[slot]) {
@@ -1347,8 +1366,11 @@ void Renderer::strokes(const std::vector<StrokeVertex>& verts, const std::vector
     setMat(strokeProg_, "uViewProj", v_.proj * v_.view);
     glUniform4f(glGetUniformLocation(strokeProg_, "uClip"), clip_[0], clip_[1], clip_[2], clipOn_ ? clip_[3] : 1.0f);
     glUniform3f(glGetUniformLocation(strokeProg_, "uEye"), v_.eye.x, v_.eye.y, v_.eye.z);
+    // (on a wall all lie in one plane: no depth of their own, so the later is over the earlier, as paint is)
+    if (slot > 1) glDepthMask(GL_FALSE);
     glBindVertexArray(strokeVao_[slot]);
     glDrawElements(GL_TRIANGLES, strokeCount_[slot], GL_UNSIGNED_INT, nullptr);
+    if (slot > 1) glDepthMask(GL_TRUE);
     glBindVertexArray(0);
 }
 

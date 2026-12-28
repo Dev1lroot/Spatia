@@ -1,5 +1,7 @@
 #include <ctime>
 #include "common/forma_pack.hpp"
+#include "client/gpu_times.hpp"
+#include "common/ease.hpp"
 #include "client/app.hpp"
 #include "common/prop.hpp"
 #include "common/pack_check.hpp"
@@ -170,7 +172,7 @@ bool App::initWindow() {
 #endif
     if (!glfwInit()) return std::cerr << "glfwInit failed\n", false;
 #ifdef SPATIA_VULKAN
-    bool vulkan = !cfg.opengl && (!cfg.vr || vrVulkan);
+    bool vulkan = !cfg.opengl && (!cfg.vr || vrVulkan || cfg.vrSim);
 #else
     bool vulkan = false;
 #endif
@@ -223,12 +225,13 @@ bool App::initWindow() {
         std::string err;
         int fw, fh;
         glfwGetFramebufferSize(win_, &fw, &fh);
+        vr_->setScale(float(settings.vrScale) / 100), vrScaleSeen_ = settings.vrScale;
         if (!vr_->start(win_, fw, fh, err)) {
             std::cerr << "VR: " << err << " (playing on the desktop)\n";
             vr_.reset();
         } else {
             gl::swapInterval(0);   // (the headset sets the pace)
-            std::cout << "VR: drawing with " << (vr_->vulkan() ? "Vulkan" : "OpenGL") << "\n";
+            std::cout << "VR: drawing with " << (gl::vulkan() ? "Vulkan" : "OpenGL") << "\n";
         }
     }
     return true;
@@ -240,16 +243,64 @@ Window& App::window(const std::string& id, const std::string& title, float w, fl
     windows_.push_back(std::make_unique<Window>(id, title, w, h));
     Window& n = *windows_.back();
     n.open = pendingOpen_.erase(id) > 0;   // (asked to open before it was first drawn)
+    if (auto it = pendingFrom_.find(id); it != pendingFrom_.end()) {
+        if (n.open) seat(n, it->second);
+        pendingFrom_.erase(it);
+    }
     int sw = 1280, sh = 760;
     if (win_) glfwGetWindowSize(win_, &sw, &sh);
     n.x = std::max(10.0f, (float(sw) - w) / 2 + float(windows_.size() % 5) * 24), n.y = std::max(10.0f, (float(sh) - h) / 2 + float(windows_.size() % 5) * 18);
     return n;
 }
 
+std::optional<App::Opener> App::openerOf(const std::string& id) const {
+    // (the keyboard, the quick ring and the tools have places of their own)
+    if (!inVr() || !drawing_ || drawing_->tool || drawing_->id == id || drawing_->id == "keyboard" || drawing_->id == "loading") return {};
+    if (id == "keyboard" || id == "loading" || id == "emotions" || id == "editor" || id == "wand") return {};
+    const Window& f = *drawing_;
+    Opener o{f.id};
+    if (auto it = uiIn_.find(f.id); it != uiIn_.end() && it->second.over)
+        o.x = (it->second.x / f.w - 0.5f) * f.vrWidth, o.y = (0.5f - it->second.y / f.h) * f.vrWidth * f.h / f.w;
+    return o;
+}
+
+void App::seat(Window& w, const Opener& from) {
+    for (auto& f : windows_) {
+        if (f->id != from.id || f.get() == &w) continue;
+        if (!f->pile) f->pile = ++piles_, f->order = ++orders_;
+        std::copy(f->vrPos, f->vrPos + 3, w.vrPos);
+        std::copy(f->vrRot, f->vrRot + 4, w.vrRot);
+        w.placed = f->placed;
+        w.pile = f->pile, w.order = ++orders_;
+        w.back = w.backV = w.shown = 0, w.fromX = from.x, w.fromY = from.y;
+    }
+}
+
+int App::behind(const Window& w) const {
+    int n = 0;
+    if (w.pile)
+        for (const auto& x : windows_) n += x->open && x->pile == w.pile && x->order > w.order;
+    return n;
+}
+
+void App::settleWindows(float dt) {
+    dt = std::min(dt, 1 / 30.0f);
+    for (auto& w : windows_) {
+        w->shown = std::clamp(w->shown + (w->open ? dt / 0.34f : -dt / 0.2f), 0.0f, 1.0f);
+        if (!w->open) continue;   // (one going away goes from where it is)
+        const float to = float(std::min(behind(*w), 4));
+        w->backV += ((to - w->back) * 170 - w->backV * 18) * dt;
+        w->back += w->backV * dt;
+        if (std::fabs(to - w->back) < 0.001f && std::fabs(w->backV) < 0.01f) w->back = to, w->backV = 0;
+    }
+}
+
 void App::openWindow(const std::string& id) {
+    const std::optional<Opener> from = openerOf(id);
     for (auto& w : windows_)
         if (w->id == id) {
-            if (!w->open) w->placed = false;
+            if (from) seat(*w, *from);
+            else if (!w->open) w->placed = false, w->pile = 0, w->back = w->backV = w->shown = w->fromX = w->fromY = 0;
             w->open = true;
             // to the front (drawn last, picked first)
             auto it = std::find_if(windows_.begin(), windows_.end(), [&](auto& p) { return p->id == id; });
@@ -257,15 +308,17 @@ void App::openWindow(const std::string& id) {
             return;
         }
     pendingOpen_.insert(id);
+    if (from) pendingFrom_[id] = *from;
+    else pendingFrom_.erase(id);
 }
 void App::closeAll() {
     for (auto& w : windows_)
         if (!w->tool) w->open = false;
-    pendingOpen_.clear();
+    pendingOpen_.clear(), pendingFrom_.clear();
 }
 
 void App::closeWindow(const std::string& id) {
-    pendingOpen_.erase(id);
+    pendingOpen_.erase(id), pendingFrom_.erase(id);
     for (auto& w : windows_)
         if (w->id == id) w->open = false;
 }
@@ -298,9 +351,6 @@ void App::selectCharacter(const Character& c) {
     settings.lastCharacter = c.id;
     settings.save();
     loadMyAvatar();
-    screen = Page::Main;
-    closeAll();
-    openWindow("play");
 }
 
 void App::loadMyAvatar() {
@@ -319,8 +369,8 @@ void App::loadMyAvatar() {
     myShownCm_ = 0, heightSent_ = -1;
     sizeMyAvatar();
     if (!myAvatar_.gpu) myAvatar_ = defaultAvatar_;
-    else if (!me->avatarParams.empty()) myAvatar_.setParams(me->avatarParams);   // (its menu as it was left)
-    if (screen == Page::World) session.offerAvatar(bytes);   // (the host checks it, then shows it to everyone)
+    if (!me->avatarParams.empty()) myAvatar_.setParams(me->avatarParams);   // (its menu as it was left)
+    if (screen == Page::World) offerMyAvatar();   // (the host checks it, then shows it to everyone)
 }
 
 void App::goHome(const std::string& characterId) {
@@ -328,7 +378,7 @@ void App::goHome(const std::string& characterId) {
     screen = Page::Characters;
     chars = characters::list();
     for (size_t i = 0; i < chars.size(); ++i)
-        if (chars[i].id == (characterId.empty() ? settings.lastCharacter : characterId)) ringPos = int(i), ringShown = float(i);
+        if (chars[i].id == (!characterId.empty() ? characterId : me ? me->id : settings.lastCharacter)) ringPos = int(i), ringShown = float(i);
     if (ringPos >= int(chars.size()) + 1 || ringPos < 0) ringPos = 0, ringShown = 0;
     closeAll();
     openWindow("home");
@@ -351,6 +401,16 @@ bool App::changeWorld(const std::string& path) {
     saveInstance();
     status = path.empty() ? "the world is the flat world now" : "the world is " + fs::path(path).stem().string() + " now";
     return true;
+}
+
+void App::askRules(const std::string& world, bool again, const std::string& from,
+                   std::function<void(const GameRules&, const GameRules&)> then) {
+    RulesAsked R;
+    if (again) R.asked = worldRules(world);
+    if (R.asked.set.empty()) return then({}, R.asked);
+    R.chosen = R.asked, R.world = fs::path(world).stem().string(), R.from = from, R.then = std::move(then);
+    rulesAsked_ = std::move(R);
+    openWindow("rules");
 }
 
 void App::saveInstance() {
@@ -392,8 +452,10 @@ bool App::startHost(const HostConfig& hc, bool singleplayer) {
     if (!me) return false;
     leave();
     startingHost_ = std::make_unique<Host>();
+    startingHost_->assetsDir = cfg.assetsDir;
     startingHost_->log = [](const std::string& s) { std::cout << "[host] " << s << "\n"; };   // (chat's once it runs: not from that thread)
     HostConfig c = hc;
+    c.portMayMove = true;
     if (singleplayer) c.port = 0, c.lan = false, c.password.clear();
     singleplayer_ = singleplayer;
     startingCfg_ = c, startingSingle_ = singleplayer;
@@ -420,6 +482,29 @@ bool App::join(const std::string& addr, uint16_t port, const std::string& passwo
     return true;
 }
 
+void App::offerMyAvatar() {
+    session.mayShow = [this](const std::string& uuid) {
+        const PeerPrefs* p = peerBook.find(uuid);
+        return settings.avatarProtection < 2 || (p && p->showAvatar);
+    };
+    std::vector<uint8_t> bytes;
+    if (me && me->hasAvatar()) readFileBytes(me->avatarPath(), bytes);
+    session.offerAvatar(bytes, settings.avatarProtection > 0, settings.avatarProtection > 2);
+    if (!streams_) streams_ = std::make_unique<AvatarStreams>();
+    streams_->attach(session);
+}
+
+void App::forgetSealedModels(bool all) {
+    std::set<std::string> worn;
+    if (!all)
+        for (const auto& [id, p] : session.peers)
+            if (p.avatarSealed) worn.insert(session.avatarKey(p));
+    auto gone = [&](const auto& e) {   // (theirs are named "uuid/hash", and "@" its height after)
+        return e.first.find('/') != std::string::npos && !worn.count(e.first.substr(0, e.first.find('@')));
+    };
+    std::erase_if(models_, gone), std::erase_if(modelErrors_, gone), std::erase_if(madeModels_, gone), std::erase_if(scaledModels_, gone);
+}
+
 bool App::connectNow(const std::string& addr, uint16_t port, const std::string& password) {
     if (!me) return false;
     session.blockList = peerBook.blocked();
@@ -428,13 +513,12 @@ bool App::connectNow(const std::string& addr, uint16_t port, const std::string& 
         status = "can't reach " + addr + ":" + std::to_string(port) + ": " + err;
         if (host) host->stop(), host.reset();
         loading = {};
-        if (screen != Page::World) closeAll(), openWindow("play");
+        if (screen != Page::World) goHome();
         return false;
     }
     if (host) host->setAdmin(session.myUuid);
     // what we bring: our avatar (if we have one of our own)
-    std::vector<uint8_t> bytes;
-    if (me->hasAvatar() && readFileBytes(me->avatarPath(), bytes)) session.offerAvatar(bytes);
+    offerMyAvatar();
     status = "joining " + addr + ":" + std::to_string(port) + " ...";
     screen = Page::World;
     closeAll();
@@ -453,6 +537,8 @@ void App::leave(const std::string& why) {
     session.reset();
     if (host) host->stop(), host.reset();
     avatars_.clear();
+    forgetSealedModels(true);
+    if (streams_) streams_->clear();
     browsers_.clear();
     for (auto& [id, t] : browserTex_) glDeleteTextures(1, &t);
     browserTex_.clear();
@@ -460,9 +546,9 @@ void App::leave(const std::string& why) {
     localScreens.clear();
     held_[0] = held_[1] = 0;
     if (screen == Page::World) {
-        screen = Page::Main;
-        closeAll();
-        openWindow("play");
+        drawing_ = nullptr;          // (the menus come up before the eyes: the world, and its windows' places, are gone)
+        screen = Page::Characters;   // (so goHome doesn't come back here)
+        goHome();
     }
     instanceId.clear();
     if (editorOn) setEditor(false);   // (the editor is the world's: off with it)
@@ -704,10 +790,10 @@ void App::renderCamera() {
     cameraPass_ = true, eye_ = 2;
     renderMirrors(cv);   // (mirrors as the lens sees them)
     // the same effects as the view's (Settings > Video > Effects: anti-aliasing, AO, bloom), through a chain of its own
-    // (its own TAA history). DLSS keeps one view's history (the window's): DLAA and DLSS take TAA here
+    // (its own TAA history). DLSS keeps the window's or the eyes' histories only: DLAA and DLSS take TAA here
     int pw = 0, ph = 0;
     waterView(post_[2], cv.eye);
-    const bool fx = post_[2].begin(W, H, settings, pw, ph, false);
+    const bool fx = post_[2].begin(W, H, drawn_, pw, ph, -1);
     if (!fx) {
         glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
         glViewport(0, 0, W, H);
@@ -717,7 +803,7 @@ void App::renderCamera() {
     View drawn = cv;
     if (fx) drawn.width = pw, drawn.height = ph, post_[2].jitter(drawn);
     drawScene(drawn, false);   // (our own head too: a picture of ourselves)
-    if (fx) post_[2].end(t.fbo, W, H, drawn, settings);
+    if (fx) post_[2].end(t.fbo, W, H, drawn, drawn_);
     cameraPass_ = false, eye_ = eyeWas;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     camShown_ = id;
@@ -757,7 +843,27 @@ void App::setPosture(uint8_t p) {
     const AvatarPose* ap = myAvatar_.posture(p);
     status = ap ? std::string(ap->name) + (p == 1 ? " (C or a thumbstick's click: up again)" : " (move, or Stand up, to get up)") : "";
 }
-mat4 App::trackXf() const { return playXf() * horizon_; }
+// The view's height: standing (or sitting) as when the room was centred, the eyes are the avatar's; ducking from there
+// ducks. `standY_` is the head's height then, taken once it has been still a second (the headset may be on its way to
+// the head); until it is known, the eyes stay at the avatar's.
+mat4 App::trackXf() const {
+    const float eye = eyeHeight(), head = horizon_.transformPoint(vr_->headPos).y;
+    return playXf() * mat4::translate({0, eye - (standKnown_ ? standY_ : head), 0}) * horizon_;
+}
+
+float App::eyeHeight() const {
+    const Avatar& a = myAvatar_.gpu ? myAvatar_ : defaultAvatar_;
+    return a.gpu ? std::max(0.5f, a.restEye.y) : 1.6f;
+}
+
+void App::findHeight() {
+    if (centredWas_ != vr_->centred) centredWas_ = vr_->centred, standKnown_ = false, stillSince_ = now;
+    if (standKnown_) return;
+    const float y = horizon_.transformPoint(vr_->headPos).y;
+    const bool worn = !settings.horizon.empty() || (vr_->headPos.y > 0.7f && vr_->headPos.y < 2.3f);   // (levelled lying down: any height)
+    if (!worn || std::fabs(y - standY_) > 0.05f) standY_ = y, stillSince_ = now;
+    if (worn && now - stillSince_ > 1) standKnown_ = true;
+}
 
 void App::levelView() {
     if (!inVr()) return;
@@ -766,11 +872,10 @@ void App::levelView() {
     // is ahead from now on, and its top is up (lying on the back, the front, the side, reclining)
     mat4 R = inverseMat(VR::rotation(vr_->headRot));
     R(0, 3) = R(1, 3) = R(2, 3) = 0;
-    // turned about the head, then lifted to where the avatar's eyes are when it stands
+    // turned about the head (its height now is standing height: trackXf)
     const vec3 h = vr_->headPos;
-    const Avatar& a = myAvatar_.gpu ? myAvatar_ : defaultAvatar_;
-    const float eye = a.gpu ? std::max(0.5f, a.restEye.y) : 1.6f;
-    horizon_ = mat4::translate({0, eye - h.y, 0}) * mat4::translate(h) * R * mat4::translate(-h);
+    horizon_ = mat4::translate(h) * R * mat4::translate(-h);
+    standY_ = h.y, standKnown_ = true;
     horizonQ_ = quatFromMat(R);
     settings.horizon.assign(horizon_.m, horizon_.m + 16);
     settings.save();
@@ -781,6 +886,7 @@ void App::levelView() {
 void App::resetView() {
     horizon_ = mat4();
     horizonQ_ = {0, 0, 0, 1};
+    standKnown_ = false, stillSince_ = now;
     if (!settings.horizon.empty()) settings.horizon.clear(), settings.save();
     for (auto& w : windows_) w->placed = false;
 }
@@ -1017,7 +1123,8 @@ void App::updateWorld(double dt) {
     for (int h = 0; h < 2; ++h) {
         if (!held_[h]) continue;
         auto it = session.props.find(held_[h]);
-        if (it == session.props.end() || (it->second.holder && it->second.holder != session.myId)) {
+        if (it == session.props.end() || it->second.refused || (it->second.holder && it->second.holder != session.myId)) {
+            if (it != session.props.end()) it->second.refused = false;
             held_[h] = 0;
             continue;
         }
@@ -1052,22 +1159,33 @@ void App::updateWorld(double dt) {
     if (session.state() == Session::State::Joined && me && heightSent_ != me->heightCm) session.setHeight(me->heightCm), heightSent_ = me->heightCm;
     sizeMyAvatar();
     // avatars: each player's (their own if it may be shown, else the default)
+    if (streams_) streams_->update(session, renderer_, now);
     for (auto it = avatars_.begin(); it != avatars_.end();)
         it = session.peers.count(it->first) ? std::next(it) : avatars_.erase(it);
     for (auto& [id, peer] : session.peers) {
         const PeerPrefs* pp = peerBook.find(peer.uuid);
-        const std::string hash = pp && pp->hideAvatar ? std::string() : peer.avatarHash;
+        const std::string hash = pp && pp->hideAvatar ? std::string() : session.avatarKey(peer);
         if (!hash.empty() && !madeModels_.count(hash))   // (theirs, as made: kept, to be scaled)
-            if (auto made = modelFor(hash)) madeModels_[hash] = made->model;
+            if (peer.avatarSealed) {   // (protected: from the session's memory)
+                std::vector<uint8_t> bytes;
+                std::string err;
+                Model m;
+                if (!modelErrors_.count(hash) && session.avatarBytes(peer, bytes)) {
+                    if (loadModel(bytes, m, err)) madeModels_[hash] = std::move(m);
+                    else modelErrors_[hash] = err;
+                }
+            } else if (auto made = modelFor(hash)) madeModels_[hash] = made->model;
         auto g = madeModels_.count(hash) ? avatarAt(hash, peer.heightCm) : nullptr;
         Avatar& a = avatars_[id];
         if (!g) g = avatarAt("", peer.heightCm);   // (while theirs comes)
         if (!g) g = defaultAvatar_.gpu;
         if (a.gpu != g) a.bind(g);
-        a.setParams(peer.params);
+        if (peer.avatarHash.empty() || madeModels_.count(hash)) a.setParams(peer.params);
+        else a.config = a.gpu->model.avatar;   // (the default in place of theirs: its own menu, not theirs)
         a.scriptsAllowed = session.policy.avatarScripts && settings.avatarScripts && (!pp || pp->scripts);
         if (peer.posed) peerBones_[id] = a.bones(peer.shown, float(dt));
     }
+    if (now - sealedCheckedAt_ > 1) forgetSealedModels(false), sealedCheckedAt_ = now;
     for (auto it = peerBones_.begin(); it != peerBones_.end();) it = avatars_.count(it->first) ? std::next(it) : peerBones_.erase(it);
     myAvatar_.scriptsAllowed = session.policy.avatarScripts && settings.avatarScripts;
     myBones_ = myAvatar_.gpu ? myAvatar_.bones(localPose(), float(dt)) : std::vector<mat4>();
@@ -1078,7 +1196,7 @@ void App::updateWorld(double dt) {
         const std::vector<uint8_t> pr = myAvatar_.params();
         if (pr != paramsSent_) session.sendParams(pr), paramsSent_ = pr;
     }
-    if (myAvatar_.gpu && me && myAvatar_.gpu != defaultAvatar_.gpu && now - paramsSavedAt_ > 2) {
+    if (myAvatar_.gpu && me && now - paramsSavedAt_ > 2) {
         std::vector<uint8_t> keep = myAvatar_.params();
         for (size_t i = 0; i < myAvatar_.config.toggles.size() && i < 64; ++i)
             if (myAvatar_.config.toggles[i].expression) keep[i / 8] &= uint8_t(~(1u << (i % 8)));
@@ -1111,6 +1229,22 @@ void App::updateWorld(double dt) {
         for (const std::string& w : shotOpen_) openWindow(w);
         shotOpen_.clear();
     }
+    if (static const char* chain = std::getenv("SPATIA_SHOT_CHAIN"); chain && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        static double next = 0;   // (dev aid: "menu,settings,video": each opened from the one before, 0.8 s apart; "-": the front one closed)
+        static std::string rest = chain, last;
+        if (next == 0) next = now + 0.8;
+        if (now >= next && !rest.empty()) {
+            const size_t c = rest.find(',');
+            const std::string id = rest.substr(0, c);
+            rest = c == std::string::npos ? "" : rest.substr(c + 1), next += 0.8;
+            for (auto& w : windows_)
+                if (w->id == last) drawing_ = w.get();
+            if (id == "-") closeWindow(last);
+            else openWindow(id), last = id;
+            drawing_ = nullptr;
+        }
+    }
+    if (noteJoin_ && session.state() == Session::State::Joined) settings.nowPlayed(noteJoin_->addr, noteJoin_->port, session.serverName), noteJoin_.reset();
     if (openMenuOnJoin_ && session.state() == Session::State::Joined) openWindow("menu"), openWindow("players"), openMenuOnJoin_ = false;
     if (const char* ps = std::getenv("SPATIA_SHOT_POSE"); ps && !cfg.screenshot.empty() && session.state() == Session::State::Joined && posture == 0) {
         static bool once = false;   // (dev aid: held as that pose, to see it)
@@ -1147,14 +1281,96 @@ void App::updateWorld(double dt) {
         }
     }
     if (const char* sv = std::getenv("SPATIA_SHOT_VIEW"); sv && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
-        float e[5] = {0, 0, 0, 0, 0};   // (dev aid: stood at x y (Forma's: Z up), looking at tx ty tz)
-        if (std::sscanf(sv, "%f,%f,%f,%f,%f", &e[0], &e[1], &e[2], &e[3], &e[4]) == 5) {
+        float e[6] = {0, 0, 0, 0, 0, 1e6f};   // (dev aid: stood at x y (Forma's: Z up), looking at tx ty tz; under a height: indoors)
+        if (std::sscanf(sv, "%f,%f,%f,%f,%f,%f", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5]) >= 5) {
             feet_.x = e[0], feet_.z = -e[1];
-            if (const float g = world_.groundAt(feet_.x, feet_.z, 1e6f); std::isfinite(g)) feet_.y = g;
+            if (const float g = world_.groundAt(feet_.x, feet_.z, e[5]); std::isfinite(g)) feet_.y = g;
             const Pose p = localPose();
             const float dx = e[2] - p.headPos.x, dy = e[4] - p.headPos.y, dz = -e[3] - p.headPos.z;
             pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
         }
+    }
+    if (std::getenv("SPATIA_SHOT_PAINT") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on && !menusOpen()) {
+        static int step = 0;   // (dev aid: a pen of the world's picked up, the wall before us painted with it: waves, as if clicked)
+        static uint32_t taken = 0;
+        static float yaw0 = 0, pitch0 = 0;
+        if (!taken) {
+            for (const auto& [id, pr] : session.props)
+                if (isPen(pr.hash)) taken = id;
+            yaw0 = yaw_, pitch0 = pitch_;
+            if (taken) {
+                const Pose p = localPose();
+                const mat4 at = transformMat({p.headPos, p.headRot, 1}) * mat4::translate({0.2f, -0.2f, -0.5f});
+                held_[1] = taken, heldOffset_[1] = rigidInverse(transformMat({p.headPos, p.headRot, 1})) * at;
+            }
+        } else if (step < 180) {
+            const int line = step / 45;
+            const float t = float(step % 45) / 44;
+            static const uint32_t colours[4] = {0xffffffffu, 0xffd54fffu, 0xef5350ffu, 0x4fc3f7ffu};
+            static const float widths[4] = {0.006f, 0.014f, 0.028f, 0.05f};
+            penShot_ = step % 45 > 2, penColor_ = colours[line], penWidth_ = widths[line];
+            yaw_ = yaw0 + 0.35f - t * 0.7f, pitch_ = pitch0 + 0.12f - float(line) * 0.08f + 0.03f * std::sin(t * 20);
+            ++step;
+        } else penShot_ = false, yaw_ = yaw0, pitch_ = pitch0;
+    }
+    if (const char* what = std::getenv("SPATIA_SHOT_EDIT"); what && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        // (dev aid: the editor used: "rect" a rectangle under way on the floor's height, "push" it pulled into a box, "line" one drawn
+        // on the box, "erase" an edge under the eraser; stopped there for the picture)
+        static int f = 0;
+        const std::string w = what;
+        const int stage = w == "rect" ? 1 : w == "push" ? 2 : 3;
+        ++f;
+        auto look = [&](float x, float y, float z) {   // (at a point from our feet: right, up, ahead)
+            const Pose p = localPose();
+            const float dx = feet_.x + x - p.headPos.x, dy = feet_.y + y - p.headPos.y, dz = feet_.z - z - p.headPos.z;
+            pitch_ = std::atan2(dy, std::hypot(dx, dz)), yaw_ = std::atan2(-dx, -dz);
+        };
+        editShot_ = false;
+        if (f == 2) setEditor(true), setEditTool(EditTool::Rectangle);
+        if (f < 20) look(-0.45f, 0.6f, 1.1f), editShot_ = f == 15;
+        else if (f < 40 || stage == 1) look(0.35f, 0.42f, 1.6f), editShot_ = f == 35 && stage > 1;
+        else if (f < 80) look(0, 0.5f, 1.35f);
+        else if (f < 200 && (stage > 1)) {
+            if (f == 81) setEditTool(EditTool::PushPull);
+            look(0, 0.5f + 0.35f * std::clamp(float(f - 90) / 60, 0.0f, 1.0f), 1.35f), editShot_ = f > 85 && (stage == 2 || f < 160);
+        } else if (stage == 2) look(0, 0.85f, 1.35f), editShot_ = true;
+        else if (w == "hole" || w == "circle") {   // (a circle on its top; "hole": pushed through)
+            static const float top = std::getenv("SPATIA_SHOT_TOP") ? float(std::atof(std::getenv("SPATIA_SHOT_TOP"))) : 0.8f;
+            if (f == 200) setEditTool(EditTool::Circle);
+            if (f == 380) setEditTool(EditTool::PushPull);
+            if (f < 250) look(0, top, 1.35f), editShot_ = f == 245;
+            else if (f < 380) look(0.15f, top, 1.35f), editShot_ = f == 330 && w == "hole";
+            else look(0, top - 0.7f * std::clamp(float(f - 400) / 60, 0.0f, 1.0f), 1.35f), editShot_ = f > 390 && f < 480;
+        }
+        else if (w == "line") {
+            if (f == 200) setEditTool(EditTool::Draw);
+            if (f < 260) look(-0.3f, 1.0f, 1.3f), editShot_ = f == 255;
+            else look(0.1f, 1.0f, 1.302f);
+        } else {
+            if (f == 200) setEditTool(EditTool::Erase);
+            look(0, 0.86f, 1.02f);
+        }
+    }
+    if (std::getenv("SPATIA_SHOT_MAGNET") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
+        // (dev aid: a magnet in hand, a box lying 5 m off taken by it; "aim": only pointed at)
+        static int f = 0;
+        ++f;
+        if (f == 2) placeProp(primitivePath(0), 1), placePropBytes(magnetProp(), 1, "a magnet");
+        for (auto& [id, pr] : session.props) {
+            if (propTraits(pr.hash).magnet) {
+                if (f == 60) grab(1, id);
+            } else if (pr.owner != session.myId) {   // (the world's own: left where they are)
+            } else if (f == 40) {
+                Transform x = pr.xf;
+                x.pos = {feet_.x + 0.5f, feet_.y + 0.02f, feet_.z - 1.6f};
+                session.moveProp(id, x, 0);
+            } else if (f > 40 && !magnetProp_) {
+                const Pose p = localPose();
+                const float dx = pr.xf.pos.x - p.headPos.x, dy = pr.xf.pos.y + 0.18f - p.headPos.y, dz = pr.xf.pos.z - p.headPos.z;
+                pitch_ = std::atan2(dy, std::hypot(dx, dz)) / (myAvatar_.humanoidBody() ? 0.7f : 1.0f), yaw_ = std::atan2(-dx, -dz);
+            }
+        }
+        magnetShot_ = f > 90 && std::string(std::getenv("SPATIA_SHOT_MAGNET")) != "aim";
     }
     if (std::getenv("SPATIA_SHOT_CAMERA") && !cfg.screenshot.empty() && session.state() == Session::State::Joined && !loading.on) {
         static int step = 0;   // (dev aid: a camera placed, then picked up, its picture taken: its viewfinder seen)
@@ -1177,6 +1393,8 @@ void App::updateWorld(double dt) {
         if (!localScreens.empty()) localScreens.back().url = url;
         browserShot_ = true;
     }
+    if (const char* url = std::getenv("SPATIA_SHOT_SCREENURL"); url && !cfg.screenshot.empty() && !browserShot_ && !session.screens.empty())
+        goToUrl(session.screens.begin()->first, url), browserShot_ = true;   // (dev aid: the first screen sent there)
     if (const char* f = std::getenv("SPATIA_SHOT_PICK"); f && !cfg.screenshot.empty() && !picked_) {   // (dev aid: the file browser, a file chosen)
         picked_ = true;
         pickFile("Choose an avatar", {".avatar", ".scena", ".fbx", ".obj", ".gltf", ".glb", ".forma"}, nullptr);
@@ -1533,7 +1751,7 @@ void App::input(double dt) {
     }
 }
 
-void App::pointer(double) {
+void App::pointer(double dt) {
     // every open window's input this frame: the mouse on the desktop, the controllers' rays in VR
     uiIn_.clear();
     for (auto& w : windows_) {
@@ -1569,6 +1787,8 @@ void App::pointer(double) {
         return;
     }
     // VR: each hand's ray against each window's panel; the nearest it meets
+    settleWindows(float(dt));
+    Window* raise = nullptr;
     for (int h = 0; h < 2; ++h) {
         const Pose p = localPose();
         const vec3 o = v(p.handPos[h]), d = qrot(p.handRot[h], {0, 0, -1});
@@ -1640,10 +1860,12 @@ void App::pointer(double) {
             in.over = true;
             in.down = in.down || trig;
             in.pressed = in.pressed || (trig && !triggerWas_[h]);
+            if (in.pressed && behind(*hitWin)) raise = hitWin;
             in.released = in.released || (!trig && triggerWas_[h]);
         }
         triggerWas_[h] = trig;
     }
+    if (raise) raise->order = ++orders_;   // (one behind in its pile, pressed: to the front)
     for (auto& w : windows_) {   // the keys (the floating keyboard's, a keyboard on the desk) to every window
         UiInput& in = uiIn_[w->id];
         in.typed = typed_, in.backspace = backspace_, in.enter = enter_, in.escape = escape_, in.tab = tab_;
@@ -1660,9 +1882,38 @@ DrawState App::avatarState(const Avatar& a, const std::vector<mat4>* bones, cons
     return st;
 }
 
+// my avatar as it is now, to those who see it without having it
+void App::streamMyAvatar(int screenHeight) {
+    if (!streams_ || screen != Page::World || settings.avatarProtection < 3 || !session.avatarProtected() || !myAvatar_.gpu || myBones_.empty()) return;
+    if (settings.avatarProtection == 4 && streamModelOf_.lock() != myAvatar_.gpu && madeModels_.count("me")) {
+        auto m = std::make_shared<Model>(madeModels_["me"]);
+        const float k = myAvatar_.gpu->model.stats.size.y / std::max(1e-6f, m->stats.size.y);
+        const float M[16] = {k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1};
+        if (std::fabs(k - 1) > 1e-4f) transformModel(*m, M);
+        streamModel_ = m, streamModelOf_ = myAvatar_.gpu;
+    }
+    Pose p = localPose();
+    for (int k = 0; k < VISEME_COUNT; ++k) p.visemes[k] = uint8_t(std::clamp(lipsync_.weights()[size_t(k)], 0.0f, 1.0f) * 255);
+    AvatarStreams::Mine mine;
+    mine.mode = settings.avatarProtection, mine.avatar = &myAvatar_, mine.model = streamModel_, mine.bones = &myBones_;
+    mine.state = avatarState(myAvatar_, &myBones_, &myAvatar_.morphs(p, now));
+    mine.state.shaders = settings.showCustomShaders && session.policy.customShaders;
+    mine.stand = {v(p.root), p.yaw};
+    mine.root = myAvatar_.root(p), mine.screenHeight = screenHeight;
+    streams_->send(session, renderer_, mine, now, float(now));
+    static const bool log = std::getenv("SPATIA_STREAM_LOG") != nullptr;   // (dev aid: what it costs)
+    if (log && now - streamLogAt_ > 2) {
+        const AvatarStreams::Cost& c = streams_->cost;
+        const double sec = now - streamLogAt_;
+        std::fprintf(stderr, "[stream] %.1f a second, %.2f ms drawing, %.2f ms reading, thread %.0f %%, %.1f patches/s, %.0f KB/s up, %d left out\n", c.ticks / sec,
+                     c.drawMs / std::max(1, c.ticks), c.readMs / std::max(1, c.ticks), c.threadUs / 10000.0 / sec, c.patches / sec, c.bytes / 1024 / sec, c.skipped);
+        streams_->cost.reset(), streamLogAt_ = now;
+    }
+}
+
 void App::castShadows(const View& view) {
     if (screen == Page::World) {
-        renderer_.beginShadow(v(feet_) + vec3(0, 1, 0), float(settings.shadowDistance));
+        renderer_.beginShadow(v(feet_) + vec3(0, 1, 0), float(drawn_.shadowDistance));
         drawScene(view, false, false, true);
     } else if (screen == Page::Characters) {
         const int n = int(chars.size()) + 1;
@@ -1692,6 +1943,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         world_.draw(renderer_);
     }
     if (shadow) firstPerson = false;   // (our head casts its shadow too)
+    else gpuMark("level");
     // the screens: mirrors show what their reflected view drew; browsers their page
     for (const Screen& sc : (shadow ? std::vector<Screen>() : allScreens())) {
         if (sc.kind == ScreenKind::Mirror && mirrorPass) continue;   // (mirrors aren't seen in mirrors: it would cover its own glass)
@@ -1752,9 +2004,12 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         auto bt = peerBones_.find(id);
         if (!a.gpu || !peer.posed || bt == peerBones_.end()) continue;
         const PeerPrefs* pp = peerBook.find(peer.uuid);
-        DrawState st = avatarState(a, &bt->second, &a.morphs(peer.shown, now));
-        st.shaders = shadersHere && (!pp || pp->shaders);
-        renderer_.draw(*a.gpu, a.root(peer.shown), st);
+        if (!(pp && pp->hideAvatar) && peer.avatarSealed && streams_ && session.avatarKey(peer).empty() && streams_->draw(id, renderer_, now, {v(peer.shown.root), peer.shown.yaw})) {
+        } else {
+            DrawState st = avatarState(a, &bt->second, &a.morphs(peer.shown, now));
+            st.shaders = shadersHere && (!pp || pp->shaders);
+            renderer_.draw(*a.gpu, a.root(peer.shown), st);
+        }
         if ((peer.shown.flags & POSE_TALKING) && !shadow) {   // (a light over the head while they talk)
             const float c[4] = {0.3f, 0.9f, 0.5f, 1};
             renderer_.box(mat4::translate(v(peer.shown.headPos) + vec3(0, 0.3f, 0)) * mat4::scale(0.04f), c, 1);
@@ -1783,7 +2038,7 @@ void App::drawScene(const View& view, bool firstPerson, bool mirrorPass, bool sh
         st.shaders = settings.showCustomShaders && session.policy.customShaders;
         renderer_.draw(*myAvatar_.gpu, myAvatar_.root(p), st);
     }
-    if (!shadow) drawPens(), drawEditor(), drawWand();
+    if (!shadow) drawPens(), drawEditor(), drawWand(), drawMagnet();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawPointers();
     if (inVr() && !mirrorPass && !shadow && !cameraPass_) drawWindows3D();
 }
@@ -1858,6 +2113,7 @@ void App::drawPointers() {
         }
         const Laser at = vrLaserAt_[h];
         if (!windowsOpen && !always) continue;
+        if (screen == Page::World && at != Laser::Ui && ownBeam(h)) continue;   // (the tool's own beam instead)
         if (!always && at != Laser::Ui) {   // (windows open, the laser off in the world: as before, 2 m, faint)
             const float c[4] = {0.3f, 0.6f, 1, 0.6f};
             renderer_.box(hand * mat4::translate({0, 0, -1}) * mat4::scale(vec3(0.004f, 0.004f, 2)), c, 1.5f);
@@ -1897,7 +2153,7 @@ void App::renderMirrors(const View& view) {
         mv.flipped = !view.flipped;
         mv.eye = R.transformPoint(view.eye);
         // its picture: as big as the view, at most 1600 wide
-        const float k = std::min(1.0f, 1600.0f / float(std::max(1, view.width))) * (settings.mirrorQuality == 0 ? 0.25f : settings.mirrorQuality == 1 ? 0.5f : 1.0f);
+        const float k = std::min(1.0f, 1600.0f / float(std::max(1, view.width))) * (drawn_.mirrorQuality == 0 ? 0.25f : drawn_.mirrorQuality == 1 ? 0.5f : 1.0f);
         const int w = std::max(16, int(float(view.width) * k)), h = std::max(16, int(float(view.height) * k));
         Target& t = mirrorRT_[uint64_t(sc.id) * 4 + uint64_t(eye_)];
         if (t.w != w || t.h != h) {
@@ -1946,16 +2202,25 @@ GLuint App::browserTexture(const Screen& sc) {
 
 std::string App::browserStatus(uint32_t screen) const {
     auto it = browsers_.find(screen);
-    if (it == browsers_.end()) return Browser::available() ? "" : "Firefox isn't installed: browsers need it";
+    if (it == browsers_.end()) return Browser::available(browserKind()) ? "" : browserKind() == BrowserKind::Raccoon
+            ? "its program (spatia-raccoon) isn't beside the game: Settings > Browser has Firefox" : "it isn't installed: browsers need it, or Raccoon (Settings > Browser)";
     return it->second->status();
+}
+
+bool App::pageAllowed(const std::string& url) const {
+    if (isStreamUrl(url)) return host || settings.hostStreams;
+    return url.empty() || settings.unknownSources || knownSite(url);
 }
 
 void App::updateBrowsers() {
     const Pose p = localPose();
     std::set<uint32_t> keep;
+    const BrowserKind kind = browserKind();
+    const bool have = Browser::available(kind);
+    std::erase_if(browsers_, [&](const auto& b) { return b.second->kind() != kind; });   // (switched: each page opened anew)
     for (const Screen& sc : allScreens()) {
-        if (sc.kind != ScreenKind::Browser || !Browser::available()) continue;
-        if (!settings.unknownSources && !sc.url.empty() && !knownSite(sc.url)) {   // (an unknown source: a notice instead)
+        if (sc.kind != ScreenKind::Browser || !have) continue;
+        if (!pageAllowed(sc.url)) {   // (an unknown source: a notice instead)
             blockedPages_.insert(sc.id);
             continue;
         }
@@ -1966,10 +2231,12 @@ void App::updateBrowsers() {
         auto& b = browsers_[sc.id];
         if (!b) {   // its page as wide as 1280 pixels, as tall as the screen's shape says
             const int w = 1280, h = std::clamp(int(1280.0f * sc.h / std::max(0.1f, sc.w)), 240, 2048);
-            b = std::make_unique<Browser>(w, h);
+            b = std::make_unique<Browser>(w, h, kind);
         }
         b->anySite = settings.unknownSources;
-        if (b->url() != sc.url && !sc.url.empty()) b->open(sc.url);
+        std::string url = sc.url;
+        if (isStreamUrl(url)) url = session.streamAddress(url), b->allow(session.streamOrigin(sc.url));   // (through our door to it)
+        if (b->url() != url && !url.empty()) b->open(url);
         std::vector<uint8_t> px;
         int w, h;
         if (b->takeFrame(px, w, h)) {   // (its rows the other way up: a texture's first row is at the bottom)
@@ -1985,7 +2252,7 @@ void App::updateBrowsers() {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         }
     }
-    for (auto it = browsers_.begin(); it != browsers_.end();) {   // those gone (or far): their Firefox closed
+    for (auto it = browsers_.begin(); it != browsers_.end();) {   // those gone (or far): their browser closed
         if (keep.count(it->first)) {
             ++it;
             continue;
@@ -2039,7 +2306,7 @@ void App::placeScreen(ScreenKind kind, bool forAll) {
 }
 
 void App::goToUrl(uint32_t id, const std::string& typed) {
-    const std::string url = normaliseUrl(typed);
+    std::string url = normaliseUrl(typed);
     if (url.empty()) return;
     for (Screen sc : allScreens())
         if (sc.id == id && sc.kind == ScreenKind::Browser) {
@@ -2047,10 +2314,18 @@ void App::goToUrl(uint32_t id, const std::string& typed) {
                 status = "that screen is locked: only its owner can change its page";
                 return;
             }
+            // on a screen for everyone, "localhost" is the host's computer (typed by the one who hosts): each sees it
+            if (const std::string stream = localToStreamUrl(url); sc.shared && !stream.empty()) {
+                if (!host) {
+                    status = "only the host can show what runs on the host's computer";
+                    return;
+                }
+                url = stream;
+            }
             sc.url = url;
             if (sc.shared) session.updateScreen(sc);   // (anyone's: the host takes its address from anyone)
             else updateScreen(sc);
-            if (!settings.unknownSources && !knownSite(url)) status = "that site is an unknown source: Settings > Browser lets it load";
+            if (!pageAllowed(url)) status = "that site is an unknown source: Settings > Browser lets it load";
         }
 }
 
@@ -2074,7 +2349,9 @@ void App::removeScreen(const Screen& sc) {
 }
 
 mat4 App::windowXf(const Window& w) {
-    return mat4::translate({w.vrPos[0], w.vrPos[1], w.vrPos[2]}) * quatMat({w.vrRot[0], w.vrRot[1], w.vrRot[2], w.vrRot[3]});
+    // (behind others in its pile: farther off, a little higher, its title bar showing over theirs)
+    return mat4::translate({w.vrPos[0], w.vrPos[1], w.vrPos[2]}) * quatMat({w.vrRot[0], w.vrRot[1], w.vrRot[2], w.vrRot[3]}) *
+           mat4::translate({0, 0.05f * w.back, -0.22f * w.back});
 }
 
 void App::setWindowXf(Window& w, const mat4& m) {
@@ -2091,9 +2368,17 @@ mat4 App::handXf(int hand) const {
 void App::drawWindows3D() {
     const Pose p = localPose();
     int n = 0;
+    std::set<int> counted;
+    std::vector<Window*> shown;
     for (auto& w : windows_) {
+        if (!w->open && w->shown > 0 && w->placed) shown.push_back(w.get());   // (going away)
         if (!w->open) continue;
+        shown.push_back(w.get());
         if (!w->placed && w->id == "keyboard") placeKeyboard(*w);
+        if (!w->placed && w->pile)   // (with the others of its pile)
+            for (auto& o : windows_)
+                if (o->open && o->placed && o->pile == w->pile && !w->placed)
+                    std::copy(o->vrPos, o->vrPos + 3, w->vrPos), std::copy(o->vrRot, o->vrRot + 4, w->vrRot), w->placed = true;
         if (!w->placed) {   // before the eyes, a little to the side of the others open
             const vec3 fwd = normalize(vec3(qrot(p.headRot, {0, 0, -1}).x, 0, qrot(p.headRot, {0, 0, -1}).z));
             const float yaw = std::atan2(-fwd.x, -fwd.z) + float(n) * 0.45f;
@@ -2103,11 +2388,29 @@ void App::drawWindows3D() {
             w->vrRot[0] = q.x, w->vrRot[1] = q.y, w->vrRot[2] = q.z, w->vrRot[3] = q.w;
             w->placed = true;
         }
+        n += !w->pile || counted.insert(w->pile).second;
         w->vrWidth = w->w / 900.0f * w->vrScale;   // (its size in pixels sets its size in the room: sizing it makes it bigger)
-        const float height = w->vrWidth * w->h / w->w;
-        const mat4 m = windowXf(*w) * mat4::scale(vec3(w->vrWidth, height, 1));
-        renderer_.panel(w->texture(), m, 1, {w->vrWidth, height, w->frameless ? 0 : settings.cornerRadius * w->vrWidth / w->w, 15});
-        ++n;
+    }
+    // the farthest back first (they blend); one opening swings out of the spot pressed, one closing sinks back and fades
+    std::stable_sort(shown.begin(), shown.end(), [](const Window* a, const Window* b) { return a->back > b->back; });
+    for (const Window* w : shown) {
+        const float height = w->vrWidth * w->h / w->w, s = w->shown, left = 1 - s;
+        mat4 m = windowXf(*w);
+        float grow = 1, alpha = 1;
+        if (s < 1 && w->open) {
+            const float ease = left * left * left;                                    // (1 to 0, fast at first)
+            grow = 0.2f + 0.8f * (1 - 2.2f * ease + 1.2f * left * left);              // (a little too big, then as it is)
+            alpha = std::min(1.0f, s * 2.5f);
+            const float tilt = 0.35f * ease;                                          // (half the angle it leans by)
+            m = m * mat4::translate({w->fromX * ease, w->fromY * ease, 0.01f + 0.07f * std::sin(3.14159265f * s)}) *
+                quatMat({std::sin(tilt), 0, 0, std::cos(tilt)});
+        } else if (s < 1) {
+            grow = 1 - 0.18f * left * left, alpha = s;
+            m = m * mat4::translate({0, 0, -0.18f * left});
+        }
+        const float dim = 1 / (1 + 0.6f * std::max(0.0f, w->back)), tint[4] = {dim, dim, dim, 1};
+        renderer_.panel(w->texture(), m * mat4::scale(vec3(w->vrWidth * grow, height * grow, 1)), alpha,
+                        {w->vrWidth, height, w->frameless ? 0 : settings.cornerRadius * w->vrWidth / w->w, 15}, tint);
     }
 }
 
@@ -2133,7 +2436,7 @@ void App::drawWindows2D(int sw, int sh) {
                               theme::dim);
             if (penHand() == 1)
                 painter_.text(float(sw) / 2 + 14, float(sh) / 2 + 8 + painter_.font().height(),
-                              "click: draw; hold right: rub out (3 quick: all); the palette: click a colour, drag its bar to move it", theme::dim);
+                              "click: draw, or paint the wall you look at; hold right: rub out (3 quick: all); the palette: click a colour, drag its bar to move it", theme::dim);
             if (cameraHand() == 1)
                 painter_.text(float(sw) / 2 + 14, float(sh) / 2 + 8 + painter_.font().height(),
                               recCam_ ? "click to stop recording" : "click: a photo; hold: record; right click: turn it round", theme::dim);
@@ -2181,7 +2484,8 @@ void App::frame(double dt) {
     typed_ += vkTyped_, backspace_ = backspace_ || vkBack_, enter_ = enter_ || vkEnter_, tab_ = tab_ || vkTab_;
     vkTyped_.clear(), vkBack_ = vkEnter_ = vkTab_ = false;
     input(dt);
-    if (screen == Page::World) updatePen(dt), updateEditor(dt), updateWand(dt);
+    if (screen == Page::World) updatePen(dt), updateEditor(dt), updateWand(dt), updateMagnet(dt);
+    drawEditLabels();
     if (inVr()) {   // (on every page: the menus too)
         for (int s2 = 0; s2 < 2; ++s2) {   // a thumbstick held in a second: the right one levels the view, the left puts it back
             if (s2 == 1 && screen == Page::World && isOpen("emotions")) {   // (the quick ring open: the right stick's click is its)
@@ -2236,12 +2540,13 @@ void App::frame(double dt) {
             done(chosen);
         }
     }
-    {   // Settings > Video, as they are now
+    easeGraphics(dt);
+    {   // Settings > Video, as they are now (drawn_: eased where the graphics card can't keep up)
         Renderer::Look& lk = renderer_.look;
         lk.exposure = float(settings.brightness) / 100, lk.gamma = float(settings.gamma) / 100;
-        lk.full = settings.lighting == 1, lk.fog = settings.fog, lk.soft = settings.softShadows;
-        lk.shadowSize = settings.shadows == 0 ? 0 : 512 << settings.shadows;
-        setTextureQuality(settings.textureQuality == 0 ? 512 : settings.textureQuality == 1 ? 1024 : 8192, settings.anisotropy);
+        lk.full = drawn_.lighting == 1, lk.fog = drawn_.fog, lk.soft = drawn_.softShadows;
+        lk.shadowSize = drawn_.shadows == 0 ? 0 : 512 << drawn_.shadows;
+        setTextureQuality(drawn_.textureQuality == 0 ? 512 : drawn_.textureQuality == 1 ? 1024 : 8192, drawn_.anisotropy);
         static bool f11Was = false;   // (F11: the whole screen, or a window)
         const bool f11 = glfwGetKey(win_, GLFW_KEY_F11) == GLFW_PRESS;
         if (f11 && !f11Was) settings.fullscreen = !settings.fullscreen, settings.save();
@@ -2282,13 +2587,29 @@ void App::frame(double dt) {
     wheel_ = 0;
 
     levelRenderer_.beginFrame();
-    levelRenderer_.occlusionAfter = settings.ambientOcclusion;   // (the post-processing's, over the whole frame)
-    levelRenderer_.quality = {settings.shadows, settings.shadowDistance, settings.antialias, settings.softShadows, settings.reflections,
-                              settings.globalIllumination};
+    levelRenderer_.occlusionAfter = drawn_.ambientOcclusion;   // (the post-processing's, over the whole frame)
+    levelRenderer_.quality = {drawn_.shadows, drawn_.shadowDistance, drawn_.antialias, drawn_.softShadows, drawn_.reflections,
+                              drawn_.globalIllumination};
+    GpuTimes::get().frame(now);
+#ifdef SPATIA_VULKAN
+    vkgl::dlssLight(inVr());   // (two big pictures a frame, 90 times a second: its lighter model takes less than half as long)
+#endif
     if (inVr()) {
+        // the computer's window: an eye at most 30 times a second, or nothing (said once a second, should it be covered or sized)
+        const bool mirrored = settings.vrMirror > 0 || !cfg.screenshot.empty();
+        const bool windowShown = !cfg.screenshot.empty() || now - windowAt_ >= (mirrored ? 1.0 / 30 : 1.0);
+        const bool eyeShown = (mirrored && windowShown) || shotWanted_ || recWanted_ || (rec_.recording() && !recCam_);
+        if (windowShown) windowAt_ = now;
+        {   // the eyes' resolution (Settings > Video > Headset), once the slider has been let be
+            if (settings.vrScale != vrScaleSeen_) vrScaleSeen_ = settings.vrScale, vrScaleAt_ = now;
+            if (now - vrScaleAt_ > 0.6) vr_->setScale(float(settings.vrScale) / 100);
+        }
         bool draw = false;
         if (vr_->beginFrame(draw)) {
+            gpuFrame_.begin();
+            findHeight();
             if (draw) castShadows(lastView_);
+            gpuMark("shadow");
             if (draw)
                 for (int e = 0; e < 2; ++e) {
                     VR::Eye& eye = vr_->eyes[e];
@@ -2302,41 +2623,62 @@ void App::frame(double dt) {
                     view.proj = VR::projection(eye.fov, 0.05f, 500);
                     view.eye = eyeWorld.transformPoint({0, 0, 0});
                     view.width = eye.width, view.height = eye.height;
-                    view.flipped = VR::flipY;
                     eye_ = e;
                     renderMirrors(view);
                     int pw = 0, ph = 0;
-                    // (the effects: into a picture first; DLSS keeps one history, so the eyes take TAA in its place)
+                    // (the effects: into a picture first; each eye has its own, DLSS's history too)
                     waterView(post_[e], view.eye);
-                    const bool fx = post_[e].begin(eye.width, eye.height, settings, pw, ph, false);
+                    const bool fx = post_[e].begin(eye.width, eye.height, drawn_, pw, ph, e, drawnRes_);
                     if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, eye.fbo), glViewport(0, 0, eye.width, eye.height);
                     View drawn = view;
                     if (fx) drawn.width = pw, drawn.height = ph, post_[e].jitter(drawn);
+                    levelRenderer_.sameMoment = e == 1;
                     drawScene(drawn, true);
+                    levelRenderer_.sameMoment = false;
                     if (screen == Page::Characters) drawCharacters(drawn);   // (the circle, before the player)
-                    if (fx) post_[e].end(eye.fbo, eye.width, eye.height, drawn, settings);
+                    gpuMark("things");
+                    if (fx) post_[e].end(eye.fbo, eye.width, eye.height, drawn, drawn_);
+                    gpuMark("effects");
                 }
-            // the window shows the left eye
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, vr_->eyes[0].fbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            if (VR::flipY) glBlitFramebuffer(0, 0, vr_->eyes[0].width, vr_->eyes[0].height, 0, fh, fw, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            else glBlitFramebuffer(0, 0, vr_->eyes[0].width, vr_->eyes[0].height, 0, 0, fw, fh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (eyeShown && draw) {   // the window (and what is taken from it: a screenshot, a video) shows an eye
+                const VR::Eye& eye = vr_->eyes[settings.vrMirror == 2 ? 1 : 0];
+                // (its middle, cut to the window's shape: not stretched)
+                const float k = std::min(float(eye.width) / float(std::max(1, fw)), float(eye.height) / float(std::max(1, fh)));
+                const int cw = int(float(fw) * k), ch = int(float(fh) * k), cx = (eye.width - cw) / 2, cy = (eye.height - ch) / 2;
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, eye.fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                glBlitFramebuffer(cx, cy, cx + cw, cy + ch, 0, 0, fw, fh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+            gpuMark("window");
+            gpuFrame_.end();
             vr_->endFrame();
-        }
+            gpuMark("headset");
+        } else std::this_thread::sleep_for(std::chrono::milliseconds(8));   // (the headset off or not ready: nothing to draw, nothing to wait on)
         renderCamera();
+        streamMyAvatar(1080);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fw, fh);
         capture(fw, fh);
-        drawWindows2D(sw, sh);
+        if (settings.vrMirror > 0 || !cfg.screenshot.empty()) {
+            if (eyeShown) drawWindows2D(sw, sh);
+        } else if (windowShown) {
+            glClearColor(0.05f, 0.06f, 0.08f, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            painter_.begin(sw, sh);
+            painter_.text(24, 24, "Playing in the headset", theme::text);
+            painter_.text(24, 24 + painter_.font().height() * 1.4f, "To see it here too: Settings > Video > Headset", theme::dim);
+            painter_.end();
+        }
         shoot(fw, fh);
-        gl::swapBuffers(win_);
+        gl::swapBuffers(win_, windowShown);
         return;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fw, fh);
     glClearColor(0.05f, 0.06f, 0.08f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (screen == Page::World || screen == Page::Main || screen == Page::Characters) {
+    {
         View view;
         if (screen == Page::World) {
             const Pose p = localPose();
@@ -2349,6 +2691,7 @@ void App::frame(double dt) {
         }
         view.proj = mat4::perspective(float(settings.fov) * 3.14159265f / 180, float(fw) / float(std::max(1, fh)), 0.05f, 1000);
         view.width = fw, view.height = fh;
+        gpuFrame_.begin();
         castShadows(view);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fw, fh);
@@ -2356,7 +2699,7 @@ void App::frame(double dt) {
         // the effects (AO, bloom, anti-aliasing): the world drawn into a picture first, then through them
         int pw = 0, ph = 0;
         waterView(post_[0], view.eye);
-        const bool fx = post_[0].begin(fw, fh, settings, pw, ph);
+        const bool fx = post_[0].begin(fw, fh, drawn_, pw, ph, 0, float(settings.renderScale) / 100 * drawnRes_);
         if (!fx) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, fw, fh);
         if (fx) view.width = pw, view.height = ph, post_[0].jitter(view);
         if (screen == Page::World) {
@@ -2364,26 +2707,70 @@ void App::frame(double dt) {
         }
         else if (screen == Page::Characters) {
             drawCharacters(view);
-        } else {
-            renderer_.beginScene(view, float(now));
-            renderer_.sky();
-            renderer_.floor();
-            if (myAvatar_.gpu || defaultAvatar_.gpu) {   // (our avatar, standing in the middle)
-                const Avatar& a = myAvatar_.gpu ? myAvatar_ : defaultAvatar_;
-                const Pose p = desktopPose(a, {0, 0, 0}, float(now) * 0.3f, 0, false);
-                const std::vector<mat4> bones = a.bones(p);
-                renderer_.draw(*a.gpu, a.root(p), avatarState(a, &bones, &a.morphs(p, now)));
-            }
         }
-        if (fx) post_[0].end(0, fw, fh, view, settings);
+        if (fx) post_[0].end(0, fw, fh, view, drawn_);
+        gpuFrame_.end();
     }
     renderCamera();
+    streamMyAvatar(1080);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fw, fh);
     capture(fw, fh);
     drawWindows2D(sw, sh);
     shoot(fw, fh);
     gl::swapBuffers(win_);
+}
+
+// ---- the graphics eased by themselves (common/ease) ----
+
+// this thread's own time on the processor (ms): waiting for the graphics card or the headset isn't in it
+static double threadMs() {
+#ifdef _WIN32
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0;
+    auto ms = [](const FILETIME& f) { return double((uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e4; };
+    return ms(k) + ms(u);
+#else
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
+#endif
+}
+
+void App::easeGraphics(double dt) {
+    const double cpu = threadMs(), took = cpu - easeCpuAt_;
+    easeCpuAt_ = cpu;
+    cpuMs_ += (std::clamp(took, 0.0, 200.0) - cpuMs_) * 0.05;
+    static const int held = std::getenv("SPATIA_EASE") ? std::atoi(std::getenv("SPATIA_EASE")) : -1;   // (dev aid: held at this step)
+    const int was = easeStep_;
+    if (held >= 0) easeStep_ = held;
+    else if (!settings.keepSmooth || !cfg.screenshot.empty()) {
+        if (easeStep_) ease_.reset(now);
+        easeStep_ = 0;
+    } else {
+        const double budget = inVr() ? vr_->period() * 1000 : 1000.0 / (settings.maxFps > 0 ? std::min(settings.maxFps, 60) : 60);
+        // (the processor's to blame, or the world still coming in: a plainer picture wouldn't help)
+        if (loading.on || screen != Page::World || cpuMs_ > budget * 0.85) ease_.pause(now);
+        else ease_.frame(now, dt * 1000, budget, gpuFrame_.ms());
+        if (now - easeMemoryAt_ > 1) {
+            easeMemoryAt_ = now;
+            int used = 0, total = 0, ramFree = 0, ramTotal = 0;
+#ifdef SPATIA_VULKAN
+            if (!vkgl::active() || !vkgl::vramBudget(used, total)) used = total = 0;
+#endif
+            if (!memoryNow(ramFree, ramTotal)) ramTotal = 0;
+            if (ease_.memory(now, total - used, total, ramFree, ramTotal) && ease_.step() > was)
+                chatLog.push_back(total > 0 && total - used < std::max(200, total / 20) ? "* Low on graphics memory: the graphics are lowered for now"
+                                                                                      : "* Low on memory: the graphics are lowered for now");
+        }
+        easeStep_ = ease_.step();
+    }
+    if (easeStep_ != was) {
+        std::cerr << "graphics eased: step " << was << " to " << easeStep_ << " (" << gpuFrame_.ms() << " ms on the graphics card)\n";
+        if (easeStep_ > was && !easeSaid_ && !ease_.forMemory())
+            easeSaid_ = true, chatLog.push_back("* The graphics are lowered a little to stay smooth (Settings > Video)");
+    }
+    drawn_ = eased(settings, easeStep_, PostFx::dlssHere(), drawnRes_);
 }
 
 // ---- screenshots and recordings ----
@@ -2528,6 +2915,26 @@ void App::capture(int fw, int fh) {
 }
 
 void App::shoot(int fw, int fh) {
+    if (static const bool log = std::getenv("SPATIA_STREAM_LOG") != nullptr; log) {   // (dev aid: how long frames take, with the avatar's stream's cost)
+        static std::vector<float> ms;
+        static double last = 0, told = 0;
+        const double t = glfwGetTime();
+        if (last > 0) ms.push_back(float((t - last) * 1000));
+        last = t;
+        if (t - told > 2 && !ms.empty()) {
+            std::sort(ms.begin(), ms.end());
+            std::fprintf(stderr, "[fps] %.0f a second, %.2f ms, the slowest hundredth %.2f ms\n", double(ms.size()) / (t - told), ms[ms.size() / 2], ms[ms.size() * 99 / 100]);
+#ifdef SPATIA_VULKAN
+            if (vkgl::active()) {
+                const vkgl::PresentStats p = vkgl::takeStats();
+                const double n = std::max(1, p.frames);
+                std::fprintf(stderr, "[fps] a frame: %.1f ms waiting for the GPU, %.1f submitting, %.1f handing over; %.0f draws, %.0f pipelines, %.0f renderings\n", p.fence / n,
+                             p.submit / n, p.blit / n, double(p.draws) / n, double(p.pipelines) / n, double(p.renderings) / n);
+            }
+#endif
+            ms.clear(), told = t;
+        }
+    }
     static const int at = std::getenv("SPATIA_SHOT_FRAMES") ? std::atoi(std::getenv("SPATIA_SHOT_FRAMES")) : 90;
     if (cfg.screenshot.empty()) return;
     // (with a view to stand at: the frames counted once in the world, not while it loads)
@@ -2582,11 +2989,7 @@ int App::run() {
         else std::cerr << "level: drawn by Spatia (" << err << ")\n";
     }
     {
-        Model m;
-        std::string err;
-        std::vector<uint8_t> def;
-        if (!readFileBytes(cfg.assetsDir + "/avatars/default.forma", def)) def = defaultAvatarForma();
-        if (!loadModel(def, m, err)) loadModel(defaultAvatarForma(), m, err);
+        Model m = loadDefaultAvatar(cfg.assetsDir);
         madeModels_[""] = m;
         defaultAvatar_.bind(renderer_.upload(std::move(m)));
     }
@@ -2602,6 +3005,7 @@ int App::run() {
     if (cfg.intro && !intro()) return 0;
     if (!cfg.screenshot.empty() && std::getenv("SPATIA_SHOT_MENU")) openMenuOnJoin_ = true;
     if (!cfg.screenshot.empty() && std::getenv("SPATIA_SHOT_MIRROR")) mirrorOnJoin_ = true;
+    if (const char* w = std::getenv("SPATIA_SHOT_RULES"); w && !cfg.screenshot.empty()) askRules(w, true, "create", nullptr);   // (dev aid: a world's game rules asked)
     if (const char* o = std::getenv("SPATIA_SHOT_OPEN"); o && !cfg.screenshot.empty()) {   // (dev aid: windows open in the picture)
         std::string list = o;
         for (size_t a = 0, b; a < list.size(); a = b + 1) {
@@ -2624,7 +3028,7 @@ int App::run() {
         if (characters::setAvatar(*me, cfg.avatar, err)) selectCharacter(*me);
         else std::cerr << "the avatar: " << err << "\n";
     }
-    if (!me) goHome();
+    goHome();
     if (me) {
         if (!cfg.join.empty()) {
             const auto colon = cfg.join.rfind(':');
@@ -2692,7 +3096,7 @@ void App::setScreenPublic(const Screen& sc, bool pub) {
 }
 
 bool App::holdingWith(int hand) const {
-    return screenHold_[hand].id || heldScreen_[hand] || (!dragging_.empty() && vrUiHand_ == hand && gui_.holding());
+    return (magnetProp_ && magnetWas_ && held_[hand] && hand == const_cast<App*>(this)->magnetHand()) || screenHold_[hand].id || heldScreen_[hand] || (!dragging_.empty() && vrUiHand_ == hand && gui_.holding());
 }
 
 void App::pushHeld(double dt) {
@@ -2980,8 +3384,10 @@ void App::drawScreenBars() {
         painter_.begin(int(nw->w), int(nw->h));
         painter_.rect(0, 0, nw->w, nw->h, {0.10f, 0.08f, 0.08f, 1});
         float y = nw->h / 2 - 60;
-        for (const std::string& line : {std::string("An unknown source"), sc.url, std::string("Only well-known sites load here."),
-                                        std::string("Settings > Browser > Load unknown sources lets any site load.")}) {
+        const bool stream = isStreamUrl(sc.url);
+        for (const std::string& line : {std::string(stream ? "The host's own stream" : "An unknown source"), sc.url,
+                                        std::string(stream ? "It runs on the host's computer: nothing of it loads until you say so." : "Only well-known sites load here."),
+                                        std::string(stream ? "Settings > Browser > Show the host's streams plays it." : "Settings > Browser > Load unknown sources lets any site load.")}) {
             painter_.text((nw->w - painter_.font().width(line)) / 2, y, line, y == nw->h / 2 - 60 ? theme::bad : theme::text);
             y += painter_.lineH() + 6;
         }

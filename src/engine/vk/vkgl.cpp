@@ -198,6 +198,8 @@ struct PipeKey {
     uint32_t topo;
     uint32_t blend;
     uint32_t sRGB, dRGB, sA, dA;
+    uint32_t nIn;                                       // (the vertices' layout, where the device can't take it as it draws)
+    struct { uint32_t location, format, stride; } in[ATTRIBS];
     bool operator==(const PipeKey& o) const { return std::memcmp(this, &o, sizeof(PipeKey)) == 0; }
 };
 struct PipeHash {
@@ -257,6 +259,7 @@ struct Ctx {
     std::condition_variable showWake, showIdle;
     std::deque<int> showJobs;      // frames' indexes, oldest first
     bool showBusy = false, showStop = false;
+    int showNow = -1;   // (the frame it is showing)
     std::atomic<bool> showStale{false};   // (the swapchain out of date, as the worker found)
     std::shared_ptr<Image> backColor, backDepth;   // the default framebuffer: drawn in, then copied onto the window
 
@@ -326,12 +329,15 @@ struct Ctx {
     std::string name;
 #ifdef SPATIA_DLSS
     struct {
-        bool ok = false;
+        bool ok = false, light = false;
         std::string why = "not started";
         NVSDK_NGX_Parameter* caps = nullptr;
-        NVSDK_NGX_Handle* handle = nullptr;
-        int mode = -1;
-        uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
+        struct View {   // (each with its history: the window's or the left eye's, the right eye's)
+            NVSDK_NGX_Handle* handle = nullptr;
+            int mode = -1;
+            bool light = false;
+            uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
+        } views[2];
     } dlss;
 #endif
 };
@@ -823,7 +829,9 @@ Target readTarget(bool depth) {
 }
 
 // drawing into the bound framebuffer: from here on (if it isn't already)
-bool beginRendering() {
+// clearColor, clearDepth: a rendering begun by a clear begins cleared (nothing loaded back first, only to be
+// thrown away); `cleared` says whether it did, else the caller clears
+bool beginRendering(const float* clearColor = nullptr, bool clearDepth = false, bool* cleared = nullptr) {
     std::vector<Target> color;
     Target depth;
     drawTargets(g->drawFbo, color, depth);
@@ -849,9 +857,12 @@ bool beginRendering() {
         ca[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         ca[i].imageView = views[i], ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (clearColor && !isIntFormat(formats[i])) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, std::memcpy(ca[i].clearValue.color.float32, clearColor, 16);
     }
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     da.imageView = dv, da.imageLayout = VK_IMAGE_LAYOUT_GENERAL, da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (clearDepth) da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, da.clearValue.depthStencil = {1.0f, 0};
+    if (cleared) *cleared = std::none_of(formats.begin(), formats.end(), isIntFormat);
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {w, h}}, ri.layerCount = 1;
     ri.colorAttachmentCount = uint32_t(ca.size()), ri.pColorAttachments = ca.data();
@@ -877,6 +888,10 @@ VkPipeline pipelineFor(Prog& p, GLenum mode) {
     k.topo = mode == GL_POINTS ? 0 : (mode == GL_LINES || mode == GL_LINE_STRIP) ? 1 : 2;
     k.blend = g->blend;
     if (g->blend) k.sRGB = g->sRGB, k.dRGB = g->dRGB, k.sA = g->sA, k.dA = g->dA;
+    if (!g->setVertexInput) {
+        k.nIn = g->viCount;
+        for (uint32_t i = 0; i < g->viCount; ++i) k.in[i].location = g->viAttrs[i].location, k.in[i].format = uint32_t(g->viAttrs[i].format), k.in[i].stride = g->viBinds[i].stride;
+    }
     auto it = g->pipes.find(k);
     if (it != g->pipes.end()) return it->second;
 
@@ -886,6 +901,11 @@ VkPipeline pipelineFor(Prog& p, GLenum mode) {
     st[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT, st[1].module = p.fs, st[1].pName = "main";
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkVertexInputBindingDescription vb[ATTRIBS];
+    VkVertexInputAttributeDescription va[ATTRIBS];
+    for (uint32_t i = 0; i < k.nIn; ++i)
+        vb[i] = {i, k.in[i].stride, VK_VERTEX_INPUT_RATE_VERTEX}, va[i] = {k.in[i].location, i, VkFormat(k.in[i].format), 0};
+    vi.vertexBindingDescriptionCount = vi.vertexAttributeDescriptionCount = k.nIn, vi.pVertexBindingDescriptions = vb, vi.pVertexAttributeDescriptions = va;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = k.topo == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : k.topo == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportDepthClipControlCreateInfoEXT clip{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT};
@@ -912,10 +932,10 @@ VkPipeline pipelineFor(Prog& p, GLenum mode) {
     const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_CULL_MODE,
                                   VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
                                   VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,
-                                  VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
-                                  VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE};
+                                  VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE,
+                                  VK_DYNAMIC_STATE_VERTEX_INPUT_EXT};   // (last: left out where there is none)
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dy.dynamicStateCount = uint32_t(std::size(dyn)), dy.pDynamicStates = dyn;
+    dy.dynamicStateCount = uint32_t(std::size(dyn)) - (g->setVertexInput ? 0 : 1), dy.pDynamicStates = dyn;
     VkPipelineRenderingCreateInfo rc{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rc.colorAttachmentCount = k.nColor, rc.pColorAttachmentFormats = k.color;
     rc.depthAttachmentFormat = k.depth;
@@ -953,12 +973,6 @@ bool prepareDraw(GLenum mode) {
     if (!p || !beginRendering()) return false;
     VkCommandBuffer c = g->cmd;
     const uint32_t topoClass = mode == GL_POINTS ? 0 : (mode == GL_LINES || mode == GL_LINE_STRIP) ? 1 : 2;
-    if (p->id != g->pipeProg || topoClass != g->pipeTopo || g->stateGen != g->pipeStateGen || g->renderGen != g->pipeRenderGen || !g->boundPipe) {
-        const VkPipeline pipe = pipelineFor(*p, mode);
-        if (pipe != g->boundPipe) vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe), g->boundPipe = pipe, ++pipelinesThisRun;
-        g->pipeProg = p->id, g->pipeTopo = topoClass, g->pipeStateGen = g->stateGen, g->pipeRenderGen = g->renderGen;
-    }
-
     // the fixed functions' state (when it, or what's drawn into, has changed)
     if (g->stateGen != g->setStateGen || g->renderGen != g->setRenderGen) {
         VkViewport vp{float(g->viewport[0]), float(g->viewport[1]), float(std::max(1, g->viewport[2])), float(std::max(1, g->viewport[3])),
@@ -1026,9 +1040,16 @@ bool prepareDraw(GLenum mode) {
         ++n;
     }
     if (n != g->viCount || std::memcmp(binds, g->viBinds, sizeof(binds[0]) * n) != 0 || std::memcmp(attrs, g->viAttrs, sizeof(attrs[0]) * n) != 0) {
-        g->setVertexInput(c, n, binds, n, attrs);
+        if (g->setVertexInput) g->setVertexInput(c, n, binds, n, attrs);
         g->viCount = n;
         std::memcpy(g->viBinds, binds, sizeof(binds[0]) * n), std::memcpy(g->viAttrs, attrs, sizeof(attrs[0]) * n);
+        if (!g->setVertexInput) g->boundPipe = VK_NULL_HANDLE;   // (another layout: another pipeline)
+    }
+
+    if (p->id != g->pipeProg || topoClass != g->pipeTopo || g->stateGen != g->pipeStateGen || g->renderGen != g->pipeRenderGen || !g->boundPipe) {
+        const VkPipeline pipe = pipelineFor(*p, mode);
+        if (pipe != g->boundPipe) vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe), g->boundPipe = pipe, ++pipelinesThisRun;
+        g->pipeProg = p->id, g->pipeTopo = topoClass, g->pipeStateGen = g->stateGen, g->pipeRenderGen = g->renderGen;
     }
 
     // the uniforms (into this frame's ring, when they've changed), the textures (when any binding has)
@@ -1175,6 +1196,13 @@ void sizeBackbuffer() {
 void beginFrame() {
     g->fi = (g->fi + 1) % FRAMES;
     Frame& f = frame();
+    if (g->shower.joinable()) {   // (the worker still to send this frame's last picture off: its fence is the worker's until then,
+                                  // not to be waited on meanwhile)
+        std::unique_lock<std::mutex> lock(g->showLock);
+        g->showIdle.wait(lock, [] {
+            return !(g->showBusy && g->showNow == g->fi) && std::find(g->showJobs.begin(), g->showJobs.end(), g->fi) == g->showJobs.end();
+        });
+    }
     VK(vkWaitForFences(g->dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
     VK(vkResetFences(g->dev, 1, &f.fence));
     f.trash.clear();
@@ -1760,7 +1788,8 @@ void clearAttachment(int index, const float* color, bool depth) {
 }
 void APIENTRY v_glClear(GLbitfield mask) {
     ALIVE;
-    if (!beginRendering()) return;
+    bool cleared = false;
+    if (!beginRendering(mask & GL_COLOR_BUFFER_BIT ? g->clearColor : nullptr, (mask & GL_DEPTH_BUFFER_BIT) && g->depthMask, &cleared) || cleared) return;
     if (mask & GL_COLOR_BUFFER_BIT)
         for (size_t i = 0; i < g->activeColor.size(); ++i) clearAttachment(int(i), g->clearColor, false);
     if ((mask & GL_DEPTH_BUFFER_BIT) && g->depthMask) clearAttachment(0, nullptr, true);
@@ -2142,6 +2171,14 @@ NVSDK_NGX_Resource_VK resourceOf(const Image& im, bool write) {
 
 // ---------------------------------------------------------------- DLSS
 
+void dlssLight(bool on) {
+#ifdef SPATIA_DLSS
+    if (g) g->dlss.light = on;
+#else
+    (void)on;
+#endif
+}
+
 bool dlssAvailable() {
 #ifdef SPATIA_DLSS
     return active() && g->dlss.ok;
@@ -2176,7 +2213,7 @@ bool dlssRenderSize(int mode, int outW, int outH, int& w, int& h) {
 #endif
 }
 
-bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned output, int mode, float jitterX, float jitterY, bool reset) {
+bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned output, int mode, float jitterX, float jitterY, bool reset, int view) {
 #ifdef SPATIA_DLSS
     if (!dlssAvailable()) return false;
     auto img = [](unsigned name) -> std::shared_ptr<Image> {
@@ -2185,9 +2222,10 @@ bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned outp
     };
     const auto c = img(color), d = img(depth), m = img(motion), o = img(output);
     if (!c || !d || !m || !o) return false;
-    auto& s = g->dlss;
+    auto& all = g->dlss;
+    auto& s = all.views[view == 1 ? 1 : 0];
     sync();
-    if (!s.handle || s.mode != mode || s.inW != c->w || s.inH != c->h || s.outW != o->w || s.outH != o->h) {
+    if (!s.handle || s.mode != mode || s.light != all.light || s.inW != c->w || s.inH != c->h || s.outW != o->w || s.outH != o->h) {
         if (s.handle) {   // (another size or mode: made again, once the GPU is done with it)
             showDrain();
             vkDeviceWaitIdle(g->dev);
@@ -2198,16 +2236,24 @@ bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned outp
         cp.Feature.InWidth = c->w, cp.Feature.InHeight = c->h, cp.Feature.InTargetWidth = o->w, cp.Feature.InTargetHeight = o->h;
         cp.Feature.InPerfQualityValue = qualityOf(mode);
         cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
-        const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(g->cmd, 1, 1, &s.handle, s.caps, &cp);
+        {   // (which of its models: its own choice, or the light one)
+            static const int forced = std::getenv("SPATIA_DLSS_PRESET") ? std::atoi(std::getenv("SPATIA_DLSS_PRESET")) : -1;   // (dev aid)
+            const unsigned preset = forced >= 0 ? unsigned(forced) : !all.light ? 0u : unsigned(mode == 0 || mode == 4 ? NVSDK_NGX_DLSS_Hint_Render_Preset_F : NVSDK_NGX_DLSS_Hint_Render_Preset_E);
+            for (const char* k : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                                  NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+                                  NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance})
+                NVSDK_NGX_Parameter_SetUI(all.caps, k, preset);
+        }
+        const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(g->cmd, 1, 1, &s.handle, all.caps, &cp);
         if (NVSDK_NGX_FAILED(r) || !s.handle) {
             char hex[16];
             std::snprintf(hex, sizeof(hex), "0x%08x", unsigned(r));
-            s.why = std::string("could not make DLSS (") + hex + ")", s.ok = false;
-            std::cerr << "DLSS: " << s.why << "\n";
+            all.why = std::string("could not make DLSS (") + hex + ")", all.ok = false;
+            std::cerr << "DLSS: " << all.why << "\n";
             resetTracking();
             return false;
         }
-        s.mode = mode, s.inW = c->w, s.inH = c->h, s.outW = o->w, s.outH = o->h;
+        s.mode = mode, s.light = all.light, s.inW = c->w, s.inH = c->h, s.outW = o->w, s.outH = o->h;
         reset = true;
     }
     NVSDK_NGX_Resource_VK rc = resourceOf(*c, false), rd = resourceOf(*d, false), rm = resourceOf(*m, false), ro = resourceOf(*o, true);
@@ -2218,7 +2264,7 @@ bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned outp
     ep.InRenderSubrectDimensions = {c->w, c->h};
     ep.InReset = reset ? 1 : 0;
     ep.InMVScaleX = 1.0f, ep.InMVScaleY = 1.0f;
-    const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(g->cmd, s.handle, s.caps, &ep);
+    const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(g->cmd, s.handle, all.caps, &ep);
     resetTracking();   // (NGX bound its own pipeline and descriptors)
     g->unsynced = true;
     if (NVSDK_NGX_FAILED(r)) {
@@ -2228,7 +2274,7 @@ bool dlssEvaluate(unsigned color, unsigned depth, unsigned motion, unsigned outp
     }
     return true;
 #else
-    (void)color, (void)depth, (void)motion, (void)output, (void)mode, (void)jitterX, (void)jitterY, (void)reset;
+    (void)color, (void)depth, (void)motion, (void)output, (void)mode, (void)jitterX, (void)jitterY, (void)reset, (void)view;
     return false;
 #endif
 }
@@ -2303,8 +2349,7 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
         if (!want) return fail("OpenXR named no GPU for the headset");
         devs.assign(1, want);
     }
-    const char* need[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME,
-                          VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME};
+    const char* need[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME};
     int best = -1;
     std::string why = "no GPU with Vulkan 1.3";
     for (size_t i = 0; i < devs.size(); ++i) {
@@ -2341,6 +2386,7 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
     VkPhysicalDeviceFeatures have{};
     vkGetPhysicalDeviceFeatures(g->phys, &have);
     std::vector<const char*> exts2(std::begin(need), std::end(need));
+    bool layouts = false;   // (VK_EXT_vertex_input_dynamic_state: not every device has it; then a pipeline for each layout)
     bool unified = false;   // (VK_KHR_unified_image_layouts: GENERAL as fast as the layouts made for each use)
     bool budget = false;    // (VK_EXT_memory_budget: how much of the GPU's memory the system gives us, and we use)
     {
@@ -2350,9 +2396,11 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
         vkEnumerateDeviceExtensionProperties(g->phys, nullptr, &m, ext.data());
         for (const auto& e : ext) {
             if (std::strcmp(e.extensionName, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME) == 0) unified = true;
+            if (std::strcmp(e.extensionName, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) == 0) layouts = !std::getenv("SPATIA_NO_VERTEX_INPUT");
             if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) budget = true;
         }
     }
+    if (layouts) exts2.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
     if (unified) exts2.push_back(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
     if (budget) exts2.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     // ray tracing, if it has all it takes
@@ -2409,7 +2457,8 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
     dcc.depthClipControl = VK_TRUE;
     VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR uil{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFIED_IMAGE_LAYOUTS_FEATURES_KHR};
     uil.unifiedImageLayouts = VK_TRUE;
-    f2.pNext = &f12, f12.pNext = &f13, f13.pNext = &vids, vids.pNext = &dcc;
+    f2.pNext = &f12, f12.pNext = &f13, f13.pNext = &dcc;
+    if (layouts) f13.pNext = &vids, vids.pNext = &dcc;
     if (unified) dcc.pNext = &uil;
     if (g->rt) {
         f12.bufferDeviceAddress = VK_TRUE;
@@ -2443,8 +2492,8 @@ bool init(GLFWwindow* window, bool vsync, std::string& error, const XrHooks* xr)
     vkGetDeviceQueue(g->dev, g->family, 0, &g->queue);
     if (twoQueues) vkGetDeviceQueue(g->dev, g->family, 1, &g->showQueue);   // (none: shown on the main thread, as it comes)
     g->pushDescriptors = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(g->dev, "vkCmdPushDescriptorSetKHR"));
-    g->setVertexInput = reinterpret_cast<PFN_vkCmdSetVertexInputEXT>(vkGetDeviceProcAddr(g->dev, "vkCmdSetVertexInputEXT"));
-    if (!g->pushDescriptors || !g->setVertexInput) return fail("the device's extensions have no functions");
+    if (layouts) g->setVertexInput = reinterpret_cast<PFN_vkCmdSetVertexInputEXT>(vkGetDeviceProcAddr(g->dev, "vkCmdSetVertexInputEXT"));
+    if (!g->pushDescriptors || (layouts && !g->setVertexInput)) return fail("the device's extensions have no functions");
 
     VmaAllocatorCreateInfo vci{};
     vci.physicalDevice = g->phys, vci.device = g->dev, vci.instance = g->inst, vci.vulkanApiVersion = VK_API_VERSION_1_3;
@@ -2874,7 +2923,7 @@ void showerThread() {
         if (g->showJobs.empty()) return;   // (stopping, all shown)
         const int fi = g->showJobs.front();
         g->showJobs.pop_front();
-        g->showBusy = true;
+        g->showBusy = true, g->showNow = fi;
         lock.unlock();
         showFrame(g->frames[fi], g->showQueue);
         lock.lock();
@@ -2967,22 +3016,35 @@ void copyToExternal(unsigned texture, uint64_t vkImage, int w, int h) {
     g->unsynced = true;
 }
 
-void submit() {
+void submit() {   // (handed to the GPU, not waited for: OpenXR's runtime orders its own work after ours on the queue)
     ALIVE;
+    sync();
+    VK(vkEndCommandBuffer(g->cmd));
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1, si.pCommandBuffers = &g->cmd;
+    VK(vkQueueSubmit(g->queue, 1, &si, VK_NULL_HANDLE));
+    g->cmd = newCommandBuffer();
+    resetTracking();
+}
+
+void finish() {
+    ALIVE;
+    showDrain();   // (the worker's queue at rest too: whoever asks may be about to wait for the whole device, which wants every queue left alone)
     flushAndWait();
 }
 
-void present() {
+void present(bool show) {
     if (!active()) return;
     const double t0 = stamp();
     sync();
     if (g->rt) g->rtCur = g->rtEmpty.tlas->as, g->rtCurTable = g->rtEmpty.table->buf, ++g->texGen;   // (the next frame's scene is its own)
     Frame& f = frame();
     // the finished picture copied out of the way: the next frame draws over the default framebuffer, perhaps before it is shown
-    if (g->backColor) {
+    if (show && g->backColor) {
         if (!f.shown || f.shown->w != g->backColor->w || f.shown->h != g->backColor->h) {
             retire(f.shown);
             f.shown = makeImage(VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, g->backColor->w, g->backColor->h, 1, 1, 1);
+            sync();   // (ready to be copied into)
         }
         VkImageCopy cp{};
         cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -2992,9 +3054,14 @@ void present() {
     VK(vkEndCommandBuffer(g->cmd));
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1, si.pCommandBuffers = &g->cmd;
-    si.signalSemaphoreCount = 1, si.pSignalSemaphores = &f.drawn;
-    VK(vkQueueSubmit(g->queue, 1, &si, VK_NULL_HANDLE));
+    if (show) si.signalSemaphoreCount = 1, si.pSignalSemaphores = &f.drawn;
+    VK(vkQueueSubmit(g->queue, 1, &si, show ? VK_NULL_HANDLE : f.fence));
     const double t1 = stamp();
+    if (!show) {   // (nothing for the window: in VR, where the headset is what is looked at)
+        beginFrame();
+        gStats.submit += t1 - t0, gStats.fence += stamp() - t1, ++gStats.frames;
+        return;
+    }
     if (g->showStale.exchange(false)) g->swapDirty = true;
     if (g->backColor && (g->extent.width != g->backColor->w || g->extent.height != g->backColor->h)) g->swapDirty = true;
     if (g->swapDirty || !g->swap) {
@@ -3013,6 +3080,7 @@ void present() {
     const double t3 = stamp();
     gStats.submit += t1 - t0, gStats.blit += t2 - t1, gStats.fence += t3 - t2, ++gStats.frames;
 }
+
 
 void shutdown() {
     if (!active()) return;

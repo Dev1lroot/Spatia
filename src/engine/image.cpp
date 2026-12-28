@@ -100,6 +100,20 @@ bool detectSlim(const Image& img) {
     return img.px(54 * s, 20 * s)[3] == 0 && img.px(55 * s, 31 * s)[3] == 0;
 }
 
+bool encodePng(const Image& img, std::vector<uint8_t>& out) {
+    out.clear();
+#ifdef SPATIA_STB_IMAGE
+    auto put = [](void* ctx, void* data, int size) {
+        auto* o = static_cast<std::vector<uint8_t>*>(ctx);
+        o->insert(o->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
+    };
+    return stbi_write_png_to_func(put, &out, img.w, img.h, 4, img.rgba.data(), img.w * 4) != 0 && !out.empty();
+#else
+    (void)img;
+    return false;
+#endif
+}
+
 bool encodeJpg(const Image& img, int quality, std::vector<uint8_t>& out) {
     out.clear();
 #ifdef SPATIA_STB_IMAGE

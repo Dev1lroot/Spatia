@@ -1,5 +1,6 @@
 #include "common/net.hpp"
 #include "engine/sockets.hpp"
+#include <algorithm>
 #include <cstring>
 
 namespace spatia {
@@ -70,6 +71,12 @@ void Connection::send(Msg type, const Writer& w) {
     std::memcpy(out_.data() + o, &len, 4);
     out_[o + 4] = uint8_t(type);
     out_.insert(out_.end(), w.buf.begin(), w.buf.end());
+}
+
+int Connection::release() {
+    const int fd = fd_;
+    fd_ = -1;
+    return fd;
 }
 
 bool Connection::flush() {
@@ -178,7 +185,39 @@ LanAnnouncer::~LanAnnouncer() {
     if (fd_ >= 0) sock::closeSocket(fd_);
 }
 
-void LanAnnouncer::announce(const std::string& motd, uint16_t port) {
+// "SPATIA2;port;protocol;players;most;password;world;name": the texts last, neither with a ';' of its own
+std::string lanMessage(const LanGame& g) {
+    auto text = [](std::string s) {
+        std::erase_if(s, [](char c) { return static_cast<unsigned char>(c) < 32 || c == 127 || c == ';'; });
+        return s.substr(0, 64);
+    };
+    return "SPATIA2;" + std::to_string(g.port) + ";" + std::to_string(g.protocol) + ";" + std::to_string(g.players) + ";" + std::to_string(g.most) + ";" +
+           (g.password ? "1" : "0") + ";" + text(g.world) + ";" + text(g.motd);
+}
+
+bool readLanMessage(const std::string& msg, LanGame& g) {
+    if (msg.size() > 256 || msg.rfind("SPATIA2;", 0) != 0) return false;
+    if (std::any_of(msg.begin(), msg.end(), [](char c) { return static_cast<unsigned char>(c) < 32 || c == 127; })) return false;
+    std::vector<std::string> f;
+    for (size_t at = 8;;) {
+        const size_t e = msg.find(';', at);
+        f.push_back(msg.substr(at, e == std::string::npos ? e : e - at));
+        if (e == std::string::npos) break;
+        at = e + 1;
+    }
+    if (f.size() != 7) return false;
+    uint32_t n[5];
+    for (size_t i = 0; i < 5; ++i) {
+        if (f[i].empty() || f[i].size() > 6 || !std::all_of(f[i].begin(), f[i].end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+        n[i] = uint32_t(std::stoul(f[i]));
+    }
+    if (n[0] == 0 || n[0] > 65535 || n[4] > 1) return false;
+    g.port = uint16_t(n[0]), g.protocol = n[1], g.players = n[2], g.most = n[3], g.password = n[4] == 1;
+    g.world = f[5].substr(0, 64), g.motd = f[6].substr(0, 64);
+    return true;
+}
+
+void LanAnnouncer::announce(const LanGame& g) {
     if (fd_ < 0) {
         sock::startup();
         fd_ = int(socket(AF_INET, SOCK_DGRAM, 0));
@@ -186,7 +225,7 @@ void LanAnnouncer::announce(const std::string& motd, uint16_t port) {
         int one = 1;
         setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
     }
-    std::string msg = "SPATIA1;" + std::to_string(port) + ";" + motd.substr(0, 64);
+    const std::string msg = lanMessage(g);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(LAN_DISCOVERY_PORT);
@@ -227,19 +266,14 @@ bool LanScanner::open() {
 
 void LanScanner::poll(std::vector<LanGame>& games, double now) {
     if (fd_ < 0) return;
-    char buf[256];
-    for (;;) {
+    char buf[512];
+    for (int left = 256; left > 0; --left) {   // (a flood of them: some now, some the next time)
         sockaddr_in from{};
         socklen_t len = sizeof(from);
         const auto n = recvfrom(fd_, buf, int(sizeof(buf) - 1), 0, (sockaddr*)&from, &len);
         if (n <= 0) break;
-        std::string msg(buf, size_t(n));
-        if (msg.rfind("SPATIA1;", 0) != 0) continue;
-        auto semi = msg.find(';', 8);
-        if (semi == std::string::npos) continue;
         LanGame g;
-        g.port = uint16_t(std::atoi(msg.substr(8, semi - 8).c_str()));
-        g.motd = msg.substr(semi + 1);
+        if (!readLanMessage(std::string(buf, size_t(n)), g)) continue;
         char ip[64];
         inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
         g.host = ip;
@@ -247,11 +281,12 @@ void LanScanner::poll(std::vector<LanGame>& games, double now) {
         bool found = false;
         for (auto& e : games)
             if (e.port == g.port && (e.host == g.host || e.motd == g.motd)) {
-                if (e.host == "127.0.0.1") e.host = g.host;   // prefer the real address
-                e.lastSeen = now;
+                const std::string host = g.host == "127.0.0.1" ? e.host : g.host;   // (the real address rather)
+                e = g;
+                e.host = host;
                 found = true;
             }
-        if (!found) games.push_back(g);
+        if (!found && games.size() < 64) games.push_back(g);
     }
     std::erase_if(games, [now](const LanGame& g) { return now - g.lastSeen > 5.0; });
 }

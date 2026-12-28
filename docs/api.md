@@ -75,7 +75,7 @@ Where the player is:
  "world": {"instance": "Davy's instance", "players": 3, "host": true, "joined": true}}
 ```
 
-`page` is `characters`, `play` (the Play menu) or `world`. `character` is there once one is chosen; `world` while in one.
+`page` is `characters` (the main menu) or `world`. `character` is there once one is chosen; `world` while in one.
 
 ### `GET /api/v1/avatar`
 

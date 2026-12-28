@@ -67,8 +67,12 @@ public:
     // after every beginFrame that returned true.
     bool beginFrame(bool& draw);
     void endFrame();
+    double period() const;   // (seconds a frame of the headset's lasts; 0: not known yet)
     Eye eyes[2];
-    vec3 headPos;                  // the head: between the eyes
+    vec3 headPos;                  // the head: between the eyes (its height: above the room's floor)
+    // the eyes' resolution, times what the headset asks for (0.5 .. 1.5): their images made again when it changes. Between frames
+    void setScale(float k);
+    int centred = 0;               // how many times the room was re-centred (each time: where you stand, anew)
     float headRot[4] = {0, 0, 0, 1};
     Hand hands[2];                 // left, right
     // the panel: its size in pixels (the window's at the start) and in the room (metres), its middle and its turn
@@ -83,7 +87,6 @@ public:
     bool panelHit(vec3 from, vec3 dir, float& x, float& y, float& dist) const;
     // a projection for an eye (OpenGL clip space); a turn (quaternion) as a matrix, and the way it looks
     static mat4 projection(const float fov[4], float nearPlane, float farPlane);
-    static bool flipY;   // (on Vulkan: the eyes drawn upside down, so they lie in the headset's images the right way up)
     static mat4 rotation(const float q[4]);
     static vec3 forward(const float q[4]);
     static vec3 rotate(const float q[4], vec3 v);
@@ -92,7 +95,9 @@ private:
     bool simStart(int panelW, int panelH);
     void simStop();
     unsigned simFbo_[2] = {}, simTex_[2] = {}, simDepth_[2] = {};
+    void simImages();
     bool simOn_ = false;
+    float scale_ = 1;
     GLFWwindow* window_ = nullptr;
     struct Impl;
     std::unique_ptr<Impl> impl_;

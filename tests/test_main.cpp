@@ -5,6 +5,8 @@
 #include "client/avatar_script.hpp"
 #include "client/lipsync.hpp"
 #include "client/session.hpp"
+#include "common/xr_runtimes.hpp"
+#include "common/avatar_stream.hpp"
 #include "common/model_lod.hpp"
 #include "common/model.hpp"
 #include "common/archive.hpp"
@@ -18,6 +20,11 @@
 #include "common/hand_joints.hpp"
 #include "common/ray_pick.hpp"
 #include "common/quick_ring.hpp"
+#include "common/world_extras.hpp"
+#include "common/ease.hpp"
+#include "common/edit_shape.hpp"
+#include "common/edit_snap.hpp"
+#include "common/stream_relay.hpp"
 #include "common/model_history.hpp"
 #include "common/primitives.hpp"
 #include "core/Solids.h"
@@ -34,6 +41,7 @@
 #include "engine/identity.hpp"
 #include "server/host.hpp"
 #include "server/physics.hpp"
+#include <miniz.h>
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
@@ -299,6 +307,13 @@ static void testFormaLook() {
     Model r;
     CHECK(loadForma({s.begin(), s.end()}, r, err));
     CHECK(r.materials.size() == 3 && !r.materials[0].pbr && r.materials[1].pbr && r.materials[2].pbr);
+    forma::ModelState lamps;   // (and as Animus draws them, whatever else is among them)
+    nlohmann::json jl = j;
+    for (const char* bad : {R"({"kind": "camera", "pos": [0, 0, 0]})", R"({"kind": "point", "pos": ["x"]})", R"({"kind": "point", "pos": [1, 2, 3], "enabled": false, "intensity": -4})", "7"})
+        jl["objects"].push_back(nlohmann::json::parse(bad));
+    const std::string sl = jl.dump();
+    CHECK(readFormaState({sl.begin(), sl.end()}, lamps, err) && lamps.objects.size() == 2 && lamps.objects[0].kind == forma::SceneObject::SpotLight);
+    CHECK(lamps.objects.size() == 2 && lamps.objects[0].pos.z == 3 && lamps.objects[0].intensity == 2 && !lamps.objects[1].enabled && lamps.objects[1].intensity == 0);
     CHECK(r.lights.size() == 1 && r.lights[0].kind == ModelLight::Spot && std::fabs(r.lights[0].softness - 0.7f) < 1e-6f);
     CHECK(r.sky.set && r.sky.sun && r.sky.azimuth == 90 && r.sky.altitude == 30);
     CHECK(r.sky.intensity == 10 && std::fabs(r.sky.sky[2] - 0.3f) < 1e-6f && r.sky.ground[2] == 1);   // (capped)
@@ -871,16 +886,42 @@ static void testAvatarHeights() {
     Session sa, sb;
     CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
     CHECK(pump(host, {&sa, &sb}, [&] { return sa.state() == Session::State::Joined && sb.state() == Session::State::Joined && sa.myHeightCm > 0; }));
-    ModelStats ds;
-    CHECK(modelStats(defaultAvatarForma(), ds, err));
-    const float made = std::clamp(ds.size.y * 100, 100.0f, 200.0f);
+    // (as tall as it stands, though the built-in one is a head and two hands in the air)
+    const float made = loadDefaultAvatar("").stats.size.y * 100;
+    CHECK(made > 150 && made < 190 && loadDefaultAvatar("/nowhere").stats.size.y * 100 == made);
     CHECK(std::fabs(sa.myHeightCm - made) < 0.5f);
+    {   // the one the game ships: a whole body, its mouth and blink, its colour and what it wears; light enough for everyone
+        std::vector<uint8_t> pack;
+        Model robot;
+        CHECK(packModelFile("assets/avatars/default/default.glb", pack, err) && loadModel(pack, robot, err));
+        int mouths = 0;
+        for (int v = 1; v < VISEME_COUNT; ++v) mouths += robot.avatar.visemes[v] >= 0;
+        CHECK(mouths == 14 && robot.avatar.blink >= 0 && robot.stats.triangles < 16000 && robot.stats.size.y > 1.5f && robot.stats.size.y < 1.75f);
+        CHECK(robot.avatar.sliders.size() == 1 && robot.avatar.sliders[0].hue.size() == 2);
+        for (const char* b : {"Hips", "Head", "LeftEye", "LeftHand", "RightLittleDistal", "LeftToes"}) CHECK(robot.bone(b) >= 0);
+        int worn = 0;
+        for (const AvatarToggle& t : robot.avatar.toggles) worn += t.on && t.parts.size() == 1;
+        CHECK(worn == 2);
+    }
     sa.setHeight(250);
     CHECK(pump(host, {&sa, &sb}, [&] {
         for (auto& [id, p] : sb.peers)
             if (p.name == "A" && std::fabs(p.heightCm - 200) < 0.01f) return std::fabs(sa.myHeightCm - 200) < 0.01f;
         return false;
     }));
+    // nobody hides by being a speck, whatever their game asks: the host holds them to its smallest, for everyone
+    for (float cm : {0.00001f, 1.0f, 99.0f}) {
+        sa.setHeight(cm);
+        CHECK(pump(host, {&sa, &sb}, [&] {
+            for (auto& [id, p] : sb.peers)
+                if (p.name == "A" && std::fabs(p.heightCm - 100) < 0.01f) return std::fabs(sa.myHeightCm - 100) < 0.01f;
+            return false;
+        }));
+        sa.setHeight(180);
+        CHECK(pump(host, {&sa, &sb}, [&] { return std::fabs(sa.myHeightCm - 180) < 0.01f; }));
+    }
+    sa.setHeight(std::nanf("")), sa.setHeight(170);   // (not a height: nothing changes)
+    CHECK(pump(host, {&sa, &sb}, [&] { return std::fabs(sa.myHeightCm - 170) < 0.01f; }));
     Policy lower = host.policy();
     lower.maxAvatarCm = 150;
     host.setPolicy(lower);
@@ -2433,36 +2474,937 @@ static void testQuickRing() {
     std::printf("[ ok ] quick ring\n");
 }
 
-int main() {
-    testQuickRing();
-    testEditor();
-    testAbilities();
-    testPhysics();
-    testPhysicsSession();
-    testRayPick();
-    testCollisionAndSpawns();
-    testFreshClientGetsAssets();
-    testSigning();
-    testHostileJson();
-    testHandJoints();
-    testApi();
-    testOsc();
-    testScreenAddress();
-    testCharacters();
-    testLevelChange();
-    testAvatarHeights();
-    testPackaging();
-    testWorldSession();
-    testPropSession();
-    testPens();
-    testMadeProps();
-    testLipsync();
-    testModels();
-    testFormaLook();
-    testFormaMasks();
-    testFormaMaterials();
-    testPolicy();
-    testSessions();
+static void testWallPaint() {
+    // paint on a wall: each point with the wall's normal, kept one long; a line never both in the air and on a wall;
+    // rubbed out from as far off as it is painted; a world's own pens: their paint stays when its painter goes, and is
+    // there for whoever comes after
+    const std::string dir = (fs::temp_directory_path() / ("spatia-wall-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err), c = characters::create("C", err);
+    CHECK(a && b && c);
+    if (!a || !b || !c) return;
+    Files f;
+    f["level.forma"] = defaultAvatarForma();
+    const std::string wj = R"({"level": "level.forma", "screens": [{"position": [0, 6, 3], "width": 6, "height": 3.4, "url": "https://www.youtube.com"}],
+                              "pens": [{"position": [1, 2, 1]}, {"position": [1.2, 2, 1], "turn": 90}]})";
+    f["world.json"] = std::vector<uint8_t>(wj.begin(), wj.end());
+    const std::string world = dir + "/class.world";
+    CHECK(writeFileBytes(world, writeZip(f)));
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false, cfg.level = world, cfg.defaults.browsers = false;
+    Host host;
+    host.bansFile = dir + "/bans.json";
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb, sc;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props.size() == 2 && sb.props.size() == 2 && sa.screens.size() == 1 && sb.screens.size() == 1; }));
+    if (sa.props.empty() || sa.screens.empty()) return;
+    const Screen& s0 = sa.screens.begin()->second;
+    CHECK(s0.owner == 0 && s0.pinned && s0.shared && std::fabs(s0.w - 6) < 1e-4f && std::fabs(s0.xf.pos.z + 6) < 1e-4f && std::fabs(s0.xf.pos.y - 3) < 1e-4f);
+    const uint32_t pen = sa.props.begin()->first;
+    const Transform at = sa.props.begin()->second.xf;
+    CHECK(sa.props.begin()->second.owner == 0);
+    sa.moveProp(pen, at, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.props[pen].holder == sa.myId; }));
+    const V3 p0{at.pos.x, at.pos.y, at.pos.z - 2}, p1{at.pos.x + 0.1f, at.pos.y, at.pos.z - 2};
+    sa.drawStroke(pen, 1, 0xffffffffu, 0.02f, {p0, p1}, {{0, 0, 3}, {0, 0, 0.5f}});
+    sa.drawStroke(pen, 1, 0xffffffffu, 0.02f, {p0});                    // (the same line in the air: not taken)
+    sa.drawStroke(pen, 2, 0xffffffffu, 0.02f, {p0}, {{0, 0, 0}});        // (no way out of the wall: nothing)
+    sa.drawStroke(pen, 3, 0xff0000ffu, 0.02f, {p1}, {{0, 1, 0}});
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() >= 2; }));
+    pump(host, {&sa, &sb}, [] { return false; }, 0.2);
+    uint32_t first = 0, red = 0;
+    for (const auto& [id, s] : sb.strokes) {
+        CHECK(s.wall && s.normals.size() == s.pts.size());
+        if (s.key == 1) {
+            first = id;
+            CHECK(s.pts.size() == 2 && std::fabs(s.normals[0].z - 1) < 1e-5f && std::fabs(s.normals[1].z - 1) < 1e-5f);
+        }
+        if (s.key == 3) red = id;
+    }
+    CHECK(first && red && sb.strokes.size() == 2);
+    sa.eraseStrokes(pen, {red}, false);   // (2 m from the pen: a wall's)
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.strokes.size() == 1 && sb.strokes.count(first); }));
+    sa.close();
+    CHECK(pump(host, {&sb}, [&] { return sb.peers.empty(); }));
+    CHECK(pump(host, {&sb}, [&] { return sb.strokes.count(first) && sb.strokes[first].pts.size() == 2 && sb.strokes[first].author == 0; }));
+    CHECK(sc.connect("127.0.0.1", host.port(), "C", c->keyPath(), "", err));
+    CHECK(pump(host, {&sb, &sc}, [&] { return sc.strokes.count(first) && sc.strokes[first].wall && sc.props.size() == 2; }));
+    // another world: this one's things go with it
+    CHECK(host.setLevel("", err));
+    CHECK(pump(host, {&sb, &sc}, [&] { return sc.props.empty() && sc.screens.empty() && sc.strokes.empty() && host.strokeCount() == 0; }));
+    host.stop();
+    // what a package may say of them: checked
+    auto errorsOf = [](const std::string& j) {
+        WorldExtras ex;
+        std::vector<std::string> e;
+        readWorldExtrasJson(j, ex, e);
+        return e.size() * 100 + ex.screens.size() * 10 + ex.pens.size();
+    };
+    CHECK(errorsOf(wj) == 12);
+    CHECK(errorsOf(R"({"screens": [{"position": [0, 0, 0], "url": "host://22/"}]})") == 100);   // (never the host's own computer)
+    CHECK(errorsOf(R"({"screens": [{"position": [0, 0, 0], "url": "file:///etc/passwd"}, 7, {}, {"position": [0, 0, 1e30]}]})") == 400);
+    CHECK(errorsOf(R"({"screens": {"a": 1}, "pens": [{"position": ["x", 0, 0]}, {"position": [1, 2, 3], "turn": "left"}]})") == 300);
+    CHECK(errorsOf(R"({"screens": [{"position": [0, 0, 0], "width": 90, "locked": 1}]})") == 100);
+    PackReport rep;
+    f["world.json"] = [] { const std::string j = R"({"level": "level.forma", "screens": [{"position": [0, 0]}]})"; return std::vector<uint8_t>(j.begin(), j.end()); }();
+    rep = checkPackage(writeZip(f));
+    CHECK(!rep.ok());
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] paint on walls, a world's own screens and pens\n");
+}
+
+static void testStreams() {
+    // a page on the host's localhost, seen by a player through the session's port alone: only one in the session, only a
+    // port a screen shows, only the admin puts one up
+    {
+        uint16_t port = 0;
+        std::string path;
+        CHECK(parseStreamUrl("host://8080/a?b", port, path) && port == 8080 && path == "/a?b");
+        CHECK(parseStreamUrl("host://80", port, path) && path == "/");
+        for (const char* bad : {"host://", "host://0/", "host://65536/", "host://99999999999/", "host://8080evil/", "host://a:80/", "http://8080/"}) CHECK(!isStreamUrl(bad));
+        CHECK(localToStreamUrl("localhost:8080/x") == "host://8080/x" && localToStreamUrl("http://127.0.0.1:81") == "host://81");
+        CHECK(localToStreamUrl("localhost") == "host://80" && localToStreamUrl("localhost.example.org:80").empty() && localToStreamUrl("example.org").empty());
+    }
+    const std::string dir = (fs::temp_directory_path() / ("spatia-stream-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    CHECK(a && b);
+    if (!a || !b) return;
+    // the host's own page: 3 MB of it, to each who asks (and one more server, never shown)
+    ApiServer page, secret;
+    const std::string big(3u << 20, 'x'), tok = "0123456789abcdef0123456789abcdef";
+    CHECK(page.start(0, false, tok, err) && secret.start(0, false, tok, err));
+    auto serve = [&](ApiServer& s) {
+        s.serve([&](const ApiRequest&) {
+            ApiResponse r;
+            r.body = big;
+            return r;
+        });
+    };
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false, cfg.defaults.browsers = true;
+    Host host;
+    host.bansFile = dir + "/bans.json";
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err) && sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    host.setAdmin(sa.myUuid);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.peers.size() == 1 && sb.peers.size() == 1; }));
+    const std::string url = "host://" + std::to_string(page.port()) + "/film?token=" + tok;
+    Screen s;
+    s.kind = ScreenKind::Browser, s.url = url;
+    sb.placeScreen(s);   // (not the admin: turned down)
+    pump(host, {&sa, &sb}, [] { return false; }, 0.2);
+    CHECK(host.screens().empty() && !host.streamPort(page.port()));
+    // before any screen shows it, its door leads nowhere
+    std::atomic<bool> stop{false};
+    std::string got;
+    auto fetch = [&](const std::string& address, bool& done) {
+        const size_t c = address.rfind(':'), sl = address.find('/', c);
+        const uint16_t port = uint16_t(std::atoi(address.substr(c + 1, sl - c - 1).c_str()));
+        got = httpCall(port, "GET " + address.substr(sl) + " HTTP/1.1\r\nHost: x\r\n\r\n");
+        done = true;
+    };
+    auto viaDoor = [&](const std::string& u) {
+        const std::string address = sb.streamAddress(u);
+        CHECK(address.rfind("http://127.0.0.1:", 0) == 0);
+        std::atomic<bool> over{false};
+        got.clear();
+        std::thread t([&] {
+            bool d = false;
+            fetch(address, d);
+            over = true;
+        });
+        pump(host, {&sa, &sb}, [&] { return serve(page), serve(secret), over.load(); }, 8);
+        t.join();
+        return got;
+    };
+    CHECK(viaDoor(url).empty());
+    sa.placeScreen(s);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.screens.size() == 1 && sb.screens.begin()->second.url == url; }));
+    CHECK(host.streamPort(page.port()) && !host.streamPort(secret.port()));
+    const std::string whole = viaDoor(url);
+    CHECK(whole.rfind("HTTP/1.1 200", 0) == 0 && whole.size() > big.size() && whole.substr(whole.size() - big.size()) == big);
+    CHECK(viaDoor("host://" + std::to_string(secret.port()) + "/film?token=" + tok).empty());   // (a port no screen shows)
+    // someone else can't take the screen to another of the host's ports (to a site, they can)
+    Screen other = sb.screens.begin()->second;
+    const uint32_t id = other.id;
+    other.url = "host://" + std::to_string(secret.port()) + "/";
+    sb.updateScreen(other);
+    pump(host, {&sa, &sb}, [] { return false; }, 0.2);
+    CHECK(host.screens()[0].url == url && sb.screens[id].url == url);
+    // no token, no door
+    {
+        StreamDoor door(htonl(INADDR_LOOPBACK), host.port(), page.port(), std::vector<uint8_t>(32, 7));
+        std::atomic<bool> over{false};
+        std::string r;
+        std::thread t([&] { r = httpCall(door.port(), "GET /film?token=" + tok + " HTTP/1.1\r\n\r\n"), over = true; });
+        pump(host, {&sa, &sb}, [&] { return serve(page), over.load(); }, 8);
+        t.join();
+        CHECK(r.empty());
+    }
+    // the screen shows a site again: the port is closed to them
+    CHECK(host.setScreenUrl(id, "https://www.youtube.com"));
+    CHECK(!host.streamPort(page.port()) && viaDoor(url).empty());
+    CHECK(pump(host, {&sa, &sb}, [&] { return host.streamCount() == 0; }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("[ ok ] streams from the host's computer\n");
+}
+
+// protected avatars: the host and the disk never have them in the clear, only those given the key see them
+static void testAvatarSeal() {
+    using namespace seal;
+    const std::vector<uint8_t> av = defaultAvatarForma();
+    Identity owner, other;
+    CHECK(owner.generate() && other.generate());
+    {   // sealed: opens with its key as its owner's, and in no other way
+        const Key k = newKey(), k2 = newKey();
+        std::vector<uint8_t> s = close(av, k, owner.publicKey()), out;
+        CHECK(isSealed(s) && !isSealed(av) && s.size() == av.size() + OVERHEAD);
+        CHECK(std::search(s.begin(), s.end(), av.begin(), av.begin() + 16) == s.end());
+        CHECK(open(s, k, owner.publicKey(), out) && out == av);
+        CHECK(!open(s, k2, owner.publicKey(), out) && out.empty());
+        CHECK(!open(s, k, other.publicKey(), out));
+        for (size_t at : {size_t(9), size_t(33), s.size() - 1}) {
+            std::vector<uint8_t> bad = s;
+            bad[at] ^= 1;
+            CHECK(!open(bad, k, owner.publicKey(), out));
+        }
+        s.resize(20);
+        CHECK(!open(s, k, owner.publicKey(), out));
+        // its key, wrapped for one player: not for another, nor for another avatar, nor from someone else
+        BoxKey a, b, c;
+        a.make(), b.make(), c.make();
+        const std::string h(64, 'a'), h2(64, 'b');
+        const std::vector<uint8_t> w = wrap(k, h, a, b.pub);
+        Key got{};
+        CHECK(w.size() == WRAPPED && unwrap(w, h, a.pub, b, got) && got == k);
+        CHECK(!unwrap(w, h, a.pub, c, got) && !unwrap(w, h2, a.pub, b, got) && !unwrap(w, h, c.pub, b, got));
+        CHECK(wrap(k, h, a, PublicKey{}).empty());   // (a public key no secret comes of)
+    }
+    const std::string dir = (fs::temp_directory_path() / ("spatia-seal-" + toHex(randomBytes(8).data(), 8))).string();
+    fs::create_directories(dir);
+    std::string err;
+    HostConfig cfg;
+    cfg.defaults = Abilities::unlimited();
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    host.bansFile = dir + "/bans.json";
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    // an avatar no other test has had: were it written to the asset cache, it would be found there
+    std::vector<uint8_t> mine = av;
+    for (uint8_t x : randomBytes(16)) mine.push_back(x % 2 ? ' ' : '\n');
+    const std::string plain = sha256Hex(mine);
+    Session a, b, c;
+    std::string friendUuid;
+    a.mayShow = [&](const std::string& u) { return u == friendUuid; };
+    CHECK(a.connect("127.0.0.1", host.port(), "Fox", dir + "/a.pem", "", err));
+    CHECK(b.connect("127.0.0.1", host.port(), "Davy", dir + "/b.pem", "", err));
+    CHECK(c.connect("127.0.0.1", host.port(), "Otter", dir + "/c.pem", "", err));
+    friendUuid = b.myUuid;
+    a.offerAvatar(mine, true);
+    const std::string first = a.myAvatarHash;
+    auto of = [&](Session& s) -> const Session::Peer& { return s.peers[a.myId]; };
+    CHECK(pump(host, {&a, &b, &c}, [&] { return a.myId && b.peers.count(a.myId) && c.peers.count(a.myId) && !b.avatarKey(of(b)).empty() && of(c).avatarSealed; }));
+    std::vector<uint8_t> got;
+    CHECK(b.avatarBytes(of(b), got) && got == mine && of(b).avatarStats.triangles == 72);
+    pump(host, {&a, &b, &c}, [] { return false; }, 0.2);
+    CHECK(c.avatarKey(of(c)).empty() && !c.avatarBytes(of(c), got) && c.avatarProgress(of(c)) == 1);   // (not chosen: the default)
+    CHECK(first != plain && of(b).avatarHash == first);
+    CHECK(!assets::has(plain) && !assets::has(first));   // (not on the disk, in the clear or sealed)
+    for (const auto& pi : host.peers())
+        if (pi.id == a.myId) CHECK(pi.sealed && pi.avatar.triangles == 0 && pi.avatar.bytes == mine.size() && pi.avatar.size.y > 0.1f);
+    // the host's limits: what it couldn't count, each player does
+    Policy pol = host.policy();
+    pol.maxAvatarTriangles = 10;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&a, &b, &c}, [&] { return b.avatarKey(of(b)).empty(); }));
+    pol.maxAvatarTriangles = 1000;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&a, &b, &c}, [&] { return !b.avatarKey(of(b)).empty(); }));
+    // Fox chooses the other one: a new key, and the first no longer sees it
+    friendUuid = c.myUuid;
+    a.offerAvatar(mine, true);
+    CHECK(a.myAvatarHash != first);
+    CHECK(pump(host, {&a, &b, &c}, [&] { return !c.avatarKey(of(c)).empty() && of(b).avatarHash == a.myAvatarHash; }));
+    CHECK(b.avatarKey(of(b)).empty() && !b.avatarBytes(of(b), got) && c.avatarBytes(of(c), got) && got == mine);
+    // allowed later: the key alone is enough
+    a.mayShow = nullptr;
+    a.shareAvatar();
+    CHECK(pump(host, {&a, &b, &c}, [&] { return !b.avatarKey(of(b)).empty(); }));
+    // someone who joins now sees it too
+    Session d;
+    CHECK(d.connect("127.0.0.1", host.port(), "Heron", dir + "/d.pem", "", err));
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return d.peers.count(a.myId) && !d.avatarKey(of(d)).empty(); }));
+    // those who don't get it: its stream, sealed, by way of the host (who has no key to it)
+    friendUuid = b.myUuid;
+    a.mayShow = [&](const std::string& u) { return u == friendUuid; };
+    a.offerAvatar(mine, true, true);
+    std::vector<uint8_t> heard;
+    uint32_t heardFrom = 0, askedBy = 0;
+    c.onStream = [&](uint32_t from, std::vector<uint8_t>&& s) { heardFrom = from, heard = std::move(s); };
+    bool wrong = false;
+    b.onStream = [&](uint32_t, std::vector<uint8_t>&&) { wrong = true; };
+    a.onStreamAsk = [&](uint32_t from) { askedBy = from; };
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return !b.avatarKey(of(b)).empty() && of(c).streams && of(d).streams && of(c).avatarHash == a.myAvatarHash; }));
+    CHECK(!of(b).streams && c.avatarKey(of(c)).empty() && a.peers[c.myId].seesStream && !a.peers[c.myId].seesMine && a.peers[b.myId].seesMine);
+    const std::vector<uint8_t> said = {1, 2, 3, 4};
+    CHECK(a.sendStream({c.myId, b.myId}, seal::close(said, a.myStreamKey(), a.myKey()), false));
+    c.askStream(a.myId);
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return !heard.empty() && askedBy == c.myId; }));
+    CHECK(heardFrom == a.myId && !wrong && seal::open(heard, of(c).streamKey, of(c).key, got) && got == said);
+    // a host that takes no protected avatars: the default shows, and the model is never sent in the clear instead
+    pol.protectedAvatars = false;
+    host.setPolicy(pol);
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return !a.avatarProblem.empty() && of(b).avatarHash.empty(); }));
+    CHECK(!b.policy.protectedAvatars && !assets::has(plain));
+    a.offerAvatar(mine, true);
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return !a.avatarProblem.empty(); }) && of(b).avatarHash.empty());
+    heard.clear();   // (and what it refused doesn't come as a stream instead)
+    a.sendStream({c.myId}, seal::close(said, a.myStreamKey(), a.myKey()), false);
+    CHECK(!pump(host, {&a, &b, &c, &d}, [&] { return !heard.empty(); }, 0.3));
+    // protection off: as before, a file for everyone
+    a.offerAvatar(mine);
+    CHECK(pump(host, {&a, &b, &c, &d}, [&] { return of(b).avatarHash == plain && !of(b).avatarSealed; }));
+    CHECK(assets::has(plain));
+    fs::remove(assets::path(plain));
+    host.stop();
+    fs::remove_all(dir);
+    std::printf("[ ok ] protected avatars\n");
+}
+
+// streamed avatars: only what a viewer can see is given, it comes out as it went in, and nothing broken gets through
+static void testAvatarStream() {
+    using namespace stream;
+    auto m = std::make_shared<Model>();
+    m->materials.resize(2);
+    m->morphs = {"SecretSmile"};
+    auto ball = [&](float r, int mat, int bone) {   // (a ball: 48 x 24)
+        ModelBatch b;
+        b.material = mat;
+        for (int y = 0; y <= 24; ++y)
+            for (int x = 0; x <= 48; ++x) {
+                const float a = float(x % 48) * 6.2831853f / 48, e = float(y) * 3.1415927f / 24;
+                ModelVertex v;
+                v.normal[0] = std::sin(e) * std::cos(a), v.normal[1] = std::cos(e), v.normal[2] = std::sin(e) * std::sin(a);
+                if (y == 0 || y == 24) v.normal[0] = v.normal[2] = 0;
+                for (int k = 0; k < 3; ++k) v.pos[k] = v.normal[k] * r + (k == 1 ? 1.0f : 0.0f);
+                v.uv[0] = float(x) / 48, v.uv[1] = float(y) / 24;
+                v.bone[0] = uint16_t(bone), v.weight[0] = 1;
+                b.verts.push_back(v);
+            }
+        for (uint32_t y = 0; y < 24; ++y)
+            for (uint32_t x = 0; x < 48; ++x) {
+                const uint32_t i = y * 49 + x;
+                for (uint32_t q : {i, i + 49, i + 1, i + 1, i + 49, i + 50}) b.indices.push_back(q);
+            }
+        ModelMorphDelta d;
+        d.morph = 0, d.delta.assign(b.verts.size() * 3, 0.0f);
+        for (size_t i = 0; i < b.verts.size(); ++i) d.delta[i * 3 + 1] = 0.05f;
+        b.morphs.push_back(d);
+        m->batches.push_back(b);
+    };
+    ball(0.5f, 0, 0), ball(0.45f, 1, 0);   // (a coat, and the body under it)
+    Surface sf;
+    std::string err;
+    CHECK(sf.make(m, 7, nullptr, nullptr, nullptr, err) && err.empty());
+    const size_t each = sf.triangles() / 2;
+    std::vector<mat4> bones = {mat4::translate({2, 0, 3}) * mat4::rotateY(0.7f)};
+    const Stand st{{2, 0, 3}, 0.7f};
+    std::vector<vec3> pts = sf.pose(bones, {0.0f}, mat4());
+    const vec3 mid(2, 1, 3);
+    auto eyeAt = [&](float a, float d) { return mid + vec3(std::sin(a) * d, 0.3f, std::cos(a) * d); };
+    // the body under the coat is never given, whatever way it is looked at; the far side isn't either
+    std::vector<uint8_t> ever(sf.triangles(), 0);
+    for (int k = 0; k < 16; ++k) {
+        const std::vector<uint8_t> see = sf.seenRound(pts, eyeAt(float(k) * 0.3927f, 2), 0.35f);
+        size_t coat = 0, body = 0;
+        for (size_t i = 0; i < see.size(); ++i) (i < each ? coat : body) += see[i], ever[i] |= see[i];
+        CHECK(body == 0 && coat > each / 3 && coat < each * 4 / 5);
+    }
+    // nothing they see is missing, as they walk round it at 2 m/s and all comes a fifth of a second late
+    size_t holes = 0, shown = 0;
+    std::vector<uint8_t> have = sf.seenRound(pts, eyeAt(0, 2), 0.35f);
+    for (int k = 0; k < 60; ++k) {
+        const float a = float(k) * 0.05f;   // (1 radian a second at 2 m: 20 steps a second)
+        const std::vector<uint8_t> need = sf.seenRound(pts, eyeAt(a, 2), 0.175f);
+        const std::vector<uint8_t> now = sf.seen(pts, {eyeAt(a + 0.2f, 2)});
+        for (size_t i = 0; i < now.size(); ++i) shown += now[i], holes += now[i] && !have[i];
+        size_t miss = 0, all = 0;
+        for (size_t i = 0; i < need.size(); ++i) all += need[i], miss += need[i] && !have[i];
+        if (miss * 100 > all) have = sf.seenRound(pts, eyeAt(a, 2), 0.35f);
+    }
+    CHECK(double(holes) / double(shown) < 0.01);
+    std::printf("       late by 0.2 s, walking round: %.2f %% of what shows is missing\n", 100.0 * double(holes) / double(shown));
+    // to a viewer and back: the look in pieces, faces, a whole frame, then what moved
+    Skin sk;
+    std::vector<uint8_t> look;
+    for (size_t at = 0; at < sf.look.size(); at += LOOK_PIECE) {
+        Piece p;
+        CHECK(readPiece(sf.piece(at), p) && p.offset == look.size() && p.total == sf.look.size());
+        look.insert(look.end(), p.data.begin(), p.data.end());
+    }
+    CHECK(sk.readLook(look, 7) && sk.materials.size() == 3);
+    Surface::Viewer v;
+    const std::vector<uint8_t> see = sf.seenRound(pts, eyeAt(0.4f, 2), 0.35f);
+    const std::vector<uint8_t> pt = sf.patch(see, v, 0.0005f), f0 = sf.frame(pts, st, 1.5, v, false);
+    double at = 0;
+    CHECK(sk.pose(f0, at) == Skin::Lost);
+    CHECK(sk.readPatch(pt) && sk.model.stats.triangles == uint32_t(std::count(see.begin(), see.end(), 1)));
+    CHECK(sk.pose(f0, at) == Skin::Moved && at == 1.5 && sk.points == v.order.size() && sk.points < sf.points() / 2);
+    auto off = [&] {   // (how far any corner is from where it was)
+        float most = 0;
+        for (size_t b = 0; b < sk.model.batches.size(); ++b)
+            for (size_t i = 0; i < sk.pointOf[b].size(); ++i) {
+                const float* p = sk.model.batches[b].verts[i].pos;
+                most = std::max(most, length(standMat(sk.stand).transformPoint({p[0], p[1], p[2]}) - pts[v.order[sk.pointOf[b][i]]]));
+            }
+        return most;
+    };
+    CHECK(off() < 0.001f);
+    pts = sf.pose(bones, {1.0f}, mat4());   // (a face pulled: only where its points are is sent)
+    const std::vector<uint8_t> f1 = sf.frame(pts, st, 1.6, v, false);
+    CHECK(sk.pose(f1, at) == Skin::Moved && off() < 0.001f && f1.size() < f0.size() / 4);
+    CHECK(sk.pose(f1, at) == Skin::Lost);   // (not twice; one missed: asked for)
+    const std::vector<uint8_t> f2 = sf.frame(pts, st, 1.7, v, true);
+    CHECK(sk.pose(f2, at) == Skin::Moved && off() < 0.001f);
+    // the same faces given again: other numbers in another order
+    Surface::Viewer v2;
+    const std::vector<uint8_t> pt2 = sf.patch(see, v2, 0.0005f);
+    size_t alike = 0;
+    for (size_t i = 0; i < v.order.size(); ++i) alike += v.order[i] == v2.order[i];
+    CHECK(v2.patch != v.patch && v2.order.size() == v.order.size() && alike < v.order.size() / 20);
+    for (const std::vector<uint8_t>* b : std::initializer_list<const std::vector<uint8_t>*>{&look, &pt, &f0, &f1}) CHECK(std::search(b->begin(), b->end(), m->morphs[0].begin(), m->morphs[0].end()) == b->end());
+    // pictures
+    Picture p, q;
+    p.at = 2, p.middle = mid, p.eye = eyeAt(0, 2), p.half = 0.8f;
+    p.img.w = p.img.h = 96, p.img.rgba.assign(96 * 96 * 4, 0);
+    for (int y = 20; y < 70; ++y)
+        for (int x = 30; x < 60; ++x) p.img.px(x, y)[0] = 200, p.img.px(x, y)[3] = 255;
+    const std::vector<uint8_t> pic = packPicture(p, 80);
+    CHECK(readPicture(pic, q) && q.img.w == 96 && q.img.px(40, 40)[3] == 255 && q.img.px(5, 5)[3] == 0 && std::abs(q.img.px(45, 45)[0] - 200) < 12);
+    // broken on the way, or made to break us: refused or harmless, never out of bounds (the sanitizers watch)
+    std::srand(5);
+    for (int n = 0; n < 3000; ++n) {
+        std::vector<uint8_t> b = n % 5 == 0 ? pic : n % 5 == 1 ? look : n % 5 == 2 ? pt : n % 5 == 3 ? f0 : f1;
+        for (int k = 0; k < 1 + n % 4; ++k) b[size_t(std::rand()) % b.size()] = uint8_t(std::rand());
+        if (n % 7 == 0) b.resize(size_t(std::rand()) % b.size());
+        Skin x = sk;
+        Piece pc;
+        readPicture(b, q), x.readLook(b, 7), x.readPatch(b), x.pose(b, at), readPiece(b, pc);
+    }
+    for (int n = 0; n < 3000; ++n) {   // (and what is inside, packed as it should be)
+        Reader r(pt);
+        r.u8(), r.u32(), r.u32();
+        std::vector<uint8_t> in = r.bytes(1000 * 1024), raw;
+        uint32_t size = 0;
+        std::memcpy(&size, in.data(), 4);
+        raw.resize(size);
+        mz_ulong got = size;
+        if (n == 0) CHECK(mz_uncompress(raw.data(), &got, in.data() + 4, mz_ulong(in.size() - 4)) == 0);
+        else mz_uncompress(raw.data(), &got, in.data() + 4, mz_ulong(in.size() - 4));
+        for (int k = 0; k < 1 + n % 3; ++k) raw[n % 2 ? size_t(std::rand()) % 12 : size_t(std::rand()) % raw.size()] = uint8_t(std::rand());
+        std::vector<uint8_t> z(mz_compressBound(size));
+        mz_ulong zn = mz_ulong(z.size());
+        mz_compress2(z.data(), &zn, raw.data(), size, 1);
+        z.resize(zn);
+        Writer w;
+        w.u8(PATCH), w.u32(7), w.u32(9), w.u32(uint32_t(z.size() + 4)), w.u32(size), w.fixed(z.data(), z.size());
+        Skin x = sk;
+        if (x.readPatch(w.buf))
+            for (size_t b = 0; b < x.model.batches.size(); ++b) {
+                for (uint32_t i : x.model.batches[b].indices) CHECK(i < x.model.batches[b].verts.size());
+                for (uint32_t i : x.pointOf[b]) CHECK(i < x.points);
+            }
+    }
+    std::printf("[ ok ] streamed avatars\n");
+}
+
+static void testLan() {
+    // what a game on the network says of itself, there and back; and what isn't one
+    LanGame g, r;
+    g.motd = "Fox's; room\n", g.world = "classroom", g.port = 27770, g.protocol = PROTOCOL_VERSION, g.players = 3, g.most = 16, g.password = true;
+    CHECK(readLanMessage(lanMessage(g), r));
+    CHECK(r.motd == "Fox's room" && r.world == "classroom" && r.port == 27770 && r.protocol == PROTOCOL_VERSION && r.players == 3 && r.most == 16 && r.password);
+    g.motd.assign(5000, 'x');
+    CHECK(readLanMessage(lanMessage(g), r) && r.motd.size() == 64);
+    for (const char* bad : {"", "SPATIA1;27770;x", "SPATIA2;", "SPATIA2;0;16;1;16;0;w;n", "SPATIA2;70000;16;1;16;0;w;n", "SPATIA2;27770;16;1;16;2;w;n", "SPATIA2;-1;16;1;16;0;w;n",
+                            "SPATIA2;27770;16;99999999999;16;0;w;n", "SPATIA2;27770;16;1;16;0;w", "SPATIA2;27770;16;1;16;0;w;n;more", "SPATIA2;27770;16;1;16;0;w\x1b;n"})
+        CHECK(!readLanMessage(bad, r));
+    // two hosts on one computer: a port taken is an error, or the next one where that is allowed (the game's instances)
+    Host a, b;
+    HostConfig cfg;
+    std::string err;
+    cfg.port = 0, cfg.lan = false;
+    CHECK(a.start(cfg, err, "127.0.0.1"));
+    cfg.port = a.port();
+    CHECK(!b.start(cfg, err, "127.0.0.1") && !err.empty());
+    cfg.portMayMove = true;
+    CHECK(b.start(cfg, err, "127.0.0.1") && b.port() > a.port() && b.port() <= a.port() + 20);
+    std::printf("[ ok ] games on the network\n");
+}
+
+// the editor's shapes: holes cut by pushing a face through, as in Forma
+static void testEditShape() {
+    using namespace animus;
+    auto box = [](double x, double y, double z) {
+        Mesh m;
+        m.drawPolyline({{0, 0, 0}, {x, 0, 0}, {x, y, 0}, {0, y, 0}}, true);
+        for (Id f = 0; f < Id(m.faces.size()); ++f)
+            if (m.faces[size_t(f)].alive) { m.pushPull(f, m.faces[size_t(f)].normal.z > 0 ? z : -z); break; }
+        return m;
+    };
+    auto faceAt = [](const Mesh& m, Vec3 p, Vec3 n) {
+        for (Id f = 0; f < Id(m.faces.size()); ++f)
+            if (m.faces[size_t(f)].alive && m.faces[size_t(f)].normal.dot(n) > 0.999 && std::fabs(m.facePlane(f).distance(p)) < 1e-6 && m.pointInFace(f, p, false)) return f;
+        return kNone;
+    };
+    auto ring = [](Vec3 c, double r, int n, bool upright) {
+        std::vector<Vec3> p;
+        for (int i = 0; i < n; ++i) {
+            const double a = 2 * 3.14159265358979 * i / n;
+            p.push_back(upright ? c + Vec3(r * std::cos(a), 0, r * std::sin(a)) : c + Vec3(r * std::cos(a), r * std::sin(a), 0));
+        }
+        return p;
+    };
+    Mesh b = box(1, 1, 0.2);
+    CHECK(isSolid(b) && std::fabs(solidVolume(b) - 0.2) < 1e-9);
+    // a rectangle drawn on its top by an unsteady hand (a hair off the face), pushed: a pocket; to the back, and past it: a hole
+    std::vector<Vec3> rect;
+    for (Vec3 p : {Vec3(0.3, 0.3, 0.20005), Vec3(0.7, 0.3, 0.19995), Vec3(0.7, 0.7, 0.20001), Vec3(0.3, 0.7, 0.2)}) rect.push_back(settle(b, p));
+    Mesh cut = b;
+    cut.drawPolyline(rect, true);
+    const Id top = faceAt(cut, {0.5, 0.5, 0.2}, {0, 0, 1});
+    CHECK(top != kNone && cut.aliveFaceCount() == 7 && std::fabs(throughDepth(cut, top) - 0.2) < 1e-9);
+    Mesh pocket = cut;
+    CHECK(pushFace(pocket, top, -0.1) == Pushed::Moved && isSolid(pocket) && std::fabs(solidVolume(pocket) - (0.2 - 0.016)) < 1e-9);
+    for (double d : {-0.2, -0.20003, -0.19996, -0.5}) {
+        Mesh hole = cut;
+        CHECK(pushFace(hole, top, d) == Pushed::Through && isSolid(hole) && std::fabs(solidVolume(hole) - (0.2 - 0.032)) < 1e-9);
+        CHECK(faceAt(hole, {0.5, 0.5, 0.2}, {0, 0, 1}) == kNone && faceAt(hole, {0.5, 0.5, 0}, {0, 0, -1}) == kNone && hole.aliveFaceCount() == 10);
+    }
+    CHECK(pushFace(pocket, faceAt(pocket, {0.5, 0.5, 0.1}, {0, 0, 1}), -0.1) == Pushed::Through && std::fabs(solidVolume(pocket) - (0.2 - 0.032)) < 1e-9);   // (the pocket on, through)
+    Mesh up = cut;
+    CHECK(pushFace(up, top, 0.1) == Pushed::Moved && std::fabs(solidVolume(up) - 0.216) < 1e-9);
+    // a round hole; then it as the host's bytes give it back; and one crossing it from the side
+    Mesh round = b;
+    round.drawPolyline(ring({0.5, 0.5, 0.2}, 0.05, 32, false), true, round.newCurveId());
+    CHECK(pushFace(round, faceAt(round, {0.5, 0.5, 0.2}, {0, 0, 1}), -1) == Pushed::Through && isSolid(round));
+    const float grey[3] = {0.8f, 0.8f, 0.8f};
+    const std::string body = formaBodyJson(round, grey);
+    ModelState st;
+    std::string err;
+    CHECK(readFormaState(std::vector<uint8_t>(body.begin(), body.end()), st, err) && isSolid(st.mesh) && std::fabs(solidVolume(st.mesh) - solidVolume(round)) < 1e-9);
+    Mesh cross = st.mesh;
+    cross.drawPolyline(ring({0.5, 0, 0.1}, 0.03, 24, true), true, cross.newCurveId());
+    CHECK(pushFace(cross, faceAt(cross, {0.5, 0, 0.1}, {0, -1, 0}), -1) == Pushed::Through && isSolid(cross) && solidVolume(cross) < solidVolume(round));
+    CHECK(faceAt(cross, {0.5, 1, 0.1}, {0, 1, 0}) == kNone);
+    // a back that isn't flat (a wedge's slope): cut all the same
+    Mesh wedge;
+    wedge.drawPolyline({{0, 0, 0}, {1, 0, 0}, {1, 0, 0.5}, {0, 0, 1}}, true);
+    for (Id f = 0; f < Id(wedge.faces.size()); ++f)
+        if (wedge.faces[size_t(f)].alive) { wedge.pushPull(f, wedge.faces[size_t(f)].normal.y > 0 ? 1 : -1); break; }
+    CHECK(isSolid(wedge));
+    const double whole = solidVolume(wedge);
+    wedge.drawPolyline({{0.4, 0.4, 0}, {0.6, 0.4, 0}, {0.6, 0.6, 0}, {0.4, 0.6, 0}}, true);
+    CHECK(pushFace(wedge, faceAt(wedge, {0.5, 0.5, 0}, {0, 0, -1}), -2) == Pushed::Through && isSolid(wedge) && std::fabs(whole - solidVolume(wedge) - 0.04 * 0.75) < 1e-6);
+    // a whole box pushed away: no; a notch at its edge: cut through
+    Mesh all = b;
+    CHECK(pushFace(all, faceAt(all, {0.5, 0.5, 0.2}, {0, 0, 1}), -0.2) == Pushed::No && all.identicalTo(b));
+    Mesh notch = b;
+    notch.drawPolyline({{0, 0.4, 0.2}, {0.2, 0.4, 0.2}, {0.2, 0.6, 0.2}, {0, 0.6, 0.2}}, true);
+    CHECK(pushFace(notch, faceAt(notch, {0.1, 0.5, 0.2}, {0, 0, 1}), -0.2) == Pushed::Through && isSolid(notch) && std::fabs(solidVolume(notch) - 0.192) < 1e-9);
+    // a model's triangles: whole faces again
+    Mesh tri;
+    const Vec3 k[8] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+    for (const auto& t : {std::array{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}}) {
+        const Id c[3] = {tri.addVertex(k[t[0]]), tri.addVertex(k[t[1]]), tri.addVertex(k[t[2]])};
+        for (int i = 0; i < 3; ++i) tri.addEdgeRaw(c[i], c[(i + 1) % 3]);
+        tri.addFaceRaw({c[0], c[1], c[2]}, {});
+    }
+    CHECK(tri.aliveFaceCount() == 12);
+    mergeFlat(tri);
+    CHECK(tri.aliveFaceCount() == 6 && isSolid(tri));
+    tri.drawPolyline(ring({0.5, 0.5, 1}, 0.2, 6, false), true);
+    CHECK(pushFace(tri, faceAt(tri, {0.5, 0.5, 1}, {0, 0, 1}), -1.4) == Pushed::Through && isSolid(tri));
+    // circles and polygons drawn: about where it was started, in whole steps
+    snap::Query q;
+    q.p.o = {0, 1, 0}, q.p.d = normalize(vec3(0.5f, -1, 0)), q.drawing = true, q.from = {0, 0, 0}, q.step = 0.1f;
+    const snap::Round r = snap::round(q, {}, {0, 1, 0}, 6);
+    CHECK(r.ok() && r.c.size() == 6 && std::fabs(r.radius - 0.5f) < 1e-5f && length(r.c[0] - vec3(0.5f, 0, 0)) < 1e-5f);
+    for (const vec3& p : r.c) CHECK(std::fabs(length(p) - 0.5f) < 1e-5f && std::fabs(p.y) < 1e-6f);
+}
+
+// the OpenXR runtime: the one with a headset on it, whatever else runs or is installed
+static void testXrRuntimes() {
+    using S = XrRuntimeFound::State;
+    auto names = [](const std::vector<XrRuntime>& rs) {
+        std::string s;
+        for (const auto& r : rs) s += (s.empty() ? "" : " ") + (r.manifest.empty() ? "active" : r.manifest);
+        return s;
+    };
+    auto order = [&](S wivrn, S steam) { return names(xrRuntimeOrder({{"WiVRn", {"w"}, wivrn}, {"SteamVR", {"s"}, steam}, {"Monado", {}, S::Installed}})); };
+    CHECK(order(S::Idle, S::Running) == "s active");          // (WiVRn left running, the headset on SteamVR)
+    CHECK(order(S::Connected, S::Running) == "w s active");   // (and the other way about)
+    CHECK(order(S::Running, S::Installed) == "w active s");
+    CHECK(order(S::Installed, S::Running) == "s active w");
+    CHECK(order(S::Idle, S::Installed) == "active s");
+    CHECK(names(xrRuntimeOrder({{"SteamVR", {"s"}, S::Running}, {"WiVRn", {"w"}, S::Idle}}, false)) == "s");
+    CHECK(xrRuntimeOrder({{"WiVRn", {"w"}, S::Idle}}, false).empty());   // (nobody has one: said at once, not waited for)
+    CHECK(order(S::Installed, S::Installed) == "active w s");
+    // running from a place unknown: as the active one, once, by its name
+    const auto odd = xrRuntimeOrder({{"WiVRn", {}, S::Connected}, {"SteamVR", {"s", "s"}, S::Installed}});
+    CHECK(names(odd) == "active s" && odd[0].name == "WiVRn");
+    CHECK(names(xrRuntimeOrder({})) == "active");
+}
+
+// a world's game rules: read, confirmed by its host, and the host's own back with the next world
+static void testGameRules() {
+    std::vector<std::string> wrong;
+    const GameRules r = readGameRules(nlohmann::json::parse(R"({"magnet": false, "physWand": false, "pens": true, "maxProps": 0, "minAvatarCm": 150, "maxAvatarCm": 190, "note": "Hide and seek"})"), wrong);
+    CHECK(wrong.empty() && r.set.size() == 6 && r.note == "Hide and seek" && r.set.at("magnet") == 0 && r.set.at("maxAvatarCm") == 190);
+    CHECK(readGameRules(r.toJson(), wrong) == r && wrong.empty());
+    const GameRules bad = readGameRules(nlohmann::json::parse(R"({"magnet": "no", "fly": true, "maxProps": -4, "maxPlayers": 1e99, "minAvatarCm": 180, "maxAvatarCm": 120, "note": 5, "pens": false})"), wrong);
+    CHECK(wrong.size() == 6 && bad.set.size() == 1 && bad.set.count("pens"));
+    wrong.clear();
+    CHECK(readGameRules(nlohmann::json::parse("[1]"), wrong).empty() && wrong.size() == 1);
+    HostConfig c;
+    c.defaults.physWand = true, c.defaults.maxProps = 9;
+    applyGameRules(c, r, r);
+    CHECK(!c.defaults.magnet && !c.defaults.physWand && c.defaults.pens && c.defaults.maxProps == 0 && c.policy.minAvatarCm == 150 && c.policy.maxAvatarCm == 190);
+    HostConfig kept;   // (kept with the instance: not asked again)
+    kept.fromJson(nlohmann::json::parse(c.toJson().dump()));
+    CHECK(kept.rulesSeen == r && kept.ownRules == c.ownRules && !kept.defaults.magnet);
+    GameRules other;
+    other.set = {{"minAvatarCm", 250}};
+    applyGameRules(kept, other, other);   // (another world: the first one's taken back, then its own)
+    CHECK(kept.defaults.magnet && kept.defaults.physWand && kept.defaults.maxProps == 9 && kept.policy.minAvatarCm == 250 && kept.policy.maxAvatarCm == 250);
+    applyGameRules(kept, {}, {});
+    CHECK(kept.policy.minAvatarCm == 100 && kept.policy.maxAvatarCm == 200 && kept.ownRules.empty() && kept.rulesSeen.empty());
+    // in a package: checked, and read from it
+    std::vector<uint8_t> level;
+    CHECK(readFileBytes("assets/worlds/classroom/world.scena", level));
+    auto world = [&](const std::string& rules) {
+        Files f;
+        const std::string j = R"({"level": "world.scena", "rules": )" + rules + "}";
+        f["world.json"] = std::vector<uint8_t>(j.begin(), j.end()), f["world.scena"] = level;
+        return writeZip(f);
+    };
+    CHECK(worldRules(world(r.toJson().dump())) == r);
+    CHECK(worldRules(world("7")).empty() && worldRules(std::vector<uint8_t>{1, 2, 3}).empty() && worldRules(std::string("/nowhere.world")).empty());
+    CHECK(checkPackage(world(r.toJson().dump())).ok() && !checkPackage(world(R"({"magnet": 1})")).ok());
+}
+
+// the Magnet: what lies far off taken by whoever holds one, and by nobody else, however their game is changed
+static void testMagnet() {
+    const std::string dir = (fs::temp_directory_path() / ("spatia-magnet-" + std::to_string(std::rand()))).string();
+    fs::create_directories(dir);
+    setenv("SPATIA_DATA", dir.c_str(), 1);
+    std::string err;
+    auto a = characters::create("A", err), b = characters::create("B", err);
+    HostConfig cfg;
+    cfg.port = 0, cfg.lan = false;
+    Host host;
+    CHECK(host.start(cfg, err, "127.0.0.1"));
+    Session sa, sb;
+    CHECK(sa.connect("127.0.0.1", host.port(), "A", a->keyPath(), "", err));
+    CHECK(pump(host, {&sa}, [&] { return sa.state() == Session::State::Joined; }));
+    host.setAdmin(sa.myUuid);
+    CHECK(sb.connect("127.0.0.1", host.port(), "B", b->keyPath(), "", err));
+    CHECK(pump(host, {&sa, &sb}, [&] { return sb.state() == Session::State::Joined && sa.peers.size() == 1; }) && sb.policy.magnet);
+    Pose p;
+    p.headPos = {0, 1.7f, 0};
+    sb.sendPose(p);
+    Transform far, near;
+    far.pos = {8, 0, 0}, near.pos = {1, 0.5f, 0};
+    const std::vector<uint8_t> thing = boxForma(0.1, 0.1, 0.1), close = boxForma(0.12, 0.1, 0.1);
+    sa.placeProp(thing, far), sa.placeProp(close, near);
+    uint32_t it = 0, by = 0, mag = 0;
+    auto find = [&](Session& s, const std::vector<uint8_t>& bytes) {
+        const std::string h = sha256Hex(bytes);
+        for (const auto& [id, pr] : s.props)
+            if (pr.hash == h) return id;
+        return 0u;
+    };
+    CHECK(pump(host, {&sa, &sb}, [&] { return (it = find(sb, thing)) && (by = find(sb, close)); }));
+    Transform here;
+    here.pos = {0.5f, 1.2f, -0.3f};
+    auto at = [&](Session& s, uint32_t id, float x) { return std::fabs(s.props[id].xf.pos.x - x) < 1e-3f; };
+    sb.moveProp(by, here, 2);   // (within reach: by hand)
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sa, by, 0.5f); }));
+    sb.moveProp(by, here, 0);
+    sb.moveProp(it, here, 2);   // (8 m off, no magnet: no, and told so)
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sb, it, 8) && sb.props[it].refused; }) && at(sa, it, 8));
+    sb.props[it].refused = false;
+    sb.placeProp(magnetProp(), near);
+    CHECK(pump(host, {&sa, &sb}, [&] { return (mag = find(sb, magnetProp())) != 0; }));
+    sb.moveProp(it, here, 2);   // (one about, but in nobody's hand: no)
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sb, it, 8); }));
+    sb.moveProp(mag, near, 2), sb.moveProp(it, here, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sa, it, 0.5f) && sa.props[it].holder == sb.myId; }));
+    sb.moveProp(it, far, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sa, it, 8); }));   // (held, it goes where it is taken)
+    sb.moveProp(it, far, 0);
+    CHECK(pump(host, {&sa, &sb}, [&] { return sa.props[it].holder == 0; }));
+    // the host's game rules: no magnets. Theirs is taken away, none comes back, nothing far moves
+    GameRules no;
+    no.set["magnet"] = 0;
+    host.setRules(no, no);
+    CHECK(pump(host, {&sa, &sb}, [&] { return !sb.policy.magnet && !find(sa, magnetProp()); }) && sa.policy.magnet);
+    sb.events.clear();
+    sb.placeProp(magnetProp(), near);
+    CHECK(pump(host, {&sa, &sb}, [&] {
+        for (const auto& e : sb.events)
+            if (e.text.find("Magnet") != std::string::npos) return true;
+        return false;
+    }));
+    sb.moveProp(it, here, 2);
+    CHECK(pump(host, {&sa, &sb}, [&] { return at(sb, it, 8); }) && at(sa, it, 8));
+    sa.placeProp(magnetProp(), near);   // (the host's own player: anything)
+    CHECK(pump(host, {&sa, &sb}, [&] { return find(sb, magnetProp()) != 0; }));
+    host.stop();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// the graphics eased by themselves: only for the graphics card's sake, DLSS first, back when there is time to spare
+static void testEase() {
+    float res = 0;
+    Settings s;
+    s.setProfile(3);
+    const Settings same = eased(s, 0, true, res);
+    CHECK(same.antialias == s.antialias && same.shadows == 3 && res == 1);
+    CHECK(eased(s, 1, true, res).antialias == 7 && res == 1 && eased(s, 1, true, res).shadows == 3);   // (DLSS, and nothing taken out)
+    CHECK(eased(s, 1, false, res).antialias == 6 && res < 1);
+    Settings ss = s;
+    ss.antialias = 3;
+    CHECK(eased(ss, 1, false, res).antialias == 5);   // (four times the pixels: no more)
+    for (bool dlss : {false, true}) {   // never richer than the step before, nor than the settings
+        Settings was = s;
+        float r0 = 1;
+        for (int k = 1; k <= EASE_STEPS; ++k) {
+            const Settings e = eased(s, k, dlss, res);
+            CHECK(e.shadows <= was.shadows && e.globalIllumination <= was.globalIllumination && e.reflections <= was.reflections && e.textureQuality <= was.textureQuality &&
+                  e.mirrorQuality <= was.mirrorQuality && e.lighting <= was.lighting && res <= r0 && res >= 0.5f);
+            CHECK(!dlss || (res == 1 && e.antialias >= 7 && e.antialias <= 10));
+            was = e, r0 = res;
+        }
+        CHECK(was.shadows == 0 && was.globalIllumination == 0);
+    }
+    Settings low;
+    low.setProfile(0);
+    CHECK(eased(low, 9, true, res).shadows == 0 && low.profile() == 0);
+    low.setProfile(1, true);
+    CHECK(low.antialias == 8 && low.profile(true) == 1 && low.profile() == -1);
+    // frames: `secs` of them at so many ms, the graphics card busy for so many
+    double t = 10;
+    EaseControl c;
+    c.reset(t);
+    auto run = [&](double secs, double ms, double gpu) {
+        for (const double end = t + secs; t < end;) t += ms / 1000, c.frame(t, ms, 11.1, gpu);
+        return c.step();
+    };
+    CHECK(run(30, 11.1, 8) == 0);
+    CHECK(run(30, 22, 4) == 0);        // (slow, but not by the graphics card: left alone)
+    const int down = run(20, 22, 18);
+    CHECK(down >= 3 && down <= EASE_STEPS);
+    CHECK(run(60, 11.1, 8) == down);   // (it keeps up now, with little to spare: stays)
+    CHECK(run(400, 11.1, 3) == 0);     // (plenty to spare: all of it back)
+    run(8, 22, 18);
+    const int bad = c.step();
+    CHECK(bad > 0);
+    CHECK(run(200, 22, 18) == EASE_STEPS && run(20, 22, 18) == EASE_STEPS);
+    // made richer and too slow again: the tries grow rarer
+    int changes = 0;
+    c.reset(t);
+    for (int k = 0, at = 0; k < 90 * 600; ++k) {
+        const bool heavy = c.step() < 2;
+        t += heavy ? 0.022 : 0.0111, c.frame(t, heavy ? 22 : 11.1, 11.1, heavy ? 18 : 5);
+        if (c.step() != at) ++changes, at = c.step();
+    }
+    CHECK(changes < 24);
+    // memory short: lowered at once, and again only after a while; back when there is plenty
+    c.reset(t);
+    CHECK(c.memory(t, 100, 8000, 9000, 32000) && c.step() == 2 && c.forMemory());
+    CHECK(!c.memory(t + 1, 100, 8000, 9000, 32000) && c.memory(t + 9, 100, 8000, 9000, 32000) && c.step() == 4);
+    CHECK(!c.memory(t + 20, 1000, 8000, 9000, 32000) && c.step() == 4);
+    CHECK(c.memory(t + 80, 4000, 8000, 9000, 32000) && c.step() == 3);
+    c.reset(t);
+    CHECK(c.memory(t, 0, 0, 200, 16000) && !c.memory(t + 9, 0, 0, 0, 0));   // (the computer's own; not known: left alone)
+    int f = 0, all = 0;
+    CHECK(memoryNow(f, all) && f > 0 && f <= all);
+}
+
+static void testEditSnap() {
+    // the editor's inferences: a unit square on the floor (y 0), looked at from above
+    using namespace snap;
+    auto near3 = [](vec3 a, vec3 b, float e = 1e-3f) { return length(a - b) < e; };
+    Scene s;
+    const vec3 c[4] = {{0, 0, 0}, {1, 0, 0}, {1, 0, -1}, {0, 0, -1}};
+    for (int k = 0; k < 4; ++k) {
+        s.points.push_back({c[k], 7, Kind::Endpoint}), s.points.push_back({(c[k] + c[(k + 1) % 4]) * 0.5f, 7, Kind::Midpoint});
+        s.edges.push_back({c[k], c[(k + 1) % 4], 7});
+    }
+    const vec3 eye{0.5f, 2, 1};
+    auto look = [&](vec3 at) {
+        Query q;
+        q.p.o = eye, q.p.d = normalize(at - eye);
+        q.surface = true, q.surfaceAt = at, q.surfaceN = {0, 1, 0}, q.surfaceOn = 7;
+        return q;
+    };
+    Result r = find(s, look({0.01f, 0, -0.01f}));
+    CHECK(r.kind == Kind::Endpoint && near3(r.at, c[0]) && r.on == 7);
+    r = find(s, look({0.51f, 0, -0.01f}));
+    CHECK(r.kind == Kind::Midpoint && near3(r.at, {0.5f, 0, 0}));
+    r = find(s, look({0.25f, 0, -0.005f}));
+    CHECK(r.kind == Kind::OnEdge && std::fabs(r.at.z) < 1e-4f && std::fabs(r.at.x - 0.25f) < 0.01f);
+    r = find(s, look({0.4f, 0, -0.4f}));
+    CHECK(r.kind == Kind::OnFace && near3(r.at, {0.4f, 0, -0.4f}));
+    // from a point inside: along the axes, in whole steps; straight up too; free: the length alone stepped
+    Query q = look({0.63f, 0, -0.302f});
+    q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.05f;
+    r = find(s, q);
+    CHECK(r.kind == Kind::AxisRed && near3(r.at, {0.65f, 0, -0.3f}) && r.on == 7);
+    q = look({0.203f, 0, -0.71f}), q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.05f;
+    r = find(s, q);
+    CHECK(r.kind == Kind::AxisGreen && near3(r.at, {0.2f, 0, -0.7f}));
+    q = look({0, 0, 0}), q.surface = false, q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.1f;
+    q.p.d = normalize(vec3(0.2f, 0.52f, -0.3f) - eye);
+    r = find(s, q);
+    CHECK(r.kind == Kind::AxisBlue && near3(r.at, {0.2f, 0.5f, -0.3f}));
+    q = look({0.55f, 0, -0.62f}), q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.1f;
+    r = find(s, q);
+    CHECK(r.kind == Kind::OnFace && std::fabs(length(r.at - q.from) - 0.5f) < 1e-4f);
+    // where the red axis meets the far edge; level with another corner; the edges at a corner: along, square to them
+    q = look({0.998f, 0, -0.3f}), q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.07f;
+    r = find(s, q);
+    CHECK(r.kind == Kind::Intersection && near3(r.at, {1, 0, -0.3f}));
+    s.points.push_back({{0.62f, 0, -0.9f}, 9, Kind::Endpoint});
+    q = look({0.618f, 0, -0.3f}), q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.1f;
+    r = find(s, q);
+    CHECK(r.kind == Kind::FromPoint && r.guide && near3(r.at, {0.62f, 0, -0.3f}) && near3(r.guideFrom, {0.62f, 0, -0.9f}));
+    s.points.pop_back();
+    s.edges.push_back({{0.3f, 0, -0.3f}, {0.5f, 0, -0.5f}, 7});   // (a slanted one)
+    q = look({0.45f, 0, -0.15f}), q.drawing = true, q.from = {0.3f, 0, -0.3f};
+    r = find(s, q);
+    CHECK(r.kind == Kind::Perpendicular && std::fabs(dot(r.at - q.from, vec3(0.2f, 0, -0.2f))) < 1e-4f);
+    s.edges.pop_back();
+    // what is behind the surface looked at isn't snapped to; VR goes by the tip alone
+    q = look({0, 0, 0}), q.surfaceAt = eye + q.p.d * 0.5f;
+    CHECK(find(s, q).kind == Kind::OnFace);
+    q = {}, q.p.vr = true, q.p.tip = {1.01f, 0.01f, 0.01f}, q.p.d = {0, 0, -1};
+    CHECK(find(s, q).kind == Kind::Endpoint);
+    q.p.tip = {1.2f, 0.1f, 0.3f};
+    r = find(s, q);
+    CHECK(r.kind == Kind::None && near3(r.at, q.p.tip));
+    // the rectangle: on a face, its sides stepped; ending on a corner: there exactly; as good as square: square
+    q = look({0.63f, 0, -0.52f}), q.drawing = true, q.from = {0.2f, 0, -0.3f}, q.step = 0.05f;
+    Rect b = rectangle(q, find({}, q), {0, 1, 0});
+    CHECK(b.ok() && std::fabs(b.w - 0.45f) < 1e-4f && std::fabs(b.h - 0.2f) < 1e-4f && near3(b.c[2], {0.65f, 0, -0.5f}) && !b.square);
+    Result corner;
+    corner.at = c[2], corner.kind = Kind::Endpoint;
+    b = rectangle(q, corner, {0, 1, 0});
+    CHECK(near3(b.c[2], c[2], 1e-5f));
+    q = look({0.6f, 0, -0.705f}), q.step = 0, q.from = {0.2f, 0, -0.3f};
+    b = rectangle(q, find({}, q), {0, 1, 0});
+    CHECK(b.ok() && b.square);
+    q = {}, q.p.o = {0, 1.6f, 2}, q.p.d = {0, 0, -1}, q.from = {-0.5f, 1, 0}, q.step = 0.1f;   // (in the air, looked at level: upright)
+    b = rectangle(q, find({}, q), {});
+    CHECK(b.ok() && std::fabs(b.c[2].z) < 1e-5f && std::fabs(b.w - 0.5f) < 1e-4f && std::fabs(b.h - 0.6f) < 1e-4f);
+    float t;
+    CHECK(alongLine({0, 0, 5}, normalize(vec3(0, 2, -5)), {0, 0, 0}, {0, 1, 0}, t) && std::fabs(t - 2) < 1e-4f && !alongLine({0, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, 1, 0}, t));
+    // what the tools do with them: a rectangle in the air pushed is a solid as big as it says; one cut into its top,
+    // then rubbed out again: the top one face as before; rub an edge of the box out: its two faces with it
+    forma::Mesh m;
+    m.drawPolyline({{0, 0, 0}, {0.4, 0, 0}, {0.4, 0.3, 0}, {0, 0.3, 0}}, true);
+    CHECK(m.aliveFaceCount() == 1 && checkPackage(meshProp(m, "Shape", std::array<float, 3>{0.5f, 0.5f, 0.5f}.data())).ok());
+    CHECK(m.pushPull(0, 0.25) != forma::kNone && forma::isSolid(m) && std::fabs(std::fabs(forma::solidVolume(m)) - 0.03) < 1e-9);
+    const int faces = m.aliveFaceCount();
+    double top = -1e9;
+    for (const auto& v : m.vertices) if (v.alive) top = std::max(top, v.p.z);
+    const auto cut = m.drawPolyline({{0.1, 0.1, top}, {0.2, 0.1, top}, {0.2, 0.2, top}, {0.1, 0.2, top}}, true);
+    CHECK(cut.size() == 4 && m.aliveFaceCount() == faces + 1);
+    for (forma::Id e : cut) if (m.edges[size_t(e)].alive) m.eraseEdge(e, true);
+    m.removeOrphanVertices();
+    CHECK(m.aliveFaceCount() == faces && forma::isSolid(m));
+    for (forma::Id e = 0; e < forma::Id(m.edges.size()); ++e)
+        if (m.edges[size_t(e)].alive) { m.eraseEdge(e, true); break; }
+    CHECK(m.aliveFaceCount() == faces - 2);
+    std::printf("[ ok ] the editor's snapping\n");
+}
+
+// Every test, by name: `spatia_tests` runs them all, `spatia_tests testPens testEditor` those, `--list` names them
+// (ctest runs each in a program of its own, several at once: each has its own temporary folder).
+int main(int argc, char** argv) {
+#define T(f) {#f, f}
+    static const std::pair<const char*, void (*)()> all[] = {
+        T(testQuickRing),
+        T(testEditor),
+        T(testEditSnap),
+        T(testEditShape),
+        T(testEase),
+        T(testGameRules),
+        T(testXrRuntimes),
+        T(testMagnet),
+        T(testAvatarSeal),
+        T(testAvatarStream),
+        T(testAbilities),
+        T(testPhysics),
+        T(testPhysicsSession),
+        T(testRayPick),
+        T(testCollisionAndSpawns),
+        T(testFreshClientGetsAssets),
+        T(testSigning),
+        T(testHostileJson),
+        T(testHandJoints),
+        T(testApi),
+        T(testOsc),
+        T(testScreenAddress),
+        T(testCharacters),
+        T(testLevelChange),
+        T(testAvatarHeights),
+        T(testPackaging),
+        T(testWorldSession),
+        T(testPropSession),
+        T(testPens),
+        T(testWallPaint),
+        T(testStreams),
+        T(testLan),
+        T(testMadeProps),
+        T(testLipsync),
+        T(testModels),
+        T(testFormaLook),
+        T(testFormaMasks),
+        T(testFormaMaterials),
+        T(testPolicy),
+        T(testSessions),
+    };
+#undef T
+    std::vector<std::string> want(argv + 1, argv + argc);
+    if (want.size() == 1 && want[0] == "--list") {
+        for (const auto& [name, f] : all) std::puts(name);
+        return 0;
+    }
+    std::error_code ec;
+    fs::path tmp;
+    if (!want.empty()) {   // (their temporary folders apart from other runs')
+        tmp = fs::temp_directory_path() / ("spatia-tests-" + want[0] + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(tmp, ec);
+        for (const char* v : {"TMPDIR", "TMP", "TEMP"}) setenv(v, tmp.string().c_str(), 1);
+    }
+    size_t ran = 0;
+    for (const auto& [name, f] : all)
+        if (want.empty() || std::find(want.begin(), want.end(), name) != want.end()) f(), ++ran;
+    if (!tmp.empty()) fs::remove_all(tmp, ec);
+    if (ran == 0 || (!want.empty() && ran != want.size())) return std::printf("no such test (--list names them)\n"), 1;
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

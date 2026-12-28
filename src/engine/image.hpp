@@ -16,6 +16,7 @@ bool decodePng(const std::vector<uint8_t>& data, Image& out);
 bool loadPng(const std::string& path, Image& out);
 std::vector<uint8_t> readFile(const std::string& path);
 bool savePng(const std::string& path, const Image& img);
+bool encodePng(const Image& img, std::vector<uint8_t>& out);
 // a JPEG of it (quality 1 .. 100; the alpha left out)
 bool encodeJpg(const Image& img, int quality, std::vector<uint8_t>& out);
 

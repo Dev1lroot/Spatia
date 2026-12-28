@@ -1,0 +1,103 @@
+{
+  "model": "default.glb",
+  "name": "Cozy robot",
+  "author": "Dev1lroot Software",
+  "description": "Spatia's own: whoever has no avatar yet wears it",
+  "blink": "vrc.blink",
+  "physics": {
+    "Scarf1": {
+      "stiffness": 0.45,
+      "damping": 0.3,
+      "gravity": 0.3,
+      "chain": true
+    }
+  },
+  "sliders": [
+    {
+      "name": "Colour",
+      "hue": [
+        "Tint",
+        "Glow"
+      ]
+    }
+  ],
+  "toggles": [
+    {
+      "name": "Happy",
+      "group": "Face",
+      "shapes": {
+        "Happy": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Sad",
+      "group": "Face",
+      "shapes": {
+        "Sad": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Angry",
+      "group": "Face",
+      "shapes": {
+        "Angry": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Surprised",
+      "group": "Face",
+      "shapes": {
+        "Surprised": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Wink",
+      "group": "Face",
+      "shapes": {
+        "Wink": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Love",
+      "group": "Face",
+      "shapes": {
+        "Love": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Sleepy",
+      "group": "Face",
+      "shapes": {
+        "Sleepy": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Blush",
+      "shapes": {
+        "Blush": 1
+      },
+      "expression": true
+    },
+    {
+      "name": "Scarf",
+      "parts": [
+        "Scarf"
+      ],
+      "default": true
+    },
+    {
+      "name": "Headphones",
+      "parts": [
+        "Headphones"
+      ],
+      "default": true
+    }
+  ]
+}

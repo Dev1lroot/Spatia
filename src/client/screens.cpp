@@ -11,6 +11,10 @@
 #include "common/primitives.hpp"
 #include "common/quick_ring.hpp"
 #include "engine/voice.hpp"
+#include "engine/vr.hpp"
+#ifdef SPATIA_VULKAN
+#include "engine/vk/vkgl.hpp"
+#endif
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cctype>
@@ -80,7 +84,9 @@ void App::buildWindows() {
         }
         win.bind();
         gui_.begin(win, uiIn_[id]);
+        drawing_ = &win;
         body(gui_);
+        drawing_ = nullptr;
         if (gui_.closeClicked()) win.open = false;
         gui_.end();
         win.unbind(sw, sh);
@@ -99,6 +105,28 @@ void App::buildWindows() {
         avatarSel = c && c->hasAvatar() ? CURRENT : "";
         relist();
         openWindow("avatars");
+    };
+    // a character's height: any avatar made as tall as its player likes, within what the host allows (100 to 200 cm unless
+    // it says otherwise); kept with the character, and the host told, when let go
+    auto heightRow = [&](Gui& g, Character& c, float made, const char* win) {
+        const Policy pol = screen == Page::World ? session.policy : Policy{};
+        static float dragging = -1;
+        static std::string whose;
+        const std::string key = win + c.id;
+        const bool mine = dragging >= 0 && whose == key;
+        float h = mine ? dragging : avatarHeightCm(pol, made, c.heightCm);
+        auto keep = [&](float cm) {
+            characters::setHeight(c, cm);
+            if (me && me->id == c.id) me->heightCm = c.heightCm;
+            for (Character& o : chars)
+                if (o.id == c.id) o.heightCm = c.heightCm;
+        };
+        if (g.slider("Height", h, pol.minAvatarCm, pol.maxAvatarCm, "%.0f cm")) dragging = h, whose = key;
+        if (dragging >= 0 && whose == key && !uiIn_[win].down) keep(std::round(dragging)), dragging = -1;
+        char line[160];
+        std::snprintf(line, sizeof line, "Made %.0f cm tall; any height from %.0f to %.0f cm.", made, pol.minAvatarCm, pol.maxAvatarCm);
+        g.note(line, theme::dim);
+        if (c.heightCm > 0 && g.button("As made")) keep(0);
     };
     auto note = [&](Gui& g) {
         if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
@@ -133,46 +161,80 @@ void App::buildWindows() {
         }
     });
 
-    // ---- the characters' circle: its overlay ----
+    // ---- the main menu: what to do at the left, the characters' circle beside it (its front one is who does it) ----
     {
         Window& hw = window("home", "", 800, 600);
         hw.frameless = true, hw.closable = false, hw.resizable = false;
     }
     draw("home", "", 800, 600, [&](Gui& g) {
         const float W = window("home", "", 0, 0).w, H = window("home", "", 0, 0).h;
-        const int idx = ringIndex();
-        const bool plus = idx >= int(chars.size());
-        // Left, Right: the circle turns
-        g.at(30, H / 2 - 70, 100);
-        if (g.iconButton(Icon::Left, "", 100, 140, true, FAINT)) spin(-1);
-        g.at(W - 130, H / 2 - 70, 100);
-        if (g.iconButton(Icon::Right, "", 100, 140, true, FAINT)) spin(1);
-        g.at(W / 2 - 300, 24, 600);
-        g.centered("Spatia", theme::dim);
+        const int idx = ringIndex(), n = int(chars.size());
+        const bool plus = idx >= n;
+        const float side = menuSide(W), mid = inVr() ? W / 2 : side + (W - side) / 2;   // (the circle's middle: drawCharacters')
+        // ---- what to do ----
+        const float pad = 24, bw = side - 2 * pad;
+        g.plate(12, 12, side - 12, H - 24, {0.07f, 0.08f, 0.11f, 0.86f});
+        g.at(pad + 4, 34, bw);
+        g.heading("Spatia");
+        g.label(plus ? "No one chosen" : "Playing as " + chars[size_t(idx)].name, theme::dim);
+        g.space(12);
+        auto item = [&](Icon icon, const char* label, bool enabled, Rgba face) {
+            const bool hit = g.iconButton(icon, label, bw, 54, enabled, face);
+            g.space(4);
+            return hit;
+        };
+        const Rgba plain{0.18f, 0.20f, 0.26f, 0.95f};
+        const char* go = nullptr;
+        if (item(Icon::Plus, "Create a world", !plus, {0.16f, 0.36f, 0.62f, 1})) go = "create";
+        if (item(Icon::Folder, "Load a world", !plus, plain)) go = "load";
+        if (item(Icon::Link, "Join someone", !plus, plain)) go = "join";
+        if (go) {   // (played as the one in front)
+            const Character c = chars[size_t(idx)];
+            if (!me || me->id != c.id) selectCharacter(c);
+            status.clear();
+            closeWindow("home"), openWindow(go);
+        }
+        if (item(Icon::Gear, "Settings", true, plain)) openWindow("settings");
+        if (plus) g.note(n ? "Turn to a character to play as, or make another." : "Welcome! Make a character first: who you are to everyone you meet.", theme::dim);
+        if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
+        g.at(pad + 4, H - 12 - pad - 48, bw);
+        if (g.iconButton(Icon::Power, "Quit", bw, 48, true, DANGER)) quit();
+        // ---- who ----
+        const float arrow = std::min(230.0f, (W - side) / 2 - 90);
+        if (n > 0) {
+            g.at(mid - arrow - 70, H * 0.48f - 50, 70);
+            if (g.iconButton(Icon::Left, "", 70, 100, true, FAINT)) spin(-1);
+            g.at(mid + arrow, H * 0.48f - 50, 70);
+            if (g.iconButton(Icon::Right, "", 70, 100, true, FAINT)) spin(1);
+        }
+        const float strip = H - 12 - 48, tools = strip - 58;
         if (plus) {
-            g.at(W / 2 - 160, H * 0.5f - 160, 320);
-            if (g.iconButton(Icon::Plus, "New Character", 320, 300, true, FAINT)) closeWindow("home"), openWindow("newchar");
+            g.at(mid - 130, H * 0.48f - 120, 260);
+            if (g.iconButton(Icon::Plus, "New Character", 260, 240, true, FAINT)) closeWindow("home"), openWindow("newchar");
         } else {
             const Character& c = chars[size_t(idx)];
-            g.at(W / 2 - 300, std::max(60.0f, H * nameAt() - 52), 600);
+            g.at(mid - 220, std::max(24.0f, H * nameAt() - 52), 440);
             g.centered(c.name, theme::text, {0.05f, 0.06f, 0.09f, 0.7f});
             g.centered(c.avatarName.empty() ? "the default avatar" : stemOf(c.avatarName), {0.8f, 0.84f, 0.9f, 1}, {0.05f, 0.06f, 0.09f, 0.5f});
-            g.at(W / 2 - 170, H - 150, 340);
-            if (g.bigButton("Play", "", true, {0.16f, 0.36f, 0.62f, 0.92f})) selectCharacter(c);
-            g.at(W / 2 - 30, H - 72, 60);
-            if (g.iconButton(Icon::Pen, "", 60, 52, true, FAINT)) {
-                avatarChar = c.id;
-                closeWindow("home");
-                openWindow("editchar");
-            }
+            const std::string id = c.id;
+            g.at(mid - 154, tools, 150);
+            if (g.iconButton(Icon::Person, "Avatar", 150, 44, true, plain)) closeWindow("home"), openAvatars(AvatarFor::Edit, id);
+            g.at(mid + 4, tools, 150);
+            if (g.iconButton(Icon::Pen, "Edit", 150, 44, true, plain)) avatarChar = id, closeWindow("home"), openWindow("editchar");
         }
-        g.at(30, H - 40, 300);
-        char pos[64];
-        std::snprintf(pos, sizeof pos, "%d / %d", idx + 1, int(chars.size()) + 1);
-        g.label(pos, theme::dim);
-        if (!status.empty()) {
-            g.at(W / 2 - 300, H - 40, 600);
-            g.centered(status, {1, 0.85f, 0.5f, 1});
+        // everyone, by name, along the bottom (as many as fit, about the one in front): a click turns the circle to them
+        const float cw = 150, gap = 8, room = 2 * std::min(mid - side, W - mid) - 24;
+        const int fit = std::clamp(int((room + gap) / (cw + gap)), 1, n + 1);
+        const int first = std::clamp(idx - fit / 2, 0, n + 1 - fit);
+        for (int k = 0; k < fit; ++k) {
+            const int i = first + k;
+            g.at(mid - (float(fit) * (cw + gap) - gap) / 2 + float(k) * (cw + gap), strip, cw);
+            if (g.iconButton(i == n ? Icon::Plus : Icon::Person, i == n ? "New" : chars[size_t(i)].name, cw, 40, true, i == idx ? theme::accent : plain) && i != idx) {
+                int by = i - idx;   // (the short way round)
+                if (by > (n + 1) / 2) by -= n + 1;
+                if (by < -(n + 1) / 2) by += n + 1;
+                spin(by);
+            }
         }
         g.flow();
     });
@@ -233,6 +295,7 @@ void App::buildWindows() {
         g.endRow();
         g.note("Signature " + c->uuid, theme::dim);
         g.note("Avatar: " + (c->avatarName.empty() ? std::string("the default avatar") : c->avatarName), theme::dim);
+        if (const Avatar* pa = previewAvatar(c->avatarPath()); pa && pa->gpu) heightRow(g, *c, pa->gpu->model.stats.size.y * 100, "editchar");
         const int k = g.tiles({{Icon::Person, "Avatar"}, {Icon::Export, "Export"}, {Icon::Trash, confirmDelete ? "Really?" : "Delete", false, true,
                                                                                   confirmDelete ? theme::bad : DANGER},
                                {Icon::Back, "Back"}},
@@ -354,23 +417,7 @@ void App::buildWindows() {
         }
     });
 
-    // ---- Play: the instances ----
-    draw("play", "Play", 520, 420, [&](Gui& g) {
-        Window& w = window("play", "", 0, 0);
-        w.closable = false;
-        g.heading(me ? "Playing as " + me->name : "Spatia");
-        const int k = g.tiles({{Icon::Plus, "Create"}, {Icon::Folder, "Load"}, {Icon::Link, "Join"}, {Icon::Gear, "Settings"},
-                               {Icon::Person, "Character"}, {Icon::Power, "Quit", false, true, DANGER}});
-        g.note("Create an instance of your own, load one you made, or join someone's.", theme::dim);
-        if (k == 0) closeWindow("play"), openWindow("create");
-        if (k == 1) closeWindow("play"), openWindow("load");
-        if (k == 2) closeWindow("play"), openWindow("join");
-        if (k == 3) openWindow("settings");
-        if (k == 4) goHome(me ? me->id : "");
-        if (k == 5) quit();
-        note(g);
-    });
-
+    // ---- an instance of our own ----
     static std::string instName, instPw;
     static double instPort = 0;
     static bool instLan = true;
@@ -386,9 +433,13 @@ void App::buildWindows() {
         g.field("pw", instPw, true, "(empty: none)");
         g.endRow();
         g.check("Show it on this network (LAN)", instLan);
+        if (screen == Page::World) g.note("Starting it takes you out of the world you are in.", theme::dim);
         g.note("Its limits (avatars, props, scripts) are in the world's menu once you are in: World > World settings.", theme::dim);
         g.row(2);
-        if (g.button("Back")) closeWindow("create"), openWindow("play");
+        if (g.button("Back")) {
+            if (screen == Page::World) closeWindow("create"), openWindow("world");   // (come from there: still in it)
+            else goHome();
+        }
         if (g.button("Next", !instName.empty(), theme::accent)) {
             worldFor = WorldFor::Create, worldSel.clear(), worldSearch.clear(), worldConfirm = false;
             if (const std::string lobby = cfg.assetsDir + "/worlds/lobby.world"; std::filesystem::exists(lobby)) worldSel = lobby;   // (the default world)
@@ -453,7 +504,18 @@ void App::buildWindows() {
         }
         if (go && chosen) {
             if (worldFor == WorldFor::Change) {
-                if (changeWorld(chosen->path)) closeAll();
+                const std::string path = chosen->path;
+                closeWindow("worlds");
+                askRules(path, true, "worlds", [this, path](const GameRules& rules, const GameRules& asked) {
+                    if (!changeWorld(path)) return openWindow("worlds");
+                    if (host) {
+                        host->setRules(rules, asked);
+                        hostCfg = host->config();
+                        if (!singleplayer_) hostCfg.save();
+                        saveInstance();
+                    }
+                    closeAll();
+                });
                 return;
             }
             Instance in;
@@ -465,8 +527,12 @@ void App::buildWindows() {
             in.cfg.level = chosen->path;
             in.cfg.lan = instLan;
             in.lastPlayed = nowText();
-            instances::save(in);
-            if (startHost(in.cfg, false)) instanceId = in.id;
+            closeWindow("worlds");
+            askRules(in.cfg.level, true, "worlds", [this, in](const GameRules& rules, const GameRules& asked) mutable {
+                applyGameRules(in.cfg, rules, asked);
+                instances::save(in);
+                if (startHost(in.cfg, false)) instanceId = in.id;
+            });
         }
     });
 
@@ -483,7 +549,7 @@ void App::buildWindows() {
         const bool picked = pickedInst >= 0 && pickedInst < int(all.size());
         if (picked && !all[size_t(pickedInst)].lastPlayed.empty()) g.note("Last played " + all[size_t(pickedInst)].lastPlayed, theme::dim);
         g.row(3);
-        if (g.button("Back")) closeWindow("load"), openWindow("play");
+        if (g.button("Back")) goHome();
         if (g.button(instConfirm ? "Really?" : "Delete", picked, instConfirm ? theme::bad : theme::button)) {
             if (instConfirm) instances::remove(all[size_t(pickedInst)]), pickedInst = -1, instConfirm = false;
             else instConfirm = true;
@@ -491,11 +557,54 @@ void App::buildWindows() {
         if (g.button("Start Instance", picked, theme::accent)) {
             Instance in = all[size_t(pickedInst)];
             in.lastPlayed = nowText();
-            instances::save(in);
-            if (startHost(in.cfg, false)) instanceId = in.id;
+            const bool changed = !(worldRules(in.cfg.level) == in.cfg.rulesSeen);   // (else as it was confirmed)
+            closeWindow("load");
+            askRules(in.cfg.level, changed, "load", [this, in, changed](const GameRules& rules, const GameRules& asked) mutable {
+                if (changed) applyGameRules(in.cfg, rules, asked);
+                instances::save(in);
+                if (startHost(in.cfg, false)) instanceId = in.id;
+            });
         }
         g.endRow();
         note(g);
+    });
+
+    // ---- the world's game rules, before it starts: what it asks for, to confirm or correct ----
+    draw("rules", "Game rules", 560, 620, [&](Gui& g) {
+        RulesAsked& R = rulesAsked_;
+        g.heading(R.world);
+        if (!R.asked.note.empty()) g.note(R.asked.note);
+        g.note("This world is made for these rules. Change what you like, then start.", theme::dim);
+        g.separator();
+        for (const GameRule& rule : gameRules()) {
+            auto it = R.chosen.set.find(rule.key);
+            if (it == R.chosen.set.end()) continue;
+            const double asks = R.asked.set[rule.key];
+            const std::string label = std::string(rule.label) + (*rule.about ? std::string(" (") + rule.about + ")" : "");
+            if (rule.number) {
+                g.row(2);
+                g.label(label);
+                g.number(std::string("rule/") + rule.key, it->second, rule.lo, rule.hi);
+                g.endRow();
+            } else if (bool on = it->second != 0; g.check(label, on)) it->second = on ? 1 : 0;
+            if (it->second != asks) g.note(std::string("The world asks for ") + (rule.number ? std::to_string(int(asks)) : asks != 0 ? "on" : "off") + ".", {1, 0.85f, 0.5f, 1});
+        }
+        g.separator();
+        g.note("They are for everyone who joins; you, the host, may always do anything. With the next world your own settings come back. Menu > Players changes them later.", theme::dim);
+        if (!(host ? host->config() : hostCfg).players.empty()) g.note("Players you have set apart keep what you gave them.", theme::dim);
+        g.row(3);
+        if (g.button("Back")) {
+            closeWindow("rules");
+            return openWindow(R.from);
+        }
+        const bool mine = g.button("Keep my settings"), go = g.button("Use these rules", true, theme::accent);
+        g.endRow();
+        if (mine || go) {
+            const auto then = std::move(R.then);
+            const GameRules chosen = go ? R.chosen : GameRules{}, asked = R.asked;
+            closeWindow("rules");
+            if (then) then(chosen, asked);
+        }
     });
 
     // ---- hosting: the port, the password, the level and the limits ----
@@ -511,6 +620,7 @@ void App::buildWindows() {
         }
         g.heading("Avatars");
         g.check("Players may bring their own avatars", p.customAvatars);
+        if (p.customAvatars) g.check("Protected ones too (the host can't look inside; each player's game checks them)", p.protectedAvatars);
         g.row(2);
         g.label("Largest file (MB)", theme::dim);
         g.number("avmb", avMb, 0.1, 512, 1);
@@ -527,7 +637,7 @@ void App::buildWindows() {
         g.number("prmb", prMb, 0.1, 512, 1);
         g.endRow();
         g.note("How many models each player may place, how big, and what they may use (mirrors, browsers, pens, the "
-               "editor, the phys wand) is set for each player: Menu > Players.", theme::dim);
+               "editor, the phys wand, the Magnet) is set for each player: Menu > Players.", theme::dim);
         g.heading("Everyone's");
         g.check("Models' own shaders run (Forma custom shaders)", p.customShaders);
         g.check("Avatars' own scripts run (sandboxed JavaScript)", p.avatarScripts);
@@ -546,32 +656,76 @@ void App::buildWindows() {
     static std::vector<LanGame> lanGames;
     static double joinPort = 0;
     static std::string joinPw;
-    draw("join", "Join Instance", 520, 460, [&](Gui& g) {
-        if (joinPort == 0) joinPort = settings.joinPort;
+    static LanGame joinTo;        // (one with a password, chosen: it is asked for)
+    draw("join", "Join someone", 760, 640, [&](Gui& g) {
         lan.open();
         lan.poll(lanGames, now);
+        auto go = [&](const std::string& host, uint16_t port) {
+            settings.joinHost = host, settings.joinPort = port;
+            settings.save();
+            status.clear();
+            join(host, port, joinPw);
+        };
+        if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
+        g.heading("On this network");
+        if (lanGames.empty()) {
+            static const char* dots[] = {"", ".", "..", "..."};
+            g.note(std::string("Looking for games on your Wi-Fi or cable") + dots[int(now * 2) % 4], theme::dim);
+        }
+        for (const LanGame& l : lanGames) {
+            const bool old = l.protocol != PROTOCOL_VERSION, full = l.most && l.players >= l.most;
+            std::string what = (l.world.empty() ? "the flat world" : l.world) + "   " + std::to_string(l.players) + " of " + std::to_string(l.most) + " here   " + l.host;
+            if (l.port != DEFAULT_PORT) what += ":" + std::to_string(l.port);
+            if (l.password) what += "   (password)";
+            if (full) what += "   (full)";
+            if (old) what += "   (another version of Spatia)";
+            const bool chosen = joinTo.port == l.port && joinTo.host == l.host;
+            if (g.bigButton(l.motd.empty() ? "A game" : l.motd, what, !old && !full, chosen ? theme::accent : theme::button)) {
+                if (l.password) joinTo = l, joinPw.clear();
+                else joinPw.clear(), go(l.host, l.port);
+            }
+            if (chosen && l.password) {
+                g.row(2);
+                g.field("lanpw", joinPw, true, "its password");
+                if (g.button("Join", !joinPw.empty(), theme::accent)) go(l.host, l.port);
+                g.endRow();
+            }
+        }
+        if (!settings.played.empty()) {
+            g.heading("Played before");
+            int gone = -1;
+            for (size_t i = 0; i < settings.played.size(); ++i) {
+                const Settings::Played p = settings.played[i];
+                if (std::any_of(lanGames.begin(), lanGames.end(), [&](const LanGame& l) { return l.host == p.host && l.port == p.port; })) continue;   // (above)
+                g.row(2);
+                if (g.button(p.name.empty() ? p.host : p.name + "   " + p.host)) joinTo = {}, joinPw.clear(), go(p.host, p.port);
+                if (g.button("Forget")) gone = int(i);
+                g.endRow();
+            }
+            if (gone >= 0) settings.played.erase(settings.played.begin() + gone), settings.save();
+        }
+        g.heading("By address");
+        if (joinPort == 0) joinPort = settings.joinPort;
         g.row(2);
-        g.label("Address", theme::dim);
-        g.field("addr", settings.joinHost, false, "host or IP");
+        g.label("Address (a name or an IP)", theme::dim);
+        g.field("addr", settings.joinHost, false, "host, or host:port");
         g.label("Port", theme::dim);
         g.number("port", joinPort, 1, 65535);
         g.label("Password", theme::dim);
         g.field("pw", joinPw, true, "(if it has one)");
-        g.endRow();
-        g.row(2);
-        if (g.button("Back")) closeWindow("join"), openWindow("play");
-        if (g.button("Join", true, theme::accent)) {
-            settings.joinPort = uint16_t(joinPort);
-            settings.save();
-            join(settings.joinHost, settings.joinPort, joinPw);
+        if (g.button("Back")) joinTo = {}, goHome();
+        if (g.button("Join", !settings.joinHost.empty(), theme::accent)) {
+            std::string host = settings.joinHost;
+            std::erase(host, ' ');
+            uint16_t port = uint16_t(joinPort);
+            if (const size_t c = host.find(':'); c != std::string::npos && c == host.rfind(':')) {   // (host:port, as it was sent to them)
+                const int n = std::atoi(host.c_str() + c + 1);
+                if (n > 0 && n < 65536) port = uint16_t(n), joinPort = n;
+                host.resize(c);
+            }
+            go(host, port);
         }
         g.endRow();
-        g.heading("On this network");
-        std::vector<std::string> rows;
-        for (const LanGame& l : lanGames) rows.push_back(l.motd + "   " + l.host + ":" + std::to_string(l.port));
-        const int k = g.list("lan", rows, -1, 5);
-        if (k >= 0) settings.joinHost = lanGames[size_t(k)].host, joinPort = lanGames[size_t(k)].port;
-        if (!status.empty()) g.note(status, {1, 0.85f, 0.5f, 1});
     });
 
     // ---- the file browser ----
@@ -657,13 +811,13 @@ void App::buildWindows() {
 
     // ---- settings: one page for each, opened from here ----
     draw("settings", "Settings", 520, 420, [&](Gui& g) {
-        const int k = g.tiles({{Icon::Screen, "Video"}, {Icon::Link, "Controls"}, {Icon::Speaker, "Sound"}, {Icon::Shapes, "Models"},
+        const int k = g.tiles({{Icon::Screen, "Video"}, {Icon::Link, "Controls"}, {Icon::Speaker, "Sound"}, {Icon::Person, "Avatars"},
                                {Icon::Browser, "Browser"}, {Icon::Sparkle, "API"}, {Icon::People, "OSC"}, {Icon::Mirror, "UI"},
                                {Icon::Back, "Done"}});
         if (k == 0) openWindow("video");
         if (k == 1) openWindow("controls");
         if (k == 2) openWindow("sound");
-        if (k == 3) openWindow("models");
+        if (k == 3) openWindow("modelset");
         if (k == 4) openWindow("browsing");
         if (k == 5) openWindow("api");
         if (k == 6) openWindow("osc");
@@ -741,12 +895,27 @@ void App::buildWindows() {
         if (g.bigButton("Done")) settings.save(), closeWindow("osc");
     });
     // the browser screens: which sites they may open
-    draw("browsing", "Browser", 560, 460, [&](Gui& g) {
+    draw("browsing", "Browser", 560, 620, [&](Gui& g) {
+        g.heading("Pages drawn by");
+        g.row(2);
+        for (BrowserKind k : {BrowserKind::Firefox, BrowserKind::Raccoon}) {
+            const bool on = browserKind() == k;
+            if (g.button(browserName(k), Browser::available(k) || on, on ? theme::accent : theme::button) && !on)
+                settings.browser = k == BrowserKind::Raccoon ? "raccoon" : "firefox", settings.save();
+        }
+        g.endRow();
+        if (!Browser::available(BrowserKind::Firefox)) g.note("Firefox isn't installed on this computer.", theme::dim);
+        if (!Browser::available(BrowserKind::Raccoon)) g.note("Raccoon's program (spatia-raccoon) isn't beside the game.", theme::dim);
+        g.note("Firefox shows any site as it is meant to be. Raccoon, our own browser, starts at once and takes less memory, but some "
+               "sites and videos don't work in it yet. Open screens load again when you switch.", theme::dim);
+        g.heading("What may load");
         g.note("Browser screens open only well-known sites (YouTube, Google, Wikipedia and a few more) unless you allow "
                "unknown sources. Someone else's screen may show any address: with unknown sources off, you see a notice instead.",
                theme::dim);
         if (g.check("Load unknown sources (any site)", settings.unknownSources)) settings.save();
         if (settings.unknownSources) g.note("Any page others put up will load on your computer.", theme::bad);
+        if (g.check("Show the host's streams", settings.hostStreams)) settings.save();
+        g.note("What the one hosting shows from their own computer (the Theater's screen, say). Off: a notice instead.", theme::dim);
         g.heading("Always allowed");
         std::string list;
         for (const std::string& d : knownSites()) list += (list.empty() ? "" : ", ") + d;
@@ -757,19 +926,27 @@ void App::buildWindows() {
     static int videoPage = 0;
     if (const char* vp = std::getenv("SPATIA_SHOT_VIDEOPAGE")) videoPage = std::atoi(vp);   // (dev aid: Settings > Video's page)
     draw("video", "Video", 680, 820, [&](Gui& g) {
-        const int now = settings.profile();
+        const int now = settings.profile(PostFx::dlssHere());
         g.label(now < 0 ? "Profile (custom)" : "Profile", theme::dim);
         const int p = g.tiles({{Icon::Sparkle, "Low", now == 0}, {Icon::Sparkle, "Medium", now == 1}, {Icon::Sparkle, "High", now == 2},
                                {Icon::Sparkle, "Ultra", now == 3}},
                               130, 90);
-        if (p >= 0) settings.setProfile(p), settings.save();
+        if (p >= 0) settings.setProfile(p, PostFx::dlssHere()), settings.save();
         g.note("Low suits a weak or old graphics card; Ultra a strong one. Each setting can then be changed on its own.", theme::dim);
+        if (g.check("Keep it smooth (lower the graphics by itself when needed)", settings.keepSmooth)) settings.save();
+        if (easeStep_ > 0) {
+            const char* const by = drawn_.antialias == 10 ? "DLSS Ultra Performance" : drawn_.antialias == 9 ? "DLSS Performance" : drawn_.antialias == 8 ? "DLSS Balanced"
+                                   : drawn_.antialias == 7 ? "DLSS Quality" : "";
+            g.note("Lowered now, " + std::to_string(easeStep_) + " of " + std::to_string(EASE_STEPS) + (ease_.forMemory() ? ", as memory is short" : ", to keep up") +
+                       (*by && PostFx::dlssHere() ? std::string(": ") + by : drawnRes_ < 1 ? ": resolution " + std::to_string(int(std::lround(drawnRes_ * 100))) + "%" : "") +
+                       ". Your settings come back when there is time to spare.", theme::ok);
+        }
         g.separator();
         {   // its pages: the picture, shadows and light, the effects (anti-aliasing, DLSS, TAA, AO, bloom), detail
-            const int pg = g.tiles({{Icon::Screen, "Picture", videoPage == 0}, {Icon::Sparkle, "Shadows and light", videoPage == 1},
-                                    {Icon::Shapes, "Effects", videoPage == 3}, {Icon::Gear, "Detail", videoPage == 2}},
-                                   130, 76);
-            static const int pages[] = {0, 1, 3, 2};
+            const int pg = g.tiles({{Icon::Screen, "Picture", videoPage == 0}, {Icon::Sparkle, "Lighting", videoPage == 1},
+                                    {Icon::Shapes, "Effects", videoPage == 3}, {Icon::Gear, "Detail", videoPage == 2}, {Icon::Play, "Headset", videoPage == 4}},
+                                   104, 76);
+            static const int pages[] = {0, 1, 3, 2, 4};
             if (pg >= 0) videoPage = pages[pg];
         }
         g.separator();
@@ -789,6 +966,9 @@ void App::buildWindows() {
             float fov = float(settings.fov);
             if (g.slider("Field of view", fov, 40, 120, "%.0f deg")) settings.fov = int(std::lround(fov));
             g.note("How much of the world shows, top to bottom (the desktop's: a headset has its own)", theme::dim);
+            percent("Resolution", settings.renderScale, 50, 150,
+                    settings.antialias >= 7 && PostFx::dlssHere() ? "The world's, of the window's size. With DLSS on, its mode decides instead (Effects)"
+                                                                  : "The world's, of the window's size: lower is faster and softer (menus stay sharp)");
             if (g.check("Fullscreen (F11)", settings.fullscreen)) settings.save();
             if (g.check("Vertical sync (no tearing, a little more delay)", settings.vsync)) gl::swapInterval(settings.vsync ? 1 : 0), settings.save();
             static const std::vector<int> caps = {0, 30, 60, 75, 90, 120, 144, 165, 240};
@@ -853,14 +1033,13 @@ void App::buildWindows() {
             }
             if (nvidia) {
                 if (!dlssWhy.empty()) g.note("DLSS and DLAA can't run here (" + dlssWhy + "): TAA takes their place.", theme::bad);
-                else if (inVr()) g.note("In VR, TAA takes their place (they keep one view's history, and there are two eyes).", theme::dim);
                 else g.note("NVIDIA DLSS is ready on this graphics card.", theme::ok);
             }
             if (settings.antialias >= 5) {
                 g.slider("Sharpen", settings.sharpen, 0, 1, "%.2f");
                 g.note("After TAA, DLAA and DLSS: gives back the detail their smoothing softens (0 off).", theme::dim);
             }
-            if (settings.antialias == 5 || (nvidia && (!dlssWhy.empty() || inVr()))) {
+            if (settings.antialias == 5 || (nvidia && !dlssWhy.empty())) {
                 float steady = 1 - (settings.taaBlend - 0.03f) / 0.27f;
                 if (g.slider("TAA steadiness", steady, 0, 1, "%.2f")) settings.taaBlend = 0.03f + (1 - steady) * 0.27f;
                 g.note("More: smoother, steadier edges, a faint trail behind what moves fast. Less: quicker to follow, less smoothed.", theme::dim);
@@ -877,6 +1056,28 @@ void App::buildWindows() {
             g.separator();
             g.note("Each of these redraws the picture once more every frame: for strong graphics cards (Ultra turns them on). In VR they "
                    "work on each eye; the camera prop's pictures and videos get them too.", theme::dim);
+        } else if (videoPage == 4) {
+            percent("Resolution", settings.vrScale, 50, 150, "Of what the headset asks for: lower is faster and softer. It changes a moment after you let go");
+            if (inVr()) {
+                const VR::Eye& e = vr_->eyes[0];
+                int w = e.width, h = e.height;
+                std::string s = "Now " + std::to_string(w) + " x " + std::to_string(h) + " for each eye";
+#ifdef SPATIA_VULKAN
+                if (settings.antialias >= 7 && PostFx::dlssHere() && vkgl::dlssRenderSize(settings.antialias - 6, e.width, e.height, w, h))
+                    s += ", drawn at " + std::to_string(w) + " x " + std::to_string(h) + " and upscaled by DLSS";
+#endif
+                g.note(s, theme::ok);
+            }
+            const bool dlss = PostFx::dlssHere();
+            int k = !dlss || settings.antialias < 7 ? 0 : settings.antialias - 6;
+            if (dlss) {
+                pick("DLSS", {"Off", "Quality (67%)", "Balanced (58%)", "Performance (50%)"}, k,
+                     "The world drawn smaller, then upscaled by NVIDIA's AI: much faster, nearly as sharp. (The same setting as in Effects)");
+                if (k > 0) settings.antialias = 6 + k;
+                else if (settings.antialias >= 7) settings.antialias = 5;   // (TAA)
+            } else g.note("DLSS can't run here (" + PostFx::dlssWhy() + ")", theme::dim);
+            pick("On the computer's screen", {"Nothing (fastest)", "The left eye", "The right eye"}, settings.vrMirror,
+                 "What the game's window shows while you play in the headset. Screenshots and recordings work either way");
         } else {
             pick("Texture quality", {"Low (512 px)", "Medium (1024 px)", "Full"}, settings.textureQuality,
                  "The largest a model's picture is kept on the graphics card: lower saves its memory (models loaded after the change)");
@@ -968,11 +1169,29 @@ void App::buildWindows() {
         }
         lastKey_ = 0;
     } else if (!isOpen("controls")) bindAct = -1;
-    draw("models", "Models and scripts", 520, 320, [&](Gui& g) {
+    draw("modelset", "Avatars and models", 520, 550, [&](Gui& g) {
+        g.heading("Your avatar");
+        int prot = settings.avatarProtection;
+        if (g.stepper("Protection", {"Off", "Encrypted, for everyone here", "Encrypted, for those I choose", "The rest see pictures", "The rest see its surface"}, prot)) {
+            settings.avatarProtection = prot, settings.save();
+            if (screen == Page::World) offerMyAvatar();   // (sealed again, or not)
+        }
+        static const char* const SAYS[] = {
+            "The host gets your avatar's file, and everyone here keeps a copy on their disk.",
+            "Your avatar is encrypted before it leaves this computer: the host passes it on without the key, and nobody's game keeps "
+            "it on disk. Whoever sees it still has it in memory, so someone with a hacked game could copy it.",
+            "Encrypted, and the key goes only to the players you allow (Menu > Players). The others see the default avatar and never "
+            "get your model.",
+            "The players you allow (Menu > Players) get your avatar. For each of the others your computer draws it as they see it and "
+            "sends the pictures: its model, rig and scripts never leave. It costs you frames and upload for each of them.",
+            "The players you allow (Menu > Players) get your avatar. The others get only the faces they can see, as they move: no rig, blend shapes, scripts or "
+            "hidden parts, but someone could still collect its shape by watching it from every side. It costs you upload for each of them."};
+        g.note(SAYS[prot], prot == 0 ? theme::bad : theme::dim);
+        g.separator();
         g.check("Run models' own shaders (where the host allows them)", settings.showCustomShaders);
         g.check("Run avatars' own scripts (where the host allows them)", settings.avatarScripts);
         g.note("Each player's can be turned off on its own: People.", theme::dim);
-        if (g.bigButton("Done")) settings.save(), closeWindow("models");
+        if (g.bigButton("Done")) settings.save(), closeWindow("modelset");
     });
     // sound: the devices and volumes; the microphone, what it hears and what is sent; the equaliser over its spectrum
     static int soundPage = std::getenv("SPATIA_SHOT_SOUNDPAGE") ? std::atoi(std::getenv("SPATIA_SHOT_SOUNDPAGE")) : 0;   // (dev aid: a page shown)
@@ -1072,9 +1291,10 @@ void App::buildWindows() {
         if (k == 4) openWindow("chat");
         if (k == 5) leave("");
     });
-    draw("avatarmenu", "Avatar", 520, 300, [&](Gui& g) {
+    draw("avatarmenu", "Avatar", 520, 420, [&](Gui& g) {
         const int k = g.tiles({{Icon::Person, "Change"}, {Icon::Shapes, "Its menu"}, {Icon::Back, "Back"}}, 115, 120);
-        g.note("Change: another avatar. Its menu: what it wears, its shape, its height.", theme::dim);
+        g.note("Change: another avatar. Its menu: what it wears, its colours and shape.", theme::dim);
+        if (me && myAvatar_.gpu) heightRow(g, *me, madeCm(madeModels_.count("me") ? "me" : ""), "avatarmenu");
         if (k == 0) closeWindow("avatarmenu"), openAvatars(AvatarFor::World, me ? me->id : "");
         if (k == 1) openWindow("avatar");
         if (k == 2) closeWindow("avatarmenu");
@@ -1103,11 +1323,11 @@ void App::buildWindows() {
         g.separator();
         std::vector<Tile> t = {{Icon::Screen, "Placed"}};
         if (host) t.push_back({Icon::Shield, "Settings"}), t.push_back({Icon::Globe, "Change"});
-        t.push_back({Icon::Back, "Back"});
+        t.push_back({Icon::Plus, "My own"}), t.push_back({Icon::Back, "Back"});
         const int k = g.tiles(t, 110, 120);
         g.note(host ? "Placed: your models, the mirrors and browsers up. Settings: the world's limits, password, bans. Change: another "
                       "world for everyone. What each player may do: Menu > Players."
-                    : "Placed: your models, the mirrors and browsers up. Players (in the menu): mute, block.",
+                    : "Placed: your models, the mirrors and browsers up. My own: leave, and start an instance of yours. Players (in the menu): mute, block.",
                theme::dim);
         const std::string picked = k >= 0 ? t[size_t(k)].label : "";
         if (picked == "Placed") openWindow("screens");
@@ -1117,6 +1337,7 @@ void App::buildWindows() {
             relist();
             closeWindow("world"), openWindow("worlds");
         }
+        if (picked == "My own") closeWindow("world"), openWindow("create");
         if (picked == "Back") closeWindow("world");
         note(g);
     });
@@ -1127,8 +1348,8 @@ void App::buildWindows() {
         // defaults), then each one here; a change applies at once (what is over it is taken away) and is kept ----
         if (host) {
             static const char* heads[] = {"Player", "Interact", "Props", "How many", "Triangles", "L (mm)", "W (mm)", "H (mm)",
-                                          "Mirrors", "Browsers", "Pens", "Editor", "Phys wand", "", ""};
-            constexpr int COLS = 15;
+                                          "Mirrors", "Browsers", "Pens", "Editor", "Phys wand", "Magnet", "", ""};
+            constexpr int COLS = 16;
             g.note("Interact off: they can only walk about (no placing, moving, pressing or drawing). Numbers: type, then Enter.", theme::dim);
             g.row(COLS);
             for (const char* h : heads) g.label(h, theme::dim);
@@ -1153,7 +1374,7 @@ void App::buildWindows() {
                 num("/l", a.maxPropSize.z * 1000, 10, 1000000, [&](double v) { a.maxPropSize.z = float(v / 1000); });
                 num("/w", a.maxPropSize.x * 1000, 10, 1000000, [&](double v) { a.maxPropSize.x = float(v / 1000); });
                 num("/h", a.maxPropSize.y * 1000, 10, 1000000, [&](double v) { a.maxPropSize.y = float(v / 1000); });
-                box(a.mirrors), box(a.browsers), box(a.pens), box(a.editor), box(a.physWand);
+                box(a.mirrors), box(a.browsers), box(a.pens), box(a.editor), box(a.physWand), box(a.magnet);
                 if (peer) {
                     if (g.button("Kick")) host->kick(peer, "");
                     if (g.button("Ban", true, theme::bad)) host->ban(peer, "");
@@ -1201,9 +1422,16 @@ void App::buildWindows() {
             g.heading(p.name);
             g.note("Signature " + p.uuid, theme::dim);
             if (!p.avatarHash.empty())
-                g.label("Avatar: " + humanBytes(p.avatarStats.bytes) + ", " + std::to_string(p.avatarStats.triangles) + " triangles" +
+                g.label("Avatar: " + humanBytes(p.avatarStats.bytes) + ", " + (p.avatarSealed && session.avatarKey(p).empty() ? std::string("protected") : std::to_string(p.avatarStats.triangles) + " triangles") +
                             (p.avatarStats.customShaders ? ", own shaders" : ""),
                         theme::dim);
+            if (const std::string why = session.avatarWhyNot(p); !why.empty()) g.note("Their avatar is " + why + ".", theme::dim);
+            if (session.avatarProtected()) g.label(p.seesMine ? "They have your avatar" : p.seesStream ? "They see your avatar streamed" : "They see you as the default avatar", theme::dim);
+            if (settings.avatarProtection >= 2 && g.check(settings.avatarProtection == 2 ? "They may see my avatar" : "They may have my avatar", pp.showAvatar)) {
+                peerBook.save();
+                if (pp.showAvatar) session.shareAvatar();
+                else offerMyAvatar();   // (a new key, which they don't get)
+            }
             if (g.slider("Volume", pp.volume, 0, 2)) peerBook.dirty = true;
             g.row(2);
             if (g.check("Muted", pp.muted)) peerBook.save();
@@ -1304,7 +1532,10 @@ void App::buildWindows() {
                 int v = cfg.choices[i].value;
                 if (g.stepper(cfg.choices[i].name, cfg.choices[i].options, v)) a.setChoice(i, v);
             }
-            if (t.empty() && cfg.choices.empty()) g.note("It has nothing to switch: an avatar.json beside the model gives it a menu (docs/avatars.md).", theme::dim);
+            bool hues = false;   // (its colours)
+            for (AvatarSlider& sl : cfg.sliders)
+                if (!sl.hue.empty()) g.slider(sl.name, sl.value, 0, 1), hues = true;
+            if (t.empty() && cfg.choices.empty() && !hues) g.note("It has nothing to switch: an avatar.json beside the model gives it a menu (docs/avatars.md).", theme::dim);
         } else if (avatarTab == 1) {   // its face: the puppets (pads), then the emotions
             for (size_t i = 0; i < cfg.puppets.size(); ++i) {
                 AvatarPuppet& pu = cfg.puppets[i];
@@ -1315,25 +1546,12 @@ void App::buildWindows() {
             }
             if (g.bigButton("Emotions", "Faces to switch on and off (Q, or the right controller's lower button)")) quickTab = 0, closeAll(), openWindow("emotions");
         } else if (avatarTab == 2) {
-            for (AvatarSlider& sl : cfg.sliders) g.slider(sl.name, sl.value, 0, 1);
-            if (cfg.sliders.empty()) g.note("No shape sliders.", theme::dim);
+            bool any = false;
+            for (AvatarSlider& sl : cfg.sliders)
+                if (sl.hue.empty()) g.slider(sl.name, sl.value, 0, 1), any = true;
+            if (!any) g.note("No shape sliders.", theme::dim);
         } else {
-        {   // its height: within what this host allows; kept with the character, sent when let go
-            const Policy& pol = session.policy;
-            const float made = madeCm(madeModels_.count("me") ? "me" : "");
-            static float dragging = -1;
-            float h = dragging >= 0 ? dragging : avatarHeightCm(pol, made, me ? me->heightCm : 0);
-            if (g.slider("Height", h, pol.minAvatarCm, pol.maxAvatarCm, "%.0f cm")) dragging = h;
-            if (dragging >= 0 && !uiIn_["avatar"].down) {   // (let go: kept, and the host told)
-                if (me) characters::setHeight(*me, std::round(dragging));
-                dragging = -1;
-            }
-            char line[200];
-            std::snprintf(line, sizeof line, "As made: %.0f cm. Shown at %.0f cm. This host allows %.0f to %.0f cm.", made, myShownCm_,
-                          pol.minAvatarCm, pol.maxAvatarCm);
-            g.note(line, theme::dim);
-            if (me && me->heightCm > 0 && g.button("As made")) characters::setHeight(*me, 0);
-        }
+            if (me) heightRow(g, *me, madeCm(madeModels_.count("me") ? "me" : ""), "avatar");
             const Model& m = a.gpu->model;
             g.note(std::to_string(m.stats.triangles) + " triangles, " + std::to_string(m.bones.size()) + " bones, " + std::to_string(m.morphs.size()) +
                        " shapes" + (a.humanoidBody() ? ", a full body" : ""),
@@ -1494,6 +1712,8 @@ void App::buildWindows() {
                 tool({Icon::Camera, 0, "Camera"}, pol.props, "This instance doesn't allow placing models.", [this] { placePropBytes(cameraProp(), 1, "a camera"); });
                 tool({Icon::Sparkle, 0, "Phys Wand"}, pol.props && pol.physWand, "The host doesn't let you use the phys wand.",
                      [this] { placePropBytes(wandProp(), 1, "the phys wand"); });
+                tool({Icon::Magnet, 0, "Magnet"}, pol.props && pol.magnet, "The host doesn't let you use the Magnet.",
+                     [this] { placePropBytes(magnetProp(), 1, "a magnet"); });
             } else if (quickTab == 5) {   // ---- Place > Models: + (another, from a file), then those placed, the most used first ----
                 title = "Models";
                 opts.push_back({Icon::Plus, 0, "Add a model..."});
@@ -1760,7 +1980,7 @@ void App::buildWindows() {
 
     // ---- the editor (Place > Editor, on till switched off there or closed here): its tools. Select, Scale, Draw and
     // Push/Pull are modes, held till chosen again; the rest act at once (client/editor.cpp) ----
-    draw("editor", "Editor", 300, 600, [&](Gui& g) {
+    draw("editor", "Editor", 320, 560, [&](Gui& g) {
         const EditTool t = editTool();
         const size_t n = editSelected();
         auto mode = [&](Icon icon, const char* label, EditTool m, bool enabled = true) {
@@ -1776,13 +1996,46 @@ void App::buildWindows() {
         g.endRow();
         g.row(2);
         mode(Icon::Pen, "Draw", EditTool::Draw);
+        mode(Icon::Screen, "Rectangle", EditTool::Rectangle);
+        g.endRow();
+        g.row(2);
+        mode(Icon::Circle, "Circle", EditTool::Circle);
+        mode(Icon::Polygon, "Polygon", EditTool::Polygon);
+        g.endRow();
+        if (t == EditTool::Polygon) {
+            g.row(3);
+            if (g.button("Fewer", settings.editSides > 3)) --settings.editSides, settings.save();
+            g.label(std::to_string(settings.editSides) + " sides");
+            if (g.button("More", settings.editSides < 24)) ++settings.editSides, settings.save();
+            g.endRow();
+        }
+        g.row(2);
         mode(Icon::Box, "Push/Pull", EditTool::PushPull);
+        mode(Icon::Trash, "Eraser", EditTool::Erase);
         g.endRow();
         g.row(2);
         if (g.iconButton(Icon::Left, "Undo", 0, 0, editCanUndo())) editUndo();
         if (g.iconButton(Icon::Right, "Redo", 0, 0, editCanRedo())) editRedo();
         g.endRow();
         if (g.iconButton(Icon::Export, "Save", 0, 0, true)) editSave();
+        // the lengths shown while drawing and pushing, and the step they keep to
+        g.row(3);
+        for (const char* u : {"mm", "cm", "m"})
+            if (g.button(u, true, settings.editUnit == u ? theme::accent : theme::button)) settings.editUnit = u, settings.save();
+        g.endRow();
+        static const float STEPS[] = {0, 0.001f, 0.002f, 0.005f, 0.01f, 0.02f, 0.05f, 0.1f, 0.25f, 0.5f, 1};
+        constexpr int COUNT = int(std::size(STEPS));
+        int at = 0;
+        for (int i = 0; i < COUNT; ++i)
+            if (std::fabs(STEPS[i] - settings.editStep) < std::fabs(STEPS[at] - settings.editStep)) at = i;
+        const float shown = STEPS[at] * (settings.editUnit == "mm" ? 1000.0f : settings.editUnit == "m" ? 1.0f : 100.0f);
+        char step[48];
+        std::snprintf(step, sizeof step, "Step %g %s", double(shown), settings.editUnit.c_str());
+        g.row(3);
+        if (g.button("-", at > 0)) settings.editStep = STEPS[at - 1], settings.save();
+        if (g.button(at ? step : "No step")) settings.editStep = at ? 0 : 0.01f, settings.save();   // (its own button: off, on)
+        if (g.button("+", at + 1 < COUNT)) settings.editStep = STEPS[at + 1], settings.save();
+        g.endRow();
         g.note(n ? std::to_string(n) + " selected" : "Nothing selected", n ? theme::text : theme::dim);
         g.note(editHint(), theme::dim);
         if (!inVr()) g.note("Hold Alt to use this window with the mouse.", theme::dim);
@@ -1925,11 +2178,22 @@ void App::buildWindows() {
             changed = g.slider("Height", sc.h, 0.3f, 4, "%.2f m") || changed;
         }
         if (sc.kind == ScreenKind::Browser) {
-            if (const std::string st = browserStatus(sc.id); !st.empty()) g.note("Firefox: " + st, theme::dim);
+            if (const std::string st = browserStatus(sc.id); !st.empty()) g.note(std::string(browserName(browserKind())) + ": " + st, theme::dim);
             g.row(2);
             g.field("url", urlEdit, false, "https://...");
-            if (g.button("Go")) sc.url = urlEdit, changed = true;
+            if (g.button("Go")) goToUrl(sc.id, urlEdit);
             g.endRow();
+            if (sc.shared && host) g.note("localhost:8080 shows everyone what runs on this computer at that port (OBS, a video server).", theme::dim);
+            // another open browser's page, put on this one
+            std::vector<std::string> pages, labels;
+            for (const auto& [id, b] : browsers_)
+                if (const std::string u = b->pageUrl(); id != sc.id && !isStreamUrl(u) && (u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0) &&
+                                                        u.rfind("http://127.0.0.1", 0) != 0 && u != sc.url)
+                    pages.push_back(u), labels.push_back("Show here: " + u);
+            if (!pages.empty()) {
+                const int n = g.list("pages", labels, -1, 2);
+                if (n >= 0) goToUrl(sc.id, pages[size_t(n)]), urlEdit = pages[size_t(n)];
+            }
         }
         if (changed) updateScreen(sc);
         g.row(2);
@@ -2027,6 +2291,7 @@ void App::holdWindow(Window& win, int sw, int sh) {
     const int h = std::clamp(vrUiHand_, 0, 1);
     const vec3 o = vrRayO_[h], d = vrRayD_[h];
     if (start) {
+        if (moving) setWindowXf(win, windowXf(win)), win.pile = 0, win.back = win.backV = 0;   // (taken out of its pile: the others come forward)
         winHold_ = {};
         winHold_.w = win.w, winHold_.h = win.h;
         std::copy(win.vrPos, win.vrPos + 3, winHold_.vrPos);

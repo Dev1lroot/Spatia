@@ -1,3 +1,4 @@
+#include "common/stream_relay.hpp"
 #include "common/types.hpp"
 #include <algorithm>
 #include <cmath>
@@ -125,6 +126,8 @@ void Policy::write(Writer& w) const {
     w.u8(editor);
     w.u8(physWand);
     w.u8(interact);
+    w.u8(protectedAvatars);
+    w.u8(magnet);
 }
 
 bool Policy::read(Reader& r) {
@@ -152,6 +155,8 @@ bool Policy::read(Reader& r) {
     p.editor = r.u8() != 0;
     p.physWand = r.u8() != 0;
     p.interact = r.u8() != 0;
+    p.protectedAvatars = r.u8() != 0;
+    p.magnet = r.u8() != 0;
     if (!r.ok) return false;
     *this = p;
     return true;
@@ -180,7 +185,7 @@ std::string checkAvatar(const Policy& p, const ModelStats& s) {
 Abilities Abilities::unlimited() {
     Abilities a;
     a.maxProps = 1000, a.maxPropTriangles = 10000000, a.maxPropSize = {1000, 1000, 1000};
-    a.mirrors = a.browsers = a.pens = a.editor = a.physWand = true;
+    a.mirrors = a.browsers = a.pens = a.editor = a.physWand = a.magnet = true;
     return a;
 }
 
@@ -190,7 +195,7 @@ void Abilities::applyTo(Policy& p) const {
     p.props = props;
     p.maxPropsPerPlayer = maxProps, p.maxPropTriangles = maxPropTriangles, p.maxPropSize = maxPropSize;
     p.mirrors = mirrors, p.browsers = browsers, p.pens = pens;
-    p.editor = editor, p.physWand = physWand;
+    p.editor = editor, p.physWand = physWand, p.magnet = magnet;
 }
 
 std::string checkProp(const Policy& p, const ModelStats& s, float scale) {
@@ -225,7 +230,7 @@ bool readScreen(Reader& r, Screen& s) {
     s.url = r.str(2048);
     const uint8_t flags = r.u8();
     s.pinned = flags & 1, s.locked = flags & 2;
-    if (s.kind == ScreenKind::Browser && !s.url.empty() && s.url.rfind("https://", 0) != 0 && s.url.rfind("http://", 0) != 0) s.url.clear();
+    if (s.kind == ScreenKind::Browser && !s.url.empty() && s.url.rfind("https://", 0) != 0 && s.url.rfind("http://", 0) != 0 && !isStreamUrl(s.url)) s.url.clear();
     return r.ok && (k == 1 || k == 2);
 }
 

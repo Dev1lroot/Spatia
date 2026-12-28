@@ -24,6 +24,7 @@ bool readPropConfig(const Files& files, PropConfig& cfg) {
     if (j.contains("camera") && j.at("camera").is_boolean()) cfg.camera = j.at("camera").get<bool>();
     if (j.contains("pen") && j.at("pen").is_boolean()) cfg.pen = j.at("pen").get<bool>();
     if (j.contains("wand") && j.at("wand").is_boolean()) cfg.wand = j.at("wand").get<bool>();
+    if (j.contains("magnet") && j.at("magnet").is_boolean()) cfg.magnet = j.at("magnet").get<bool>();
     if (j.contains("physics") && j.at("physics").is_object()) {
         const json& p = j.at("physics");
         cfg.gravity = true;   // (physics given: it falls, unless it says it doesn't)
@@ -176,6 +177,24 @@ std::vector<uint8_t> penProp() {
     f["model.mtl"] = bytesOf("newmtl Body\nKd 0.92 0.92 0.94\nnewmtl Grip\nKd 0.12 0.12 0.14\nnewmtl Point\nKd 0.1 0.1 0.1\n"
                              "newmtl Band\nKd 0.75 0.75 0.78\nnewmtl Eraser\nKd 0.95 0.45 0.5\n");
     f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Pen", "grab": true, "pen": true})");
+    return writeZip(f);
+}
+
+std::vector<uint8_t> magnetProp() {
+    Obj o;
+    const float t = 0.011f;
+    o.box("Grip", -0.012f, -0.012f, 0.01f, 0.012f, 0.012f, 0.12f);
+    o.box("Band", -0.014f, -0.014f, 0.0f, 0.014f, 0.014f, 0.012f);
+    o.box("Red", -0.032f, -t, -0.028f, 0.032f, t, 0.0f);         // (the bow, its corners cut)
+    o.box("Red", -0.045f, -t, -0.045f, 0.045f, t, -0.022f);
+    o.box("Red", -0.052f, -t, -0.1f, -0.026f, t, -0.038f);       // (the arms)
+    o.box("Red", 0.026f, -t, -0.1f, 0.052f, t, -0.038f);
+    o.box("Pole", -0.052f, -t, MAGNET_TIP_Z, -0.026f, t, -0.1f);
+    o.box("Pole", 0.026f, -t, MAGNET_TIP_Z, 0.052f, t, -0.1f);
+    Files f;
+    f["model.obj"] = o.text();
+    f["model.mtl"] = bytesOf("newmtl Grip\nKd 0.12 0.12 0.14\nnewmtl Band\nKd 0.7 0.7 0.74\nnewmtl Red\nKd 0.85 0.12 0.1\nnewmtl Pole\nKd 0.86 0.87 0.9\n");
+    f["prop.json"] = bytesOf(R"({"model": "model.obj", "name": "Magnet", "grab": true, "magnet": true})");
     return writeZip(f);
 }
 

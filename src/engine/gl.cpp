@@ -10,12 +10,18 @@ namespace spatia::gl {
 #ifdef SPATIA_VULKAN
 bool vulkan() { return vkgl::active(); }
 bool rayTracing() { return vkgl::rtAvailable(); }
-void swapBuffers(GLFWwindow* window) { if (vkgl::active()) vkgl::present(); else glfwSwapBuffers(window); }
+void swapBuffers(GLFWwindow* window, bool show) {
+    if (vkgl::active()) vkgl::present(show);
+    else glfwSwapBuffers(window);   // (shown or not: without it OpenGL's frames pile up, and it stalls)
+}
 void swapInterval(int n) { if (vkgl::active()) vkgl::setVsync(n != 0); else glfwSwapInterval(n); }
 #else
 bool vulkan() { return false; }
 bool rayTracing() { return false; }
-void swapBuffers(GLFWwindow* window) { glfwSwapBuffers(window); }
+void swapBuffers(GLFWwindow* window, bool show) {
+    (void)show;
+    glfwSwapBuffers(window);
+}
 void swapInterval(int n) { glfwSwapInterval(n); }
 #endif
 

@@ -281,6 +281,28 @@ bool readFormaState(const std::vector<uint8_t>& bytes, ModelState& st, std::stri
         }
         st.bake = b;
     }
+    // its lamps (forma_model reads them for Spatia's own renderer: these are for Animus', which draws the level)
+    for (const json& oj : at(root, "objects").is_array() ? at(root, "objects") : json::array()) {
+        const std::string kind = str(at(oj, "kind"));
+        if (!oj.is_object() || st.objects.size() >= 256 || kind == "camera" || kind == "spawn") continue;
+        SceneObject o;
+        o.kind = kind == "spot" ? SceneObject::SpotLight : kind == "directional" ? SceneObject::DirectionalLight : SceneObject::PointLight;
+        auto place = [&](const char* k, Vec3& v) {
+            const json& p = at(oj, k);
+            if (!p.is_array() || p.size() < 3) return false;
+            v = Vec3(num(p.at(0)), num(p.at(1)), num(p.at(2)));
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        };
+        if (!place("pos", o.pos)) continue;
+        if (!place("target", o.target)) o.target = o.pos;
+        o.hidden = at(oj, "hidden").is_boolean() && at(oj, "hidden").get<bool>();
+        o.enabled = !(at(oj, "enabled").is_boolean() && !at(oj, "enabled").get<bool>());
+        if (const json& c = at(oj, "color"); c.is_array() && c.size() >= 3)
+            o.color = Color(float(std::clamp(num(c.at(0)), 0.0, 1.0)), float(std::clamp(num(c.at(1)), 0.0, 1.0)), float(std::clamp(num(c.at(2)), 0.0, 1.0)));
+        o.intensity = std::clamp(num(at(oj, "intensity"), 3), 0.0, 1e5), o.range = std::clamp(num(at(oj, "range"), 15), 0.01, 1e5);
+        o.coneAngle = std::clamp(num(at(oj, "coneAngle"), 50), 1.0, 179.0), o.softness = std::clamp(num(at(oj, "softness"), 0.3), 0.0, 1.0);
+        st.objects.push_back(o);
+    }
     if (masks.over) std::fprintf(stderr, "model: its Material Brush paint is more than %zu MB: what did not fit is left out\n", kMaxMaskBytes >> 20);
     return true;
 }

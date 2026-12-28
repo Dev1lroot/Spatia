@@ -99,7 +99,7 @@ App::usableAt, so what shows as pressable is what is pressed; keep any new way o
 
 The repository is public (github.com/Dev1lroot/Spatia). Avatars, props and worlds made by or for people (their
 own characters) are user content: never commit them, name them, or describe them in code, docs, tests or commit
-messages. Only `assets/avatars/default.forma` and `assets/avatars/sample` are tracked (`.gitignore` keeps the rest of
+messages. Only `assets/avatars/default` (Spatia's own robot, made by `tools/make_default_avatar.py`), `default.forma` and `sample` are tracked (`.gitignore` keeps the rest of
 `assets/avatars` out); tests of private content go in `tests/private/` (ignored, compiled in only where it is). Use
 the sample, or made-up names (Fox, Davy), in examples.
 

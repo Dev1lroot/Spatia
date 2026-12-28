@@ -1228,6 +1228,18 @@ bool loadForma(const std::vector<uint8_t>& bytes, Model& out, std::string& error
     return true;
 }
 
+Model loadDefaultAvatar(const std::string& assetsDir) {
+    Model m;
+    std::string err;
+    std::vector<uint8_t> bytes;
+    bool ok = false;
+    for (const char* f : {"/avatars/default.avatar", "/avatars/default.forma"})
+        if (!ok && !assetsDir.empty() && readFileBytes(assetsDir + f, bytes)) m = Model(), ok = loadModel(bytes, m, err);
+    if (!ok) m = Model(), loadModel(defaultAvatarForma(), m, err);
+    m.stats.size.y = std::max(m.stats.size.y, m.max.y);
+    return m;
+}
+
 bool readFileBytes(const std::string& path, std::vector<uint8_t>& out, size_t maxBytes) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return false;

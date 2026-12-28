@@ -232,8 +232,9 @@ void World::Grid::build() {
 using pick::rayBox;
 using pick::rayTri;
 
-float World::levelHit(vec3 o, vec3 d, float reach) const {
+float World::levelHit(vec3 o, vec3 d, float reach, vec3* normal) const {
     float best = reach;
+    if (normal) *normal = {0, 1, 0};
     if (!loaded_) {   // (the flat world: its floor)
         if (d.y < -1e-9f && o.y >= 0) best = std::min(best, -o.y / d.y);
         return best < reach ? best : -1;
@@ -254,7 +255,14 @@ float World::levelHit(vec3 o, vec3 d, float reach) const {
             for (int n = 0; n < g.nx + g.nz + 2; ++n) {
                 for (uint32_t i : g.cells[size_t(k) * size_t(g.nx) + size_t(j)]) {
                     const float t = rayTri(o, d, g.tris[i].a, g.tris[i].b, g.tris[i].c);
-                    if (t >= 0 && t < best) best = t;
+                    if (t < 0 || t >= best) continue;
+                    best = t;
+                    if (normal) {
+                        const float *a = g.tris[i].a, *b = g.tris[i].b, *c = g.tris[i].c;
+                        const vec3 n = cross(vec3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), vec3(c[0] - a[0], c[1] - a[1], c[2] - a[2]));
+                        const float l = length(n);
+                        if (l > 0) *normal = n * ((dot(n, d) > 0 ? -1.0f : 1.0f) / l);
+                    }
                 }
                 const float leave = std::min(nextX, nextZ);
                 if (best <= leave || leave >= reach) break;
@@ -277,6 +285,14 @@ float World::rayHit(vec3 o, vec3 d, float reach) const {
     for (const Part& p : parts_)   // (the moving parts, where they are now)
         if (const float t = partHit(p, o, d, best); t >= 0 && t < best) best = t;
     return best < reach ? best : -1;
+}
+
+float World::surfaceAt(vec3 o, vec3 d, float reach, vec3& normal) const {
+    const float t = levelHit(o, d, reach, &normal);
+    if (t < 0) return -1;
+    for (const Part& p : parts_)
+        if (const float m = partHit(p, o, d, t); m >= 0 && m < t) return -1;
+    return t;
 }
 
 V3 World::spawn(float* yaw) const {

@@ -1,0 +1,24 @@
+# A browser screen's page drawn by Raccoon (../../../Raccoon, beside Spatia), in a program of its own: src/main.rs.
+# Built by Spatia's CMake (SPATIA_RACCOON) where cargo and Raccoon's sources are.
+[package]
+name = "spatia-raccoon"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+raccoon = { path = "../../../Raccoon/app", default-features = false }
+raccoon-engine = { path = "../../../Raccoon/crates/engine" }
+raccoon-gfx = { path = "../../../Raccoon/crates/gfx", default-features = false }
+raccoon-net = { path = "../../../Raccoon/crates/net" }
+
+[profile.release]
+codegen-units = 16
+strip = true
+
+# (as Raccoon's own workspace has it)
+[patch.crates-io]
+rquickjs-sys = { path = "../../../Raccoon/vendor/rquickjs-sys" }
+
+[workspace]

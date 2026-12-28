@@ -1,3 +1,4 @@
+#include "common/game_rules.hpp"
 #include "common/forma_pack.hpp"
 #include "common/pack_check.hpp"
 #include "common/pack_sign.hpp"
@@ -5,6 +6,7 @@
 #include "client/avatar_script.hpp"
 #include "common/model.hpp"
 #include "common/world_scripts.hpp"
+#include "common/world_extras.hpp"
 #include "engine/image.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -337,7 +339,7 @@ void checkProp(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no prop.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("prop.json isn't valid JSON (an object)");
-    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "pen", "wand", "scripts"}, r);
+    keys(j, "prop.json", {"model", "name", "author", "description", "scale", "rotate", "materials", "physics", "grab", "camera", "pen", "wand", "magnet", "scripts"}, r);
     if (!want(j, "model", &json::is_string, "the model's file name", "prop.json", r)) return r.errors.push_back("prop.json: no \"model\"");
     const std::string mp = cleanPath(j["model"].get<std::string>());
     if (!f.count(mp)) return r.errors.push_back("prop.json: the model \"" + mp + "\" isn't in it");
@@ -416,7 +418,21 @@ void checkWorld(const Files& f, PackReport& r) {
     if (it == f.end()) return r.errors.push_back("no world.json");
     const json j = json::parse(it->second.begin(), it->second.end(), nullptr, false);
     if (!j.is_object()) return r.errors.push_back("world.json isn't valid JSON (an object)");
-    keys(j, "world.json", {"name", "author", "description", "level", "spawn", "objects", "scripts"}, r);
+    keys(j, "world.json", {"name", "author", "description", "level", "spawn", "objects", "scripts", "screens", "pens", "rules"}, r);
+    if (j.contains("rules")) {
+        std::vector<std::string> wrong;
+        const GameRules rules = readGameRules(j["rules"], wrong);
+        for (const std::string& w : wrong) r.errors.push_back("world.json " + w);
+        if (!rules.empty()) r.info.push_back("world: asks for " + std::to_string(rules.set.size()) + " game rules (its host confirms them)");
+    }
+    WorldExtras extras;
+    readWorldExtrasJson(std::string(it->second.begin(), it->second.end()), extras, r.errors);
+    for (const char* list : {"screens", "pens"})
+        if (j.contains(list) && j[list].is_array())
+            for (size_t i = 0; i < j[list].size(); ++i)
+                keys(j[list][i], std::string("world.json ") + list + "[" + std::to_string(i) + "]", {"position", "turn", "tip", "kind", "width", "height", "url", "locked"}, r);
+    if (!extras.screens.empty() || !extras.pens.empty())
+        r.info.push_back("world: " + std::to_string(extras.screens.size()) + " screens, " + std::to_string(extras.pens.size()) + " pens of its own");
     if (!want(j, "level", &json::is_string, "the level's .scena or .forma", "world.json", r)) return r.errors.push_back("world.json: no \"level\"");
     const std::string lp = cleanPath(j["level"].get<std::string>());
     if (!f.count(lp)) return r.errors.push_back("world.json: the level \"" + lp + "\" isn't in it");

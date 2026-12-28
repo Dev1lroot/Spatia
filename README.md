@@ -3,7 +3,8 @@
 **Spatia** is a decentralized VR social platform from Dev1lroot Software. You can play it in a headset (OpenXR:
 SteamVR, Monado, Meta Quest Link ...) or on the desktop with a mouse and keyboard. There is no central service and
 no account: a session is hosted by one of its players, or by the dedicated `spatia-server`. Everyone brings their
-own avatar, props and worlds, and the host checks all of it before anyone else sees it.
+own avatar, props and worlds, and all of it is checked before anyone sees it (by the host, or
+by each player's game where an avatar is protected).
 
 Spatia is written in C++20. It draws with Vulkan (OpenGL as a fallback) and runs on Linux and Windows. It is in
 beta (1.0.0-beta): expect rough edges, and changes to the wire protocol between versions.
@@ -21,18 +22,24 @@ beta (1.0.0-beta): expect rough edges, and changes to the wire protocol between 
   - tails, ears and hair swing with spring physics;
   - lipsync from your microphone (15 visemes), and blinking;
   - a menu of toggles, choices, sliders, puppets and emotions from `avatar.json`;
-  - sandboxed JavaScript avatar scripts.
+  - sandboxed JavaScript avatar scripts;
+  - protection: avatars are encrypted from player to player, so the host can't read them and nobody keeps them on disk.
+    Those you don't trust can be shown only the faces they see as you move: never the rig, scripts or hidden parts.
 - **Props and worlds.** Place props that fall, can be thrown, and have working buttons. Worlds made in Forma bring
   their doors, lifts and buttons with them, and their entity scripts run on the host.
   - They look as Forma shows them: PBR materials, smooth shading and painted textures.
   - Their spawn points, and which parts collide, are set in Forma.
   - Walls stop you, and you slide along them.
-  - A Lobby world comes with the game.
+  - A Lobby comes with the game, a Classroom with a blackboard to paint on, and a Theater with a big screen.
+- **Painting.** A 3D pen draws in the air, or leaves its paint on the walls.
+- **A 3D editor in the world.** Draw, Rectangle, Push/Pull, Eraser, Union, Split and Scale on Forma's kernel, with
+  Forma's snapping (axes, corners, middles, edges) and lengths in mm, cm or m that go in steps you choose.
 - **Poses.** Crouch, sit in the air or on the floor, lie face up or down, crawl, plus an avatar's own poses made in
   the Creator Companion. Everyone sees them.
 - **Mirrors and browser screens.** Each is a floating screen. Its title bar has an eye (everyone sees it, or only
-  you), a lock (only you use it) and a pin (it can't be moved by accident). A browser screen is a real Firefox
-  (Gecko), headless, driven over Marionette.
+  you), a lock (only you use it) and a pin (it can't be moved by accident). A browser screen is a real
+  Firefox (headless, driven over Marionette) or Raccoon, as you choose; whoever hosts can also show everyone a page or a
+  stream from a program on their own computer.
 - **Voice.** Opus, positional. Your microphone is cleaned first: echo cancellation, noise suppression, protection
   against speaker echo for players without headphones, an equaliser and a gate.
 - **VR comfort.**
@@ -48,7 +55,7 @@ beta (1.0.0-beta): expect rough edges, and changes to the wire protocol between 
   your home network (off by default, token-protected).
 - **Effects for strong machines.** Anti-aliasing (FXAA, supersampling, TAA with a sharpen slider, and NVIDIA's DLAA and
   DLSS on RTX cards), ambient occlusion and bloom (after Strata's), each optional in Settings > Video > Effects, on the
-  desktop and in each VR eye (where TAA takes DLSS's place).
+  desktop and in each VR eye. Settings lower themselves when the machine can't keep up, or memory runs short.
 - **Screenshots and video.** PNG and AVI, made in the game, with no external tools.
 
 ## Getting the source
@@ -78,6 +85,13 @@ there, `_deps/dlss-sdk/LICENSE.txt`) and puts its library beside the game. Witho
 place (`-DSPATIA_DLSS=OFF` skips it). The other libraries are fetched by CMake: glslang,
 VMA, Opus, SpeexDSP, miniaudio, Monocypher, nlohmann/json, stb, earcut, ufbx, cgltf, QuickJS-ng, miniz and Jolt Physics.
 
+Raccoon (a browser backend beside Firefox) is built when `cargo` and the Raccoon repository beside this one are there
+(`-DSPATIA_RACCOON=OFF` skips it); without it, browser screens use Firefox.
+
+The default avatar, a small robot in a scarf, is `assets/avatars/default`: Spatia's own, made from nothing but numbers by
+`python3 tools/make_default_avatar.py assets/avatars/default` (it needs NumPy). `default.forma`, a head and two hands, stands in
+where it is missing.
+
 ```sh
 ./build.sh                # Release build: programs and assets in build/<os>_<arch>/portable/
 ./build.sh test           # ... and run the tests
@@ -91,7 +105,7 @@ The `portable/` folder is the whole game: the programs and `assets/`. To play on
 is:
 - it draws with OpenGL (MinGW has no Vulkan loader to link);
 - VR goes through the system's OpenXR runtime;
-- browser screens need an installed Firefox.
+- browser screens need an installed Firefox, or `spatia-raccoon.exe` beside the game.
 
 ## Running
 
@@ -164,6 +178,7 @@ are ignored by git; keep tests of your own content in `tests/private/`, which is
 | `src/engine` | the engine, shared with Strata: the Vulkan layer under GL 3.3 calls, OpenXR, identity, voice, sockets |
 | `src/creator` | Spatia Creator Companion |
 | `src/tools` | `spatia-pack` |
+| `tools` | what made the worlds and the default avatar; `raccoon-screen`, the helper that runs Raccoon for a browser screen |
 | `tests` | headless tests: models, policies, whole host/player sessions over the loopback |
 | `assets` | fonts, shaders, the default avatar, the public sample content |
 | `docs` | the documents below |

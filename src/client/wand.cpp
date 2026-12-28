@@ -85,7 +85,7 @@ void App::updateWand(double) {
     wandAimT_ = wandAim_ ? t : WAND_REACH;
     bool press = false;
     if (inVr() && vr_) {
-        press = vr_->hands[h].trigger;
+        press = vr_->hands[h].trigger && (wandWas_ || vrLaserAt_[h] != Laser::Ui);   // (over a window: a click there)
         if (press) trigBlocked_[h] = true;   // (not a click on what its ray points at too)
     } else press = captured_ && !menusOpen() && glfwGetMouseButton(win_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
     if (press && !wandWas_) {
@@ -103,7 +103,7 @@ void App::updateWand(double) {
 
 void App::drawWand() {
     const int h = wandHand();
-    if (h < 0 || cameraPass_) return;
+    if (h < 0 || cameraPass_ || (inVr() && vrLaserAt_[h] == Laser::Ui)) return;   // (over a window: the hand's laser)
     auto it = session.props.find(held_[h]);
     if (it == session.props.end()) return;
     vec3 o, d;

@@ -29,8 +29,9 @@ public:
     static bool dlssHere();          // (NVIDIA's DLSS can run: an RTX card, its driver, a Vulkan build with the SDK)
     static std::string dlssWhy();    // (why not)
     // the picture to draw the world into (w x h times the supersampling; DLSS: smaller, as NVIDIA's mode says): bound,
-    // cleared; its size (for the View). allowDlss: one view only (DLSS keeps one history: VR's two eyes take TAA)
-    bool begin(int w, int h, const Settings& s, int& drawW, int& drawH, bool allowDlss = true);
+    // cleared; its size (for the View). dlssView: whose DLSS history (0 the window or the left eye, 1 the right one; -1
+    // none: TAA). resolution: the picture's size times this (DLSS says its own)
+    bool begin(int w, int h, const Settings& s, int& drawW, int& drawH, int dlssView = 0, float resolution = 1);
     // TAA, DLSS: the view nudged by a fraction of a pixel (its projection), a new place each frame
     void jitter(View& v);
     // the effects, into target (w x h; its framebuffer bound back): v, the view the world was drawn with
@@ -54,7 +55,7 @@ private:
     Tex ao_, aoSmooth_, mid_;
     // TAA and DLSS: their history (two, read and written in turn: half floats), the nudge, last frame's view
     Tex hist_[2], motionTex_, dlssOut_;
-    int histCur_ = 0;
+    int histCur_ = 0, dlssView_ = 0;
     unsigned frame_ = 0;
     bool taaOn_ = false, dlssOn_ = false, histValid_ = false, dlssValid_ = false, jittered_ = false;
     float jx_ = 0, jy_ = 0;

@@ -448,12 +448,12 @@ void PostFx::underwater(const ModelWater* w, float time, bool ownShaders) {
     water_ = w, time_ = time, ownShaders_ = ownShaders;
 }
 
-bool PostFx::begin(int w, int h, const Settings& s, int& drawW, int& drawH, bool allowDlss) {
-    if ((!wanted(s) && !water_) || !init()) return false;
+bool PostFx::begin(int w, int h, const Settings& s, int& drawW, int& drawH, int dlssView, float resolution) {
+    if ((!wanted(s) && !water_ && resolution == 1) || !init()) return false;
     // DLAA, DLSS where NVIDIA's runs (else TAA in their place); TAA
-    dlssOn_ = s.antialias >= 6 && allowDlss && dlssHere();
+    dlssOn_ = s.antialias >= 6 && dlssView >= 0 && dlssHere(), dlssView_ = dlssView;
     taaOn_ = s.antialias == 5 || (s.antialias >= 6 && !dlssOn_);
-    const float k = scale(s);
+    const float k = scale(s) * resolution;
     drawW = std::max(1, int(float(w) * k)), drawH = std::max(1, int(float(h) * k));
 #ifdef SPATIA_VULKAN
     if (dlssOn_) {
@@ -523,7 +523,7 @@ void PostFx::end(GLuint target, int w, int h, const View& view, const Settings& 
         glUniformMatrix4fv(glGetUniformLocation(motion_, "uPrevVP"), 1, GL_FALSE, prev.m);
         uni(motion_, "uSize", float(sw_), float(sh_));
         pass(motion_, &motionTex_, sw_, sh_);
-        upscaled = vkgl::dlssEvaluate(sceneColor_, sceneDepth_, motionTex_.tex, dlssOut_.tex, s.antialias - 6, jx_, jy_, !dlssValid_);
+        upscaled = vkgl::dlssEvaluate(sceneColor_, sceneDepth_, motionTex_.tex, dlssOut_.tex, s.antialias - 6, jx_, jy_, !dlssValid_, dlssView_);
         dlssValid_ = upscaled;
         if (upscaled) scene = dlssOut_.tex;
     }

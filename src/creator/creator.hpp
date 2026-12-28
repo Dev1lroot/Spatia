@@ -147,6 +147,7 @@ private:
     int iconFor_ = 0;
     // a world's places: its spawn and its objects, placed by clicking in the view (nothing typed into world.json)
     void worldPlaces(Gui& g);
+    void worldRules(Gui& g);   // (its game rules: what its host is asked to confirm)
     void viewRay(double mx, double my, vec3& o, vec3& d) const;   // (the mouse's ray through the view, framebuffer pixels)
     bool groundUnder(double mx, double my, vec3& at) const;       // (what the mouse points at in the world, else the floor)
     void placeAt(const vec3& at);                                 // (what is being placed put at a point, Spatia's: Y up)

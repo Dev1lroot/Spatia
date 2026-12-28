@@ -122,7 +122,7 @@ ApiResponse App::handleApi(const ApiRequest& r) {
                                           "POST /api/v1/chat"}}});
     }
     if (path == "/api/v1/status") {
-        json j = {{"page", screen == Page::World ? "world" : screen == Page::Main ? "play" : "characters"}};
+        json j = {{"page", screen == Page::World ? "world" : "characters"}};
         if (me) j["character"] = {{"name", me->name}, {"avatar", me->avatarName}, {"uuid", me->uuid}};
         if (screen == Page::World)
             j["world"] = {{"instance", session.serverName}, {"players", session.peers.size() + 1}, {"host", host != nullptr},
